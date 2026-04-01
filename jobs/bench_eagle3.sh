@@ -1,0 +1,57 @@
+#!/bin/bash
+#SBATCH --job-name=bench-eagle3
+#SBATCH --account=hmt03
+#SBATCH --partition=h200
+#SBATCH --gres=gpu:1
+#SBATCH --time=02:00:00
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=32G
+#SBATCH --output=bench_eagle3_%j.log
+#SBATCH --error=bench_eagle3_%j.log
+
+# ── 环境 ──
+eval "$(/data/home/chuyi2024/miniconda3/bin/conda shell.bash hook)"
+conda activate specforge
+export CUDA_HOME=/usr/local/cuda-12.8
+export PATH=$CUDA_HOME/bin:$PATH
+
+cd ~/SpecForge
+
+TARGET_MODEL="Qwen/Qwen3-4B-Instruct"
+DRAFT_MODEL="./outputs/qwen3-4b-eagle3/epoch_0"
+PORT=30000
+
+echo "=== 启动 SGLang Server ==="
+python3 -m sglang.launch_server \
+    --model ${TARGET_MODEL} \
+    --speculative-algorithm EAGLE3 \
+    --speculative-draft-model-path ${DRAFT_MODEL} \
+    --speculative-num-steps 3 \
+    --speculative-eagle-topk 1 \
+    --speculative-num-draft-tokens 4 \
+    --dtype bfloat16 \
+    --port ${PORT} &
+
+SERVER_PID=$!
+echo "等待 server 启动..."
+sleep 120
+
+if ! kill -0 ${SERVER_PID} 2>/dev/null; then
+    echo "ERROR: Server 启动失败"
+    exit 1
+fi
+
+echo "=== 运行 Benchmark ==="
+cd benchmarks
+
+python bench_eagle3.py \
+    --model-path ${TARGET_MODEL} \
+    --speculative-draft-model-path ${DRAFT_MODEL} \
+    --port ${PORT} \
+    --tp-size 1 \
+    --config-list "4,3,1,4" "4,5,1,6" "4,7,1,8" \
+    --benchmark-list mtbench gsm8k math500
+
+echo "=== Benchmark 完成 ==="
+kill ${SERVER_PID}
+wait ${SERVER_PID} 2>/dev/null
