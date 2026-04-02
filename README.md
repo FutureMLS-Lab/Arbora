@@ -104,13 +104,25 @@ cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
 pip install -v . --prerelease=allow
 ```
 
-### Step 3: Flash Attention (must build on GPU node)
+### Step 3: Flash Attention (two-step: download on login, build on GPU)
+
+GPU 节点无外网访问，需要先在 login 节点下载源码，再提交到 GPU 节点编译。
 
 ```bash
 cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
+conda activate specforge
+
+# Step 3a: 在 login 节点下载源码 (二选一)
+# Option A: pip download
+mkdir -p cache/pip_downloads
+pip download flash-attn --no-binary :all: --no-deps -d ./cache/pip_downloads
+
+# Option B: git clone (如果 pip download 太慢)
+git clone https://github.com/Dao-AILab/flash-attention.git ./cache/flash-attention
+
+# Step 3b: 提交到 GPU 节点编译 (自动检测上面哪种方式的源码)
 sbatch jobs/build_flash_attn.sh
-# Check build log:
-# cat jobs/flash_attn_build_<jobid>.log
+# Check build log: cat jobs/flash_attn_build_<jobid>.log
 ```
 
 ### Step 4: Verify Environment
@@ -122,7 +134,11 @@ sbatch jobs/check_cuda.sh
 # Should show: torch, cuda, flash_attn versions
 ```
 
-## 4. Data Preparation
+## 4. Data & Model Preparation
+
+All download steps must run on **login node** (has internet). GPU nodes have NO internet.
+
+### 4a. Download Training Data
 
 ```bash
 cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
@@ -133,6 +149,25 @@ python scripts/prepare_data.py --dataset sharegpt
 ```
 
 Output: `cache/dataset/sharegpt_train.jsonl`
+
+### 4b. Pre-download Target Model
+
+GPU 节点无法下载模型，必须在 login 节点提前缓存：
+
+```bash
+# On login node - pre-download Qwen3-4B to HuggingFace cache
+python -c "
+from transformers import AutoTokenizer, AutoModelForCausalLM
+print('Downloading tokenizer...')
+AutoTokenizer.from_pretrained('Qwen/Qwen3-4B')
+print('Downloading model...')
+AutoModelForCausalLM.from_pretrained('Qwen/Qwen3-4B', torch_dtype='auto')
+print('Done! Model cached.')
+"
+```
+
+> **Tip**: 模型较大(~8GB)，建议在 tmux 中下载: `tmux new -s download`  
+> 模型会缓存到 `~/.cache/huggingface/hub/`，GPU 节点共享同一文件系统，训练时直接读取。
 
 **Optional**: regenerate data through the target model for higher quality:
 
@@ -302,6 +337,7 @@ SLURM header template for `gpuh2002` (8x H200):
 #!/bin/bash
 #SBATCH --account=hmt03
 #SBATCH --partition=h200
+#SBATCH --nodelist=gpuh2002
 #SBATCH --gres=gpu:8
 #SBATCH --time=48:00:00
 #SBATCH --cpus-per-task=192
@@ -339,23 +375,36 @@ conda activate specforge
 sbatch jobs/check_cuda.sh
 # Wait ~1 min, then: cat jobs/check_cuda_<jobid>.log
 
-# ── 2. Build Flash Attention (submit to GPU node) ──
+# ── 2. Build Flash Attention ──
+# 2a. Download source on login node (GPU nodes have no internet)
+mkdir -p cache/pip_downloads
+pip download flash-attn --no-binary :all: --no-deps -d ./cache/pip_downloads
+# 2b. Submit build to GPU node
 sbatch jobs/build_flash_attn.sh
 # Wait ~30 min, then: cat jobs/flash_attn_build_<jobid>.log
 
-# ── 3. Prepare training data (runs on login node, no GPU needed) ──
+# ── 3. Prepare training data (runs on login node, needs internet) ──
 python scripts/prepare_data.py --dataset sharegpt
 # Creates: cache/dataset/sharegpt_train.jsonl
 
-# ── 4a. [Recommended] Full training on 8x H200 ──
+# ── 4. Pre-download model (runs on login node, needs internet) ──
+# GPU nodes share the same filesystem, so cached models are available everywhere
+python -c "
+from transformers import AutoTokenizer, AutoModelForCausalLM
+AutoTokenizer.from_pretrained('Qwen/Qwen3-4B')
+AutoModelForCausalLM.from_pretrained('Qwen/Qwen3-4B', torch_dtype='auto')
+print('Done!')
+"
+
+# ── 5a. [Recommended] Full training on 8x H200 ──
 sbatch jobs/train_qwen3_4b_eagle3.sh
 # Monitor: tail -f jobs/train_qwen3_4b_eagle3_<jobid>.log
 
-# ── 4b. [Optional] Single-GPU test run first ──
+# ── 5b. [Optional] Single-GPU test run first ──
 sbatch jobs/train_eagle3.sh
 # Monitor: tail -f jobs/train_eagle3_<jobid>.log
 
-# ── 5. Benchmark (after training completes) ──
+# ── 6. Benchmark (after training completes) ──
 sbatch jobs/bench_eagle3.sh
 # Results: cat jobs/bench_eagle3_<jobid>.log
 ```

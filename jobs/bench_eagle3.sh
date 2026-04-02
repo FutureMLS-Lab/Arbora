@@ -2,6 +2,7 @@
 #SBATCH --job-name=bench-eagle3
 #SBATCH --account=hmt03
 #SBATCH --partition=h200
+#SBATCH --nodelist=gpuh2002
 #SBATCH --gres=gpu:1
 #SBATCH --time=02:00:00
 #SBATCH --cpus-per-task=16
@@ -14,6 +15,9 @@ eval "$(/data/home/chuyi2024/miniconda3/bin/conda shell.bash hook)"
 conda activate specforge
 export CUDA_HOME=/usr/local/cuda-12.8
 export PATH=$CUDA_HOME/bin:$PATH
+
+# GPU nodes have no internet - use cached models only
+export HF_HUB_OFFLINE=1
 
 cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
 

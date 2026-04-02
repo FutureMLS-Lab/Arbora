@@ -3,6 +3,7 @@
 #SBATCH --account=hmt03
 #SBATCH --partition=h200
 #SBATCH --nodes=1
+#SBATCH --nodelist=gpuh2002
 #SBATCH --gres=gpu:8
 #SBATCH --time=48:00:00
 #SBATCH --cpus-per-task=192
@@ -27,6 +28,9 @@ eval "$(/data/home/chuyi2024/miniconda3/bin/conda shell.bash hook)"
 conda activate specforge
 export CUDA_HOME=/usr/local/cuda-12.8
 export PATH=$CUDA_HOME/bin:$PATH
+
+# GPU nodes have no internet - use cached models only, fail fast if missing
+export HF_HUB_OFFLINE=1
 
 # Optimize NCCL for H200 NVLink
 export NCCL_IB_DISABLE=0
