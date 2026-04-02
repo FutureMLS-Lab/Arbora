@@ -1,6 +1,8 @@
 """Check all SpecForge dependencies are installed correctly."""
 
 import importlib
+import subprocess
+import sys
 
 deps = {
     "sglang": "0.5.9",
@@ -16,12 +18,14 @@ deps = {
     "ninja": None,
     "packaging": None,
     "qwen_vl_utils": None,
-    "yunchang": None,
     "setuptools": None,
     "torch": None,
     "torchvision": None,
     "torchaudio": None,
 }
+
+# These packages need GPU at import time, check via pip list instead
+gpu_only_deps = {"yunchang": None}
 
 fail = 0
 for pkg, expect_ver in deps.items():
@@ -37,19 +41,41 @@ for pkg, expect_ver in deps.items():
         print(f"  {pkg:20s} {'MISSING':20s} FAIL")
         fail += 1
 
-# openai-harmony has unusual import name
-try:
-    import openai_harmony  # noqa: F401
+# Check GPU-only packages via pip list (they crash on import without GPU)
+pip_list = subprocess.run(
+    [sys.executable, "-m", "pip", "list", "--format=freeze"],
+    capture_output=True, text=True
+)
+installed = {}
+for line in pip_list.stdout.strip().split("\n"):
+    if "==" in line:
+        name, ver = line.split("==", 1)
+        installed[name.lower()] = ver
 
-    print(f"  {'openai-harmony':20s} {'installed':20s} OK")
-except ImportError:
+for pkg, expect_ver in gpu_only_deps.items():
+    pip_name = pkg.replace("_", "-").lower()
+    if pip_name in installed:
+        ver = installed[pip_name]
+        status = "OK (GPU-only, checked via pip)"
+        if expect_ver and ver != expect_ver:
+            status = f"VERSION MISMATCH (want {expect_ver})"
+            fail += 1
+        print(f"  {pkg:20s} {ver:20s} {status}")
+    else:
+        print(f"  {pkg:20s} {'MISSING':20s} FAIL")
+        fail += 1
+
+# openai-harmony
+oh_name = "openai-harmony"
+if oh_name in installed:
+    print(f"  {'openai-harmony':20s} {installed[oh_name]:20s} OK")
+else:
     print(f"  {'openai-harmony':20s} {'MISSING':20s} FAIL")
     fail += 1
 
 # specforge itself
 try:
     import specforge  # noqa: F401
-
     ver = getattr(specforge, "__version__", "?")
     print(f"  {'specforge':20s} {ver:20s} OK")
 except ImportError:
