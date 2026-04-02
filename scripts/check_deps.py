@@ -73,12 +73,10 @@ else:
     print(f"  {'openai-harmony':20s} {'MISSING':20s} FAIL")
     fail += 1
 
-# specforge itself
-try:
-    import specforge  # noqa: F401
-    ver = getattr(specforge, "__version__", "?")
-    print(f"  {'specforge':20s} {ver:20s} OK")
-except ImportError:
+# specforge itself (imports yunchang which needs GPU, so check via pip)
+if "specforge" in installed:
+    print(f"  {'specforge':20s} {installed['specforge']:20s} OK")
+else:
     print(f"  {'specforge':20s} {'MISSING':20s} FAIL")
     fail += 1
 
