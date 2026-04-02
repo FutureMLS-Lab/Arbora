@@ -101,8 +101,17 @@ Reconnect: `tmux attach -t install`
 ```bash
 conda activate specforge
 cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
-pip install -v . --prerelease=allow
+
+# 先装依赖 (跳过 torch 系列，已在 Step 1 装好)
+pip install "sglang==0.5.9" transformers==4.57.1 datasets accelerate pydantic wandb \
+    tensorboard tqdm psutil numpy ninja packaging qwen-vl-utils==0.0.11 \
+    openai-harmony yunchang setuptools pre-commit
+
+# 再装 specforge 本身 (--no-deps 避免重复拉 torch)
+pip install -v . --no-deps
 ```
+
+> **注意**: `pyproject.toml` 中声明了 `torch==2.9.1` 等依赖，如果不加 `--no-deps`，pip 会尝试重新下载 PyTorch 并可能覆盖 Step 1 手动安装的版本。
 
 ### Step 3: Flash Attention (two-step: download on login, build on GPU)
 
@@ -415,7 +424,7 @@ sbatch jobs/bench_eagle3.sh
 2. [x] Conda environment (Python 3.11)
 3. [x] CUDA environment confirmed (nvcc 12.8, GCC 11.5)
 4. [ ] PyTorch installation (`pip install torch ...`, see Step 1)
-5. [ ] SpecForge installation (`pip install -v . --prerelease=allow`)
+5. [ ] SpecForge installation (`pip install -v . --no-deps`, see Step 2)
 6. [ ] Flash Attention build (`sbatch jobs/build_flash_attn.sh`)
 7. [ ] Environment verification (`sbatch jobs/check_cuda.sh`)
 8. [ ] Data preparation (`python scripts/prepare_data.py --dataset sharegpt`)
