@@ -173,7 +173,7 @@ print('Done! Model cached.')
 
 ```bash
 # Start SGLang server (needs GPU, run in a SLURM interactive job or srun)
-srun --account=hmt03 --partition=h200 --gres=gpu:1 --time=04:00:00 --pty bash
+srun --account=hmt03 --partition=h200 --nodelist=gpuh2002 --gres=gpu:1 --time=04:00:00 --pty bash
 conda activate specforge
 cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
 
