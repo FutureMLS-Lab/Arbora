@@ -1,70 +1,147 @@
-<div align="center" id="sglangtop">
-<img src="./assets/logo.png" alt="logo" width="400" margin="10px"></img>
+# SpecForge 环境配置文档
 
-[![documentation](https://img.shields.io/badge/📖-Documentation-red.svg?style=flat)](https://docs.sglang.ai/SpecForge/)
-[![SpecBundle](https://img.shields.io/badge/🤗%20SpecBundle-yellow.svg?style=flat)](https://huggingface.co/collections/lmsys/specbundle)
-[![DeepWiki](https://img.shields.io/badge/DeepWiki-SpecForge-blue.svg?logo=data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACwAAAAyCAYAAAAnWDnqAAAAAXNSR0IArs4c6QAAA05JREFUaEPtmUtyEzEQhtWTQyQLHNak2AB7ZnyXZMEjXMGeK/AIi+QuHrMnbChYY7MIh8g01fJoopFb0uhhEqqcbWTp06/uv1saEDv4O3n3dV60RfP947Mm9/SQc0ICFQgzfc4CYZoTPAswgSJCCUJUnAAoRHOAUOcATwbmVLWdGoH//PB8mnKqScAhsD0kYP3j/Yt5LPQe2KvcXmGvRHcDnpxfL2zOYJ1mFwrryWTz0advv1Ut4CJgf5uhDuDj5eUcAUoahrdY/56ebRWeraTjMt/00Sh3UDtjgHtQNHwcRGOC98BJEAEymycmYcWwOprTgcB6VZ5JK5TAJ+fXGLBm3FDAmn6oPPjR4rKCAoJCal2eAiQp2x0vxTPB3ALO2CRkwmDy5WohzBDwSEFKRwPbknEggCPB/imwrycgxX2NzoMCHhPkDwqYMr9tRcP5qNrMZHkVnOjRMWwLCcr8ohBVb1OMjxLwGCvjTikrsBOiA6fNyCrm8V1rP93iVPpwaE+gO0SsWmPiXB+jikdf6SizrT5qKasx5j8ABbHpFTx+vFXp9EnYQmLx02h1QTTrl6eDqxLnGjporxl3NL3agEvXdT0WmEost648sQOYAeJS9Q7bfUVoMGnjo4AZdUMQku50McDcMWcBPvr0SzbTAFDfvJqwLzgxwATnCgnp4wDl6Aa+Ax283gghmj+vj7feE2KBBRMW3FzOpLOADl0Isb5587h/U4gGvkt5v60Z1VLG8BhYjbzRwyQZemwAd6cCR5/XFWLYZRIMpX39AR0tjaGGiGzLVyhse5C9RKC6ai42ppWPKiBagOvaYk8lO7DajerabOZP46Lby5wKjw1HCRx7p9sVMOWGzb/vA1hwiWc6jm3MvQDTogQkiqIhJV0nBQBTU+3okKCFDy9WwferkHjtxib7t3xIUQtHxnIwtx4mpg26/HfwVNVDb4oI9RHmx5WGelRVlrtiw43zboCLaxv46AZeB3IlTkwouebTr1y2NjSpHz68WNFjHvupy3q8TFn3Hos2IAk4Ju5dCo8B3wP7VPr/FGaKiG+T+v+TQqIrOqMTL1VdWV1DdmcbO8KXBz6esmYWYKPwDL5b5FA1a0hwapHiom0r/cKaoqr+27/XcrS5UwSMbQAAAABJRU5ErkJggg==)](https://deepwiki.com/sgl-project/SpecForge)
+## 1. 服务器信息
 
-[![github badge](https://img.shields.io/badge/📃%20LMSYS-Blog-black.svg?style=flat)](https://lmsys.org/blog/2025-07-25-spec-forge/)
-[![slack badge](https://img.shields.io/badge/Slack-join-blueviolet?logo=slack&amp)](https://sgl-fru7574.slack.com/archives/C09784E3EN6)
-[![license](https://img.shields.io/badge/License-MIT%202.0-blue)](./LICENSE)
+| 项目 | 值 |
+|------|-----|
+| 登录节点 | **login002**（login001 的 SLURM 状态异常，不要用） |
+| SSH Host | `gpupcy2`（经 login001 跳转到 login002） |
+| 用户名 | `chuyi2024` |
+| SLURM Account | `hmt03`（所有 sbatch 必须加 `--account=hmt03`） |
+| 工作目录 | `/data/home/chuyi2024/rw/speculative-decoding/SpecForge` |
 
-</div>
+## 2. SSH 配置
 
-## 📍 Overview
+### Windows SSH Config
 
-SpecForge is an ecosystem project developed by the SGLang team. It is a framework for training speculative decoding models so that you can smoothly port them over to the SGLang serving framework to speed up your inference.
+文件位置：`C:\Users\wyz16\.ssh\config`
 
-We have seen many open-source projects for speculative decoding, but most of them are not well-maintained or not directly compatible with SGLang. We prepared this project because we wish that the open-source community can enjoy a speculative decoding framework that is
-- regularly maintained by the SpecForge team: the code is runnable out-of-the-box
-- directly compatible with SGLang: there is no additional efforts for porting to SGLang
-- provide performant training capabilities: we provided online/offline/tensor-parallel/FSDP to suit your needs
+```
+Host gpupcy
+    HostName 159.226.208.68
+    User chuyi2024
+    Port 61288
+    ServerAliveInterval 60
+    ServerAliveCountMax 10
+    TCPKeepAlive yes
+    ProxyCommand "C:\Program Files\Git\mingw64\bin\connect.exe" -S 127.0.0.1:7897 %h %p
+    IdentityFile ~/.ssh/id_ed25519
 
+Host gpupcy2
+    HostName login002
+    User chuyi2024
+    ProxyJump gpupcy
+    ServerAliveInterval 60
+    ServerAliveCountMax 10
+    TCPKeepAlive yes
+    IdentityFile ~/.ssh/id_ed25519
+```
 
-Check out [**our documentation**](https://docs.sglang.ai/SpecForge/) to get started.
+### 连接方式
 
+- **Cursor Remote SSH**：选择 `gpupcy2`，直接连 login002
+- **PowerShell**：`ssh gpupcy2`
+- **前提**：Windows 上 Clash 代理（`127.0.0.1:7897`）需要开着
 
-## 🚀 Accelerate with SpecBundle
+### 免密登录
 
-SpecBundle is a collection of production-grade speculative decoding models that are released by the SpecForge team and our industry partners. They provide higher acceptance rate compared to the existing open-source checkpoints over a wide range of domains. Together with SGLang, you can experience up to 4x speedup for inference. Check out our resources below:
+已配置。公钥（`~/.ssh/id_ed25519.pub`）已添加到服务器 `~/.ssh/authorized_keys`。
 
+## 3. Conda 环境
 
-| Item | Link |
-| --- | --- |
-| 📝 Documentation | [Link](https://docs.sglang.io/SpecForge/community_resources/specbundle.html) |
-| 📊 Performance Dashboard | [Link](https://docs.sglang.io/SpecForge/SpecBundle/index.html) |
-| 🤗 Hugging Face Collection | [Link](https://huggingface.co/collections/lmsys/specbundle) |
+| 项目 | 值 |
+|------|-----|
+| Conda 路径 | `/data/home/chuyi2024/miniconda3` |
+| 环境名 | `specforge` |
+| 环境路径 | `/data/home/chuyi2024/miniconda3/envs/specforge` |
+| Python | 3.11.13 |
 
+## 4. PyTorch 安装
 
-## 🎉 News
+服务器下载国外源较慢（~40-80 kB/s）。推荐用 tmux 防断连后台下载：
 
-- [2025-12] 🎉 Released SpecBundle (phase 1) and SpecForge v0.2. Check out our blog at [LMSYS.org](https://lmsys.org/blog/2025-12-23-spec-bundle-phase-1/)
-- [2025-12] 🔔 Released the roadmap for 2026 Q1.
-- [2025-08] 🔔 SpecForge is listed as a [flagship project](https://lmsys.org/about/) in LMSYS. Congratulations to the SpecForge team!
-- [2025-08] 🔥 SpecForge powered the Eagle3 draft model for GPT-OSS. Check out the blog at [LMSYS.org](https://lmsys.org/blog/2025-08-27-gpt-oss/)
-- [2025-07] 🔥 SpecForge is released together with Llama4-Eagle3 checkpoints. Check out our blog at [LMSYS.org](https://lmsys.org/blog/2025-07-25-spec-forge/)
+```bash
+tmux new -s install
+conda activate specforge
+pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128 --no-deps
+pip install sympy networkx jinja2 filelock "typing-extensions>=4.10" "fsspec>=0.8.5"
+```
 
-## ✨ Acknowledgements
+`--no-deps` 跳过 nvidia-cudnn / nvidia-cuda-nvrtc 等大包（服务器 `/usr/local/cuda-12.8` 已有），大幅减少下载量。
 
-<img src="./assets/acknowledgements.png" alt="acknowledgements"></img>
+断连后重新查看：`tmux attach -t install`
 
-We would like to express our sincere gratitude to the official EAGLE team, especially Hongyang Zhang and Yuhui Li, for their invaluable contributions and support. Our thanks also go to the NVIDIA team—particularly Avery H and Izzy Putterman—and to the Google team, especially Ying Wang, for their insightful discussions and generous assistance throughout the project.
+## 5. SLURM 脚本模板
 
-We are especially grateful to Meituan for their strong backing and meaningful contributions, which played a vital role in driving this project forward.
+所有提交脚本必须包含：
 
-This project has also been inspired by many outstanding open-source projects from the LLM community, including [EAGLE](https://github.com/SafeAILab/EAGLE), [BaldEagle](https://github.com/NickL77/BaldEagle), and [TensorRT-Model-Optimizer](https://github.com/NVIDIA/TensorRT-Model-Optimizer) and others. Their contributions and shared knowledge have greatly benefited our work.
+```bash
+#!/bin/bash
+#SBATCH --account=hmt03
+#SBATCH --partition=h200          # 按需改分区
+#SBATCH --gres=gpu:1              # 按需改 GPU 数量
+#SBATCH --time=24:00:00
+#SBATCH --cpus-per-task=16
+#SBATCH --output=jobs/xxx_%j.log
+#SBATCH --error=jobs/xxx_%j.log
 
-## 💡 Special Thanks to Voltage Park
+# ── 环境初始化（固定写法）──
+eval "$(/data/home/chuyi2024/miniconda3/bin/conda shell.bash hook)"
+conda activate specforge
+export CUDA_HOME=/usr/local/cuda-12.8
+export PATH=$CUDA_HOME/bin:$PATH
 
-We would like to extend our sincere thanks to [Voltage Park](https://www.voltagepark.com/), our official infrastructure partner. As part of a formal collaboration with the SGLang team, Voltage Park provided critical GPU resources that empowered us to train and evaluate large-scale speculative decoding models efficiently and reliably. This partnership was instrumental in making SpecForge possible. We deeply appreciate Voltage Park’s mission to make cutting-edge AI infrastructure more accessible, and we look forward to continued collaboration as we push the boundaries of open-source LLM serving and optimization.
+cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
 
-## 📃 Citation
+# ── 以下写具体任务 ──
+```
 
-```bibtex
-@misc{specforge2025,
-  title={SpecForge: Train speculative decoding models effortlessly},
-  author={Shenggui Li, Yikai Zhu, Chao Wang, Fan Yin, Shuai Shi, Yubo Wang, Yi Zhang, Yingyi Huang, Haoshuai Zheng, Yineng Zhang},
-  year={2025},
-  publisher={GitHub},
-  howpublished={\url{https://github.com/sgl-project/specforge}},
-}
+### 常用命令
+
+```bash
+sbatch jobs/xxx.sh          # 提交
+squeue -u chuyi2024         # 查看状态
+scancel <jobid>             # 取消
+cat jobs/xxx_<jobid>.log    # 查看输出
+```
+
+## 6. 项目目录结构
+
+```
+speculative-decoding/
+├── gpustat.sh                  # 集群 GPU 状态查看工具（bash gpustat.sh）
+└── SpecForge/
+    ├── scripts/                # SpecForge 自带训练/数据脚本
+    ├── configs/                # Draft model 配置
+    ├── examples/               # 官方示例训练脚本
+    ├── specforge/              # SpecForge 源码
+    ├── cache/dataset/          # prepare_data.py 生成的数据
+    ├── outputs/                # 训练输出（checkpoint）
+    └── jobs/                   # SLURM 提交脚本
+        ├── check_cuda.sh
+        ├── build_flash_attn.sh
+        ├── train_eagle3.sh
+        └── bench_eagle3.sh
+```
+
+## 7. 集群状态查看
+
+```bash
+cd /data/home/chuyi2024/rw/speculative-decoding
+bash gpustat.sh
+```
+
+显示所有 GPU 节点的占用/空闲数、运行中的 job、排队情况。
+
+## 8. 待完成步骤
+
+1. [x] SSH 免密 + login002 直连
+2. [x] Conda 环境创建（Python 3.11）
+3. [x] CUDA 环境确认（nvcc 12.8, GCC 11.5）
+4. [ ] PyTorch 安装（tmux 下载中）
+5. [ ] SpecForge 安装（`pip install -v .`）
+6. [ ] Flash Attention 编译（`sbatch jobs/build_flash_attn.sh`）
+7. [ ] 数据准备（`python scripts/prepare_data.py --dataset sharegpt`）
+8. [ ] 检查 SpecForge 的 Qwen3 config 和 chat template
+9. [ ] 训练（`sbatch jobs/train_eagle3.sh`）
+10. [ ] Benchmark（`sbatch jobs/bench_eagle3.sh`）
