@@ -13,11 +13,13 @@
 | Item | Value |
 |------|-------|
 | Target Model | `Qwen/Qwen3-4B` (~8GB BF16) |
-| Draft Model | EAGLE3 (1-layer LlamaForCausalLMEagle3) |
+| Draft Model | EAGLE3 (1-layer LlamaForCausalLMEagle3, config: `configs/qwen3-4b-eagle3.json`) |
+| Draft Model Config | hidden_size=2560, num_heads=32, num_kv_heads=8, 1 layer |
 | GPUs | 8x NVIDIA H200 (141GB HBM3e each) |
 | Parallelism | **TP=1, DP=8** |
 | Effective Batch Size | 8 GPUs x 2 per-GPU = **16** |
 | Training Mode | Online (target model generates hidden states on the fly) |
+| Chat Template | `qwen` (uses `<\|im_start\|>` / `<\|im_end\|>` format) |
 
 **Why TP=1, DP=8?** Qwen3-4B is only ~8GB in BF16, fitting easily on a single H200. No tensor parallelism needed. Using all 8 GPUs for data parallelism maximizes throughput.
 
@@ -32,6 +34,7 @@
 | User | `chuyi2024` |
 | SLURM Account | `hmt03` (all sbatch must include `--account=hmt03`) |
 | Working Dir | `/data/home/chuyi2024/rw/speculative-decoding/SpecForge` |
+| GPU Node | `gpuh2002` (8x H200, 192 CPU, 1953G mem, partition `h200`) |
 
 ## 2. SSH Config
 
@@ -78,7 +81,7 @@ Password-free login already configured (ed25519 public key in `authorized_keys`)
 | Env Name | `specforge` |
 | Python | 3.11.13 |
 
-### PyTorch Installation
+### Step 1: PyTorch Installation
 
 Server has slow international downloads (~40-80 kB/s). Use tmux to prevent disconnection:
 
@@ -93,7 +96,7 @@ pip install sympy networkx jinja2 filelock "typing-extensions>=4.10" "fsspec>=0.
 
 Reconnect: `tmux attach -t install`
 
-### SpecForge Installation
+### Step 2: SpecForge Installation
 
 ```bash
 conda activate specforge
@@ -101,28 +104,47 @@ cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
 pip install -v . --prerelease=allow
 ```
 
-### Flash Attention (GPU node)
+### Step 3: Flash Attention (must build on GPU node)
 
 ```bash
+cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
 sbatch jobs/build_flash_attn.sh
+# Check build log:
+# cat jobs/flash_attn_build_<jobid>.log
+```
+
+### Step 4: Verify Environment
+
+```bash
+cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
+sbatch jobs/check_cuda.sh
+# Check log: cat jobs/check_cuda_<jobid>.log
+# Should show: torch, cuda, flash_attn versions
 ```
 
 ## 4. Data Preparation
 
 ```bash
+cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
+conda activate specforge
+
 # Prepare ShareGPT dataset (120K conversations)
 python scripts/prepare_data.py --dataset sharegpt
 ```
 
 Output: `cache/dataset/sharegpt_train.jsonl`
 
-For higher quality, regenerate data through the target model:
+**Optional**: regenerate data through the target model for higher quality:
 
 ```bash
-# Start SGLang server (on a GPU node)
-python3 -m sglang.launch_server --model Qwen/Qwen3-4B --port 30000
+# Start SGLang server (needs GPU, run in a SLURM interactive job or srun)
+srun --account=hmt03 --partition=h200 --gres=gpu:1 --time=04:00:00 --pty bash
+conda activate specforge
+cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
 
-# Regenerate
+python3 -m sglang.launch_server --model Qwen/Qwen3-4B --port 30000 &
+sleep 60
+
 python scripts/regenerate_train_data.py \
     --server-address localhost:30000 \
     --input-file-path ./cache/dataset/sharegpt_train.jsonl \
@@ -131,21 +153,35 @@ python scripts/regenerate_train_data.py \
 
 ## 5. Training
 
-### Quick Start (8x H200)
+### Quick Start: Full 8x H200 Training
 
 ```bash
+cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
 sbatch jobs/train_qwen3_4b_eagle3.sh
 ```
 
-This submits the full training job with:
-- 8 GPUs, DP=8, TP=1
-- batch_size=2 per GPU (effective=16)
+This submits the optimized training job:
+- **8 GPUs**, DP=8, TP=1
+- batch_size=2 per GPU (effective batch size = 16)
 - 10 epochs, lr=1e-4, max_length=4096
 - wandb logging enabled
+- Checkpoints saved every 5000 steps to `outputs/qwen3-4b-eagle3-sharegpt/`
 
-### Manual Launch (for debugging)
+### Alternative: Single-GPU Test Run
 
 ```bash
+cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
+sbatch jobs/train_eagle3.sh
+```
+
+Uses 1 GPU, 2 epochs, max_length=2048 for quick verification.
+
+### Alternative: Manual Launch via Example Script
+
+```bash
+# On a GPU node (srun or inside a SLURM job):
+cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
+
 # Single GPU test
 bash examples/run_qwen3_4b_eagle3_online.sh 1 1
 
@@ -155,18 +191,23 @@ bash examples/run_qwen3_4b_eagle3_online.sh 8 1
 
 ### Key Hyperparameters
 
-| Parameter | Default | Description |
-|-----------|---------|-------------|
+| Parameter | Value in Script | Description |
+|-----------|----------------|-------------|
+| `--target-model-path` | `Qwen/Qwen3-4B` | HuggingFace model ID (verified exists) |
+| `--draft-model-config` | `configs/qwen3-4b-eagle3.json` | Draft model architecture config |
+| `--chat-template` | `qwen` | Uses `<\|im_start\|>` format (registered in `specforge/data/template.py`) |
+| `--embedding-key` | `model.embed_tokens.weight` | Target model embedding weight key |
 | `--num-epochs` | 10 | Training epochs |
-| `--batch-size` | 1-2 | Per-GPU batch size |
-| `--learning-rate` | 1e-4 | Initial learning rate |
+| `--batch-size` | 2 | Per-GPU batch size (effective = 16 with DP=8) |
+| `--learning-rate` | 1e-4 | Initial learning rate (cosine annealing) |
 | `--max-length` | 4096 | Max sequence length |
 | `--warmup-ratio` | 0.015 | LR warmup ratio |
 | `--max-grad-norm` | 0.5 | Gradient clipping norm |
-| `--ttt-length` | 7 | Test-Time Training length |
-| `--tp-size` | 1 | Tensor parallelism (1 for 4B model) |
-| `--chat-template` | qwen | Chat template (`qwen` for Qwen3-4B) |
-| `--save-interval` | 5000 | Checkpoint save interval |
+| `--ttt-length` | 7 (default) | Test-Time Training speculative length |
+| `--tp-size` | 1 | No tensor parallelism for 4B model |
+| `--target-model-backend` | `sglang` | SGLang backend for target model inference |
+| `--save-interval` | 5000 | Checkpoint save interval (steps) |
+| `--report-to` | `wandb` | Experiment tracking |
 
 ### Training Monitoring
 
@@ -174,18 +215,29 @@ bash examples/run_qwen3_4b_eagle3_online.sh 8 1
 # Check job status
 squeue -u chuyi2024
 
-# View training log
+# View training log in real time
 tail -f jobs/train_qwen3_4b_eagle3_<jobid>.log
 
 # Cancel job
 scancel <jobid>
 ```
 
-Wandb dashboard: training loss, learning rate, and throughput are logged automatically.
+Wandb dashboard: training loss, learning rate, and throughput are logged automatically when `--report-to wandb` is set.
 
 ## 6. Post-Training: Benchmark
 
-After training, benchmark the draft model with SGLang:
+```bash
+cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
+sbatch jobs/bench_eagle3.sh
+# Check log: cat jobs/bench_eagle3_<jobid>.log
+```
+
+The benchmark script:
+1. Starts an SGLang server with the trained draft model
+2. Runs benchmarks (mtbench, gsm8k, math500)
+3. Reports acceptance rate and speedup
+
+To manually launch the SGLang server with speculative decoding:
 
 ```bash
 python3 -m sglang.launch_server \
@@ -197,45 +249,54 @@ python3 -m sglang.launch_server \
     --speculative-num-draft-tokens 4
 ```
 
-Or submit via SLURM:
-
-```bash
-sbatch jobs/bench_eagle3.sh
-```
-
 ## 7. Project Structure
 
 ```
 SpecForge/
-├── scripts/                # Training & data preparation scripts
-│   ├── train_eagle3.py     # EAGLE3 online training entry point
-│   ├── train_dflash.py     # DFlash training entry point
-│   ├── prepare_data.py     # Dataset preparation
-│   └── regenerate_train_data.py
-├── configs/                # Draft model configs
-│   ├── qwen3-4b-eagle3.json    # <-- Our config
+├── scripts/                        # Training & data scripts
+│   ├── train_eagle3.py             # EAGLE3 online training entry point
+│   ├── train_dflash.py             # DFlash training entry point
+│   ├── prepare_data.py             # Dataset preparation
+│   ├── prepare_hidden_states.py    # Offline hidden states generation
+│   └── regenerate_train_data.py    # Data regeneration via target model
+├── configs/
+│   ├── qwen3-4b-eagle3.json       # ← Our draft model config
 │   ├── qwen3-8b-eagle3.json
 │   └── ...
-├── examples/               # Example training scripts
-│   ├── run_qwen3_4b_eagle3_online.sh  # <-- Our example
+├── examples/
+│   ├── run_qwen3_4b_eagle3_online.sh  # ← Our example script
 │   └── ...
-├── jobs/                   # SLURM job scripts
-│   ├── train_qwen3_4b_eagle3.sh  # <-- Our 8x H200 job
-│   ├── build_flash_attn.sh
-│   ├── bench_eagle3.sh
-│   └── check_cuda.sh
-├── specforge/              # Source code
-│   ├── modeling/           # Model implementations (Qwen3 supported)
-│   ├── data/               # Data processing & chat templates
-│   ├── core/               # EAGLE3 & DFlash training wrappers
+├── jobs/                           # SLURM job scripts
+│   ├── train_qwen3_4b_eagle3.sh   # ← 8x H200 full training
+│   ├── train_eagle3.sh            # ← 1x GPU test training
+│   ├── bench_eagle3.sh            # Benchmark
+│   ├── build_flash_attn.sh        # Flash Attention build
+│   └── check_cuda.sh              # Environment check
+├── specforge/                      # Source code
+│   ├── modeling/
+│   │   ├── target/custom_backend/
+│   │   │   ├── qwen3.py           # Qwen3 target model (TP support)
+│   │   │   └── qwen3_moe.py       # Qwen3 MoE target model
+│   │   └── draft/
+│   │       └── llama3_eagle.py     # EAGLE3 draft model
+│   ├── data/
+│   │   └── template.py            # Chat templates (qwen, qwen3-instruct, etc.)
+│   ├── core/eagle3.py             # OnlineEagle3Model wrapper
 │   └── ...
-├── cache/dataset/          # Prepared datasets
-└── outputs/                # Training checkpoints
+├── cache/dataset/                  # Prepared datasets
+└── outputs/                        # Training checkpoints
 ```
 
 ## 8. SLURM Reference
 
-All submission scripts must include:
+All SLURM scripts must be submitted from the SpecForge root directory:
+
+```bash
+cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
+sbatch jobs/<script>.sh
+```
+
+SLURM header template for `gpuh2002` (8x H200):
 
 ```bash
 #!/bin/bash
@@ -258,21 +319,56 @@ cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
 Common commands:
 
 ```bash
-sbatch jobs/xxx.sh          # Submit
-squeue -u chuyi2024         # Check status
-scancel <jobid>             # Cancel
-cat jobs/xxx_<jobid>.log    # View output
-bash gpustat.sh             # Check GPU availability (from parent dir)
+squeue -u chuyi2024                     # Check job status
+scancel <jobid>                         # Cancel job
+cat jobs/xxx_<jobid>.log                # View output
+tail -f jobs/xxx_<jobid>.log            # Follow output in real time
+cd /data/home/chuyi2024/rw/speculative-decoding && bash gpustat.sh  # Check GPU availability
 ```
 
-## 9. Checklist
+## 9. Complete Step-by-Step Commands
+
+Copy-paste these commands in order on `login002`:
+
+```bash
+# ── 0. Go to project directory ──
+cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
+conda activate specforge
+
+# ── 1. Check environment (submit to GPU node) ──
+sbatch jobs/check_cuda.sh
+# Wait ~1 min, then: cat jobs/check_cuda_<jobid>.log
+
+# ── 2. Build Flash Attention (submit to GPU node) ──
+sbatch jobs/build_flash_attn.sh
+# Wait ~30 min, then: cat jobs/flash_attn_build_<jobid>.log
+
+# ── 3. Prepare training data (runs on login node, no GPU needed) ──
+python scripts/prepare_data.py --dataset sharegpt
+# Creates: cache/dataset/sharegpt_train.jsonl
+
+# ── 4a. [Recommended] Full training on 8x H200 ──
+sbatch jobs/train_qwen3_4b_eagle3.sh
+# Monitor: tail -f jobs/train_qwen3_4b_eagle3_<jobid>.log
+
+# ── 4b. [Optional] Single-GPU test run first ──
+sbatch jobs/train_eagle3.sh
+# Monitor: tail -f jobs/train_eagle3_<jobid>.log
+
+# ── 5. Benchmark (after training completes) ──
+sbatch jobs/bench_eagle3.sh
+# Results: cat jobs/bench_eagle3_<jobid>.log
+```
+
+## 10. Checklist
 
 1. [x] SSH password-free + login002 direct connection
 2. [x] Conda environment (Python 3.11)
 3. [x] CUDA environment confirmed (nvcc 12.8, GCC 11.5)
-4. [ ] PyTorch installation (tmux download)
-5. [ ] SpecForge installation (`pip install -v .`)
+4. [ ] PyTorch installation (`pip install torch ...`, see Step 1)
+5. [ ] SpecForge installation (`pip install -v . --prerelease=allow`)
 6. [ ] Flash Attention build (`sbatch jobs/build_flash_attn.sh`)
-7. [ ] Data preparation (`python scripts/prepare_data.py --dataset sharegpt`)
-8. [ ] Training (`sbatch jobs/train_qwen3_4b_eagle3.sh`)
-9. [ ] Benchmark (`sbatch jobs/bench_eagle3.sh`)
+7. [ ] Environment verification (`sbatch jobs/check_cuda.sh`)
+8. [ ] Data preparation (`python scripts/prepare_data.py --dataset sharegpt`)
+9. [ ] Training (`sbatch jobs/train_qwen3_4b_eagle3.sh`)
+10. [ ] Benchmark (`sbatch jobs/bench_eagle3.sh`)

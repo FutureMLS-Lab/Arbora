@@ -6,8 +6,8 @@
 #SBATCH --time=01:00:00
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=32G
-#SBATCH --output=flash_attn_build_%j.log
-#SBATCH --error=flash_attn_build_%j.log
+#SBATCH --output=jobs/flash_attn_build_%j.log
+#SBATCH --error=jobs/flash_attn_build_%j.log
 
 eval "$(/data/home/chuyi2024/miniconda3/bin/conda shell.bash hook)"
 conda activate specforge
