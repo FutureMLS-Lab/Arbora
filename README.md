@@ -1,20 +1,43 @@
-# SpecForge 环境配置文档
+# SpecForge - Qwen3-4B EAGLE3 Training Guide
 
-## 1. 服务器信息
+> Train speculative decoding draft models (EAGLE3) for Qwen3-4B, optimized for 8x H200 cluster.
 
-| 项目 | 值 |
+## Overview
+
+[SpecForge](https://github.com/sgl-project/SpecForge) is the SGLang team's framework for training speculative decoding models. This repo contains scripts and configs for training an **EAGLE3 draft model** for **Qwen3-4B** on the `gpuh2002` 8x H200 node.
+
+**What is EAGLE3?** A speculative decoding approach where a lightweight draft model predicts upcoming tokens, and the target model verifies them in parallel. This can achieve up to **3-4x inference speedup** without changing output quality.
+
+### Training Strategy: 8x H200
+
+| Item | Value |
+|------|-------|
+| Target Model | `Qwen/Qwen3-4B` (~8GB BF16) |
+| Draft Model | EAGLE3 (1-layer LlamaForCausalLMEagle3) |
+| GPUs | 8x NVIDIA H200 (141GB HBM3e each) |
+| Parallelism | **TP=1, DP=8** |
+| Effective Batch Size | 8 GPUs x 2 per-GPU = **16** |
+| Training Mode | Online (target model generates hidden states on the fly) |
+
+**Why TP=1, DP=8?** Qwen3-4B is only ~8GB in BF16, fitting easily on a single H200. No tensor parallelism needed. Using all 8 GPUs for data parallelism maximizes throughput.
+
+---
+
+## 1. Server Info
+
+| Item | Value |
 |------|-----|
-| 登录节点 | **login002**（login001 的 SLURM 状态异常，不要用） |
-| SSH Host | `gpupcy2`（经 login001 跳转到 login002） |
-| 用户名 | `chuyi2024` |
-| SLURM Account | `hmt03`（所有 sbatch 必须加 `--account=hmt03`） |
-| 工作目录 | `/data/home/chuyi2024/rw/speculative-decoding/SpecForge` |
+| Login Node | **login002** (login001 SLURM status broken, do not use) |
+| SSH Host | `gpupcy2` (jumps through login001 to login002) |
+| User | `chuyi2024` |
+| SLURM Account | `hmt03` (all sbatch must include `--account=hmt03`) |
+| Working Dir | `/data/home/chuyi2024/rw/speculative-decoding/SpecForge` |
 
-## 2. SSH 配置
+## 2. SSH Config
 
 ### Windows SSH Config
 
-文件位置：`C:\Users\wyz16\.ssh\config`
+Location: `C:\Users\wyz16\.ssh\config`
 
 ```
 Host gpupcy
@@ -37,28 +60,27 @@ Host gpupcy2
     IdentityFile ~/.ssh/id_ed25519
 ```
 
-### 连接方式
+### Connection
 
-- **Cursor Remote SSH**：选择 `gpupcy2`，直接连 login002
-- **PowerShell**：`ssh gpupcy2`
-- **前提**：Windows 上 Clash 代理（`127.0.0.1:7897`）需要开着
+- **Cursor Remote SSH**: select `gpupcy2`, connects directly to login002
+- **PowerShell**: `ssh gpupcy2`
+- **Prerequisite**: Clash proxy (`127.0.0.1:7897`) must be running on Windows
 
-### 免密登录
+Password-free login already configured (ed25519 public key in `authorized_keys`).
 
-已配置。公钥（`~/.ssh/id_ed25519.pub`）已添加到服务器 `~/.ssh/authorized_keys`。
+## 3. Environment Setup
 
-## 3. Conda 环境
+### Conda
 
-| 项目 | 值 |
+| Item | Value |
 |------|-----|
-| Conda 路径 | `/data/home/chuyi2024/miniconda3` |
-| 环境名 | `specforge` |
-| 环境路径 | `/data/home/chuyi2024/miniconda3/envs/specforge` |
+| Conda Path | `/data/home/chuyi2024/miniconda3` |
+| Env Name | `specforge` |
 | Python | 3.11.13 |
 
-## 4. PyTorch 安装
+### PyTorch Installation
 
-服务器下载国外源较慢（~40-80 kB/s）。推荐用 tmux 防断连后台下载：
+Server has slow international downloads (~40-80 kB/s). Use tmux to prevent disconnection:
 
 ```bash
 tmux new -s install
@@ -67,81 +89,190 @@ pip install torch torchvision torchaudio --index-url https://download.pytorch.or
 pip install sympy networkx jinja2 filelock "typing-extensions>=4.10" "fsspec>=0.8.5"
 ```
 
-`--no-deps` 跳过 nvidia-cudnn / nvidia-cuda-nvrtc 等大包（服务器 `/usr/local/cuda-12.8` 已有），大幅减少下载量。
+`--no-deps` skips nvidia-cudnn/nvidia-cuda-nvrtc (server already has `/usr/local/cuda-12.8`).
 
-断连后重新查看：`tmux attach -t install`
+Reconnect: `tmux attach -t install`
 
-## 5. SLURM 脚本模板
+### SpecForge Installation
 
-所有提交脚本必须包含：
+```bash
+conda activate specforge
+cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
+pip install -v . --prerelease=allow
+```
+
+### Flash Attention (GPU node)
+
+```bash
+sbatch jobs/build_flash_attn.sh
+```
+
+## 4. Data Preparation
+
+```bash
+# Prepare ShareGPT dataset (120K conversations)
+python scripts/prepare_data.py --dataset sharegpt
+```
+
+Output: `cache/dataset/sharegpt_train.jsonl`
+
+For higher quality, regenerate data through the target model:
+
+```bash
+# Start SGLang server (on a GPU node)
+python3 -m sglang.launch_server --model Qwen/Qwen3-4B --port 30000
+
+# Regenerate
+python scripts/regenerate_train_data.py \
+    --server-address localhost:30000 \
+    --input-file-path ./cache/dataset/sharegpt_train.jsonl \
+    --output-file-path ./cache/dataset/sharegpt_qwen3-4b_regen.jsonl
+```
+
+## 5. Training
+
+### Quick Start (8x H200)
+
+```bash
+sbatch jobs/train_qwen3_4b_eagle3.sh
+```
+
+This submits the full training job with:
+- 8 GPUs, DP=8, TP=1
+- batch_size=2 per GPU (effective=16)
+- 10 epochs, lr=1e-4, max_length=4096
+- wandb logging enabled
+
+### Manual Launch (for debugging)
+
+```bash
+# Single GPU test
+bash examples/run_qwen3_4b_eagle3_online.sh 1 1
+
+# 8 GPU full training
+bash examples/run_qwen3_4b_eagle3_online.sh 8 1
+```
+
+### Key Hyperparameters
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `--num-epochs` | 10 | Training epochs |
+| `--batch-size` | 1-2 | Per-GPU batch size |
+| `--learning-rate` | 1e-4 | Initial learning rate |
+| `--max-length` | 4096 | Max sequence length |
+| `--warmup-ratio` | 0.015 | LR warmup ratio |
+| `--max-grad-norm` | 0.5 | Gradient clipping norm |
+| `--ttt-length` | 7 | Test-Time Training length |
+| `--tp-size` | 1 | Tensor parallelism (1 for 4B model) |
+| `--chat-template` | qwen | Chat template (`qwen` for Qwen3-4B) |
+| `--save-interval` | 5000 | Checkpoint save interval |
+
+### Training Monitoring
+
+```bash
+# Check job status
+squeue -u chuyi2024
+
+# View training log
+tail -f jobs/train_qwen3_4b_eagle3_<jobid>.log
+
+# Cancel job
+scancel <jobid>
+```
+
+Wandb dashboard: training loss, learning rate, and throughput are logged automatically.
+
+## 6. Post-Training: Benchmark
+
+After training, benchmark the draft model with SGLang:
+
+```bash
+python3 -m sglang.launch_server \
+    --model Qwen/Qwen3-4B \
+    --speculative-algorithm EAGLE3 \
+    --speculative-draft-model-path ./outputs/qwen3-4b-eagle3-sharegpt \
+    --speculative-num-steps 3 \
+    --speculative-eagle-topk 1 \
+    --speculative-num-draft-tokens 4
+```
+
+Or submit via SLURM:
+
+```bash
+sbatch jobs/bench_eagle3.sh
+```
+
+## 7. Project Structure
+
+```
+SpecForge/
+├── scripts/                # Training & data preparation scripts
+│   ├── train_eagle3.py     # EAGLE3 online training entry point
+│   ├── train_dflash.py     # DFlash training entry point
+│   ├── prepare_data.py     # Dataset preparation
+│   └── regenerate_train_data.py
+├── configs/                # Draft model configs
+│   ├── qwen3-4b-eagle3.json    # <-- Our config
+│   ├── qwen3-8b-eagle3.json
+│   └── ...
+├── examples/               # Example training scripts
+│   ├── run_qwen3_4b_eagle3_online.sh  # <-- Our example
+│   └── ...
+├── jobs/                   # SLURM job scripts
+│   ├── train_qwen3_4b_eagle3.sh  # <-- Our 8x H200 job
+│   ├── build_flash_attn.sh
+│   ├── bench_eagle3.sh
+│   └── check_cuda.sh
+├── specforge/              # Source code
+│   ├── modeling/           # Model implementations (Qwen3 supported)
+│   ├── data/               # Data processing & chat templates
+│   ├── core/               # EAGLE3 & DFlash training wrappers
+│   └── ...
+├── cache/dataset/          # Prepared datasets
+└── outputs/                # Training checkpoints
+```
+
+## 8. SLURM Reference
+
+All submission scripts must include:
 
 ```bash
 #!/bin/bash
 #SBATCH --account=hmt03
-#SBATCH --partition=h200          # 按需改分区
-#SBATCH --gres=gpu:1              # 按需改 GPU 数量
-#SBATCH --time=24:00:00
-#SBATCH --cpus-per-task=16
+#SBATCH --partition=h200
+#SBATCH --gres=gpu:8
+#SBATCH --time=48:00:00
+#SBATCH --cpus-per-task=128
+#SBATCH --mem=512G
 #SBATCH --output=jobs/xxx_%j.log
 #SBATCH --error=jobs/xxx_%j.log
 
-# ── 环境初始化（固定写法）──
 eval "$(/data/home/chuyi2024/miniconda3/bin/conda shell.bash hook)"
 conda activate specforge
 export CUDA_HOME=/usr/local/cuda-12.8
 export PATH=$CUDA_HOME/bin:$PATH
-
 cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
-
-# ── 以下写具体任务 ──
 ```
 
-### 常用命令
+Common commands:
 
 ```bash
-sbatch jobs/xxx.sh          # 提交
-squeue -u chuyi2024         # 查看状态
-scancel <jobid>             # 取消
-cat jobs/xxx_<jobid>.log    # 查看输出
+sbatch jobs/xxx.sh          # Submit
+squeue -u chuyi2024         # Check status
+scancel <jobid>             # Cancel
+cat jobs/xxx_<jobid>.log    # View output
+bash gpustat.sh             # Check GPU availability (from parent dir)
 ```
 
-## 6. 项目目录结构
+## 9. Checklist
 
-```
-speculative-decoding/
-├── gpustat.sh                  # 集群 GPU 状态查看工具（bash gpustat.sh）
-└── SpecForge/
-    ├── scripts/                # SpecForge 自带训练/数据脚本
-    ├── configs/                # Draft model 配置
-    ├── examples/               # 官方示例训练脚本
-    ├── specforge/              # SpecForge 源码
-    ├── cache/dataset/          # prepare_data.py 生成的数据
-    ├── outputs/                # 训练输出（checkpoint）
-    └── jobs/                   # SLURM 提交脚本
-        ├── check_cuda.sh
-        ├── build_flash_attn.sh
-        ├── train_eagle3.sh
-        └── bench_eagle3.sh
-```
-
-## 7. 集群状态查看
-
-```bash
-cd /data/home/chuyi2024/rw/speculative-decoding
-bash gpustat.sh
-```
-
-显示所有 GPU 节点的占用/空闲数、运行中的 job、排队情况。
-
-## 8. 待完成步骤
-
-1. [x] SSH 免密 + login002 直连
-2. [x] Conda 环境创建（Python 3.11）
-3. [x] CUDA 环境确认（nvcc 12.8, GCC 11.5）
-4. [ ] PyTorch 安装（tmux 下载中）
-5. [ ] SpecForge 安装（`pip install -v .`）
-6. [ ] Flash Attention 编译（`sbatch jobs/build_flash_attn.sh`）
-7. [ ] 数据准备（`python scripts/prepare_data.py --dataset sharegpt`）
-8. [ ] 检查 SpecForge 的 Qwen3 config 和 chat template
-9. [ ] 训练（`sbatch jobs/train_eagle3.sh`）
-10. [ ] Benchmark（`sbatch jobs/bench_eagle3.sh`）
+1. [x] SSH password-free + login002 direct connection
+2. [x] Conda environment (Python 3.11)
+3. [x] CUDA environment confirmed (nvcc 12.8, GCC 11.5)
+4. [ ] PyTorch installation (tmux download)
+5. [ ] SpecForge installation (`pip install -v .`)
+6. [ ] Flash Attention build (`sbatch jobs/build_flash_attn.sh`)
+7. [ ] Data preparation (`python scripts/prepare_data.py --dataset sharegpt`)
+8. [ ] Training (`sbatch jobs/train_qwen3_4b_eagle3.sh`)
+9. [ ] Benchmark (`sbatch jobs/bench_eagle3.sh`)
