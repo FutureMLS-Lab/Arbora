@@ -2,64 +2,53 @@
 #SBATCH --job-name=eagle3-qwen3-4b
 #SBATCH --account=hmt03
 #SBATCH --partition=h200
+#SBATCH --nodelist=gpuh2002
 #SBATCH --gres=gpu:1
 #SBATCH --time=24:00:00
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=64G
-#SBATCH --output=train_eagle3_%j.log
-#SBATCH --error=train_eagle3_%j.log
+#SBATCH --output=jobs/train_eagle3_%j.log
+#SBATCH --error=jobs/train_eagle3_%j.log
 
-# ── 环境 ──
+# ============================================================================
+# Qwen3-4B EAGLE3 Single-GPU Training (for testing / small runs)
+# For full 8x H200 training, use: sbatch jobs/train_qwen3_4b_eagle3.sh
+# ============================================================================
+
+# ── Environment ──
 eval "$(/data/home/chuyi2024/miniconda3/bin/conda shell.bash hook)"
 conda activate specforge
 export CUDA_HOME=/usr/local/cuda-12.8
 export PATH=$CUDA_HOME/bin:$PATH
 
-cd ~/SpecForge
+# GPU nodes have no internet - use cached models only
+export HF_HUB_OFFLINE=1
 
-echo "=== 节点: $(hostname) | GPU: $(nvidia-smi --query-gpu=name --format=csv,noheader | head -1) ==="
-echo "=== 时间: $(date) ==="
+cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
 
-# ── 配置（根据 Step 1.7 检查结果修改）──
-TARGET_MODEL="Qwen/Qwen3-4B-Instruct"
-TRAIN_DATA="./cache/dataset/sharegpt_train.jsonl"
-OUTPUT_DIR="./outputs/qwen3-4b-eagle3"
+echo "=== Node: $(hostname) | GPU: $(nvidia-smi --query-gpu=name --format=csv,noheader | head -1) ==="
+echo "=== Start: $(date) ==="
+
 NUM_GPUS=1
 
-# draft model config（如果脚本能自动推导就留空）
-DRAFT_CONFIG=""  # 例如 "./configs/qwen3-dense-eagle3.json"
-
-# chat template（grep specforge/data/template*.py 确认）
-CHAT_TEMPLATE="qwen3"
-
-# 训练入口（ls scripts/train_eagle3*.py 确认）
-TRAIN_SCRIPT="scripts/train_eagle3.py"
-
-# ── 构建命令 ──
-CMD="torchrun \
+torchrun \
     --standalone \
     --nproc_per_node ${NUM_GPUS} \
-    ${TRAIN_SCRIPT} \
-    --target-model-path ${TARGET_MODEL} \
-    --train-data-path ${TRAIN_DATA} \
-    --output-dir ${OUTPUT_DIR} \
+    scripts/train_eagle3.py \
+    --target-model-path Qwen/Qwen3-4B \
+    --draft-model-config ./configs/qwen3-4b-eagle3.json \
+    --train-data-path ./cache/dataset/sharegpt_train.jsonl \
+    --output-dir ./outputs/qwen3-4b-eagle3-sharegpt \
     --num-epochs 2 \
     --batch-size 1 \
     --learning-rate 1e-4 \
     --max-length 2048 \
-    --chat-template ${CHAT_TEMPLATE} \
+    --chat-template qwen \
     --cache-dir ./cache \
-    --report-to wandb"
+    --embedding-key model.embed_tokens.weight \
+    --tp-size 1 \
+    --target-model-backend sglang \
+    --log-interval 50
 
-if [ -n "${DRAFT_CONFIG}" ]; then
-    CMD="${CMD} --draft-model-config ${DRAFT_CONFIG}"
-fi
-
-echo "=== 命令 ==="
-echo "${CMD}"
-echo "============="
-
-eval ${CMD}
-
-echo "=== 训练完成: $(date) ==="
-ls -la ${OUTPUT_DIR}/
+echo "=== Training complete: $(date) ==="
+ls -la ./outputs/qwen3-4b-eagle3-sharegpt/
