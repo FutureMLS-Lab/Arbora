@@ -88,13 +88,10 @@ Server has slow international downloads (~40-80 kB/s). Use tmux to prevent disco
 ```bash
 tmux new -s install
 conda activate specforge
-pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128 --no-deps
-pip install sympy networkx jinja2 filelock "typing-extensions>=4.10" "fsspec>=0.8.5"
+pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128
 ```
 
-`--no-deps` skips nvidia-cudnn/nvidia-cuda-nvrtc (server already has `/usr/local/cuda-12.8`).
-
-Reconnect: `tmux attach -t install`
+下载量较大，建议在 tmux 中运行防止断连。Reconnect: `tmux attach -t install`
 
 ### Step 2: SpecForge Installation
 
