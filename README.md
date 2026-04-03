@@ -193,7 +193,7 @@ sbatch jobs/train_qwen3_4b_eagle3.sh
 | Max Length | 4096 |
 | Save Interval | 15000 steps |
 | Output | `outputs/qwen3-4b-eagle3-flash-v2/` |
-| 预计耗时 | 15-20 小时 |
+| 预计耗时 | ~27 小时 |
 
 ### 方案 B: Flex Attention（无需 flash-attn）
 
@@ -212,6 +212,34 @@ sbatch jobs/train_qwen3_4b_flex.sh
 | Learning Rate | 1e-4 |
 | Output | `outputs/qwen3-4b-eagle3-flex/` |
 | 预计耗时 | ~9.5 小时 |
+
+### 超参数对训练时间和效果的影响
+
+| 参数 | 对训练时间的影响 | 对训练效果的影响 | 调参建议 |
+|------|----------------|----------------|---------|
+| `--batch-size` | BS 越大 → 步数越少 → 训练越快 | BS 过大 → 更新次数少 → 可能欠拟合 | 4B 模型建议 1-2，不要超过 4 |
+| `--num-epochs` | 线性增加训练时间 | 更多 epoch → loss 更低，但过多会过拟合 | 10-15 为宜 |
+| `--learning-rate` | 无直接影响 | LR 过大 → 训练不稳定；过小 → 收敛慢 | BS=8 用 5e-5，BS=14-16 用 1e-4 |
+| `--max-length` | 越长 → 每步越慢，显存占用越大 | 越长 → 模型学习长上下文能力更好 | 4096（默认，H200 显存足够） |
+| `--warmup-ratio` | 无直接影响 | 前 1.5% 步线性升温，防止初期梯度爆炸 | 0.015（默认即可） |
+| `--max-grad-norm` | 无直接影响 | 梯度裁剪，防止梯度爆炸 | 0.5（默认即可） |
+| `--save-interval` | 无直接影响（但保存时会短暂暂停） | 不影响效果，只影响磁盘占用 | 总步数/15 左右 |
+| GPU 数量 (DP) | 更多卡 → 有效 BS 更大 → 步数更少 | 同 batch-size 的影响 | 需平衡速度和效果 |
+
+**核心公式：**
+```
+每 epoch 步数 = 数据集样本数 / (GPU数 × batch_size)
+总步数 = 每 epoch 步数 × num_epochs
+训练时间 ≈ 总步数 / 速度(it/s)
+```
+
+**实测数据（sharegpt 120K 样本）：**
+
+| 配置 | 每 epoch 步数 | 总步数 | 速度 | 总耗时 | 最终效果 |
+|------|-------------|-------|------|-------|---------|
+| 7卡×BS2, 10ep | 8,620 | 86,200 | 2.5 it/s | 9.5h | loss=0.43, acc=90% |
+| 8卡×BS2, 10ep | 7,542 | 75,420 | 2.4 it/s | 8.9h | loss=0.64, acc=74% |
+| 8卡×BS1, 15ep | 15,085 | 226,275 | 2.3 it/s | ~27h | TBD |
 
 ### Common Parameters（两个方案共享）
 
