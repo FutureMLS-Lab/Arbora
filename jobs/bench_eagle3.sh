@@ -16,10 +16,24 @@ conda activate specforge
 export CUDA_HOME=/usr/local/cuda-12.8
 export PATH=$CUDA_HOME/bin:$PATH
 
-# GPU nodes have no internet - use cached models only
+# GPU nodes have no internet
 export HF_HUB_OFFLINE=1
+export HF_DATASETS_OFFLINE=1
 
 cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
+
+# ── Copy benchmark data to where scripts expect them ──
+# mtbench: bench runs from benchmarks/, sglang downloads to CWD
+cp -f mtbench.jsonl benchmarks/mtbench.jsonl 2>/dev/null
+
+# gsm8k: sglang downloads to /tmp/test.jsonl, but /tmp is node-local
+# so copy from shared filesystem to GPU node's /tmp
+cp -f cache/bench_data/gsm8k_test.jsonl /tmp/test.jsonl 2>/dev/null
+
+echo "=== Checking benchmark data ==="
+echo "mtbench: $(ls -lh benchmarks/mtbench.jsonl 2>/dev/null || echo 'MISSING')"
+echo "gsm8k:   $(ls -lh /tmp/test.jsonl 2>/dev/null || echo 'MISSING')"
+echo ""
 
 TARGET_MODEL="Qwen/Qwen3-4B"
 DRAFT_MODEL="./outputs/qwen3-4b-eagle3-flex/epoch_9_step_86200"
