@@ -89,9 +89,7 @@ torchrun \
     --log-interval 50 \
     --save-interval 5000 \
     --eval-interval 5000 \
-    --report-to wandb \
-    --wandb-project specforge-qwen3-4b \
-    --wandb-name qwen3-4b-eagle3-8xh200-dp8
+    --report-to none
 
 echo "================================================================"
 echo " Training complete: $(date)"
