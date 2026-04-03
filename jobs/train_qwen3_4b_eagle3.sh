@@ -52,13 +52,13 @@ echo "================================================================"
 TARGET_MODEL="Qwen/Qwen3-4B"
 DRAFT_CONFIG="./configs/qwen3-4b-eagle3.json"
 TRAIN_DATA="./cache/dataset/sharegpt_train.jsonl"
-OUTPUT_DIR="./outputs/qwen3-4b-eagle3-sharegpt"
+OUTPUT_DIR="./outputs/qwen3-4b-eagle3-flash-v2"
 
 NUM_GPUS=8
 TP_SIZE=1          # No tensor parallelism needed for 4B model
-BATCH_SIZE=2       # Per-GPU batch size (effective BS = 8 x 2 = 16)
-NUM_EPOCHS=10
-LR=1e-4
+BATCH_SIZE=1       # Per-GPU batch size (effective BS = 8 x 1 = 8)
+NUM_EPOCHS=15      # More epochs to compensate smaller dataset per epoch
+LR=5e-5            # Smaller LR for smaller batch size, more stable
 MAX_LENGTH=4096
 WARMUP_RATIO=0.015
 MAX_GRAD_NORM=0.5
