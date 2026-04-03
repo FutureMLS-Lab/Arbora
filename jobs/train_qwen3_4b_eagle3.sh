@@ -12,15 +12,14 @@
 #SBATCH --error=jobs/train_qwen3_4b_eagle3_%j.log
 
 # ============================================================================
-# Qwen3-4B EAGLE3 Training on 8x H200
+# Qwen3-4B EAGLE3 Training v2 on 8x H200 (with flash_attn)
 # ============================================================================
 #
 # Architecture:  TP=1, DP=8 (8-way data parallelism)
-# Reason:        Qwen3-4B (~8GB BF16) fits easily on a single H200 (141GB).
-#                No need for tensor parallelism; use all 8 GPUs for data
-#                parallelism to maximize training throughput.
+# Optimized:     Smaller batch (BS=1x8=8) + more epochs (15) + lower LR (5e-5)
+#                for better convergence. v1 had BS=16, 10ep → loss=0.64, acc=74%
 #
-# Effective batch size = NUM_GPUS(8) x BATCH_SIZE(2) = 16
+# Total steps: ~226K (vs v1's 75K), expecting loss < 0.4, acc > 85%
 # ============================================================================
 
 # ── Environment ──
@@ -87,8 +86,8 @@ torchrun \
     --dataloader-num-workers 4 \
     --dist-timeout 60 \
     --log-interval 50 \
-    --save-interval 5000 \
-    --eval-interval 5000 \
+    --save-interval 15000 \
+    --eval-interval 15000 \
     --report-to none
 
 echo "================================================================"
