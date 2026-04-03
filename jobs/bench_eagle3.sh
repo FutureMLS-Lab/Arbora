@@ -2,7 +2,7 @@
 #SBATCH --job-name=bench-eagle3
 #SBATCH --account=hmt03
 #SBATCH --partition=h200
-#SBATCH --nodelist=gpuh2002
+#SBATCH --nodelist=gpuh2001
 #SBATCH --gres=gpu:1
 #SBATCH --time=02:00:00
 #SBATCH --cpus-per-task=16
