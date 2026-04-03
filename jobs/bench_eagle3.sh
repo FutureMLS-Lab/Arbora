@@ -22,7 +22,7 @@ export HF_HUB_OFFLINE=1
 cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
 
 TARGET_MODEL="Qwen/Qwen3-4B"
-DRAFT_MODEL="./outputs/qwen3-4b-eagle3-flex"
+DRAFT_MODEL="./outputs/qwen3-4b-eagle3-flex/epoch_9_step_86200"
 PORT=30000
 
 echo "=== Starting SGLang Server ==="
