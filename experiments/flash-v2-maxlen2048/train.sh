@@ -3,7 +3,7 @@
 #SBATCH --account=hmt03
 #SBATCH --partition=h200
 #SBATCH --nodes=1
-#SBATCH --nodelist=gpuh2001
+#SBATCH --nodelist=gpuh2002
 #SBATCH --gres=gpu:8
 #SBATCH --time=48:00:00
 #SBATCH --output=experiments/flash-v2-maxlen2048/logs/train_%j.log

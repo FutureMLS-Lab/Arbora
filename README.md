@@ -144,19 +144,19 @@ grep "Training Epoch.*100%" experiments/<name>/logs/train_<jobid>.log
 
 ## 3. Benchmark & Analysis
 
-### 提交 Bench（每 checkpoint 1 卡，自动并行调度）
+### 提交 Bench（4 卡并行，单 SLURM job）
 
 ```bash
-bash scripts/submit_bench_all.sh <experiment_name>
-# 例: bash scripts/submit_bench_all.sh flash-v2
+sbatch experiments/<name>/bench_all.sh
+tail -f experiments/<name>/logs/bench_<jobid>.log
 ```
 
-为每个 checkpoint 提交一个独立的 1-GPU SLURM job。有 N 张空闲 GPU 就同时跑 N 个。
+一个 SLURM job 申请 4 张 GPU，每张卡同时 bench 一个 checkpoint，分波次处理直到全部完成。
 
 - 已 bench 的 checkpoint 自动跳过（断点续跑）
 - 结果: `experiments/<name>/results/<checkpoint>_results_*.jsonl`
-- 日志: `experiments/<name>/results/<checkpoint>_slurm.log`
-- 查看进度: `squeue -u chuyi2024`
+- 日志: `experiments/<name>/results/<checkpoint>_bench.log`
+- 所有 bench 统一在 gpuh2002 上运行
 
 ### 查看结果
 
@@ -208,7 +208,7 @@ experiments/                        # 每个实验独立目录
 outputs/                            # 训练 checkpoint
 scripts/
 ├── train_eagle3.py                # SpecForge 训练入口
-├── submit_bench_all.sh            # 提交所有 checkpoint 的 bench（每个 1 GPU）
+├── bench_all_core.sh              # Bench 并行核心逻辑（4 GPU 分波次处理）
 ├── compare_results.py             # 文本对比
 ├── visualize_results.py           # 可视化
 ├── check_deps.py                  # 依赖检查
