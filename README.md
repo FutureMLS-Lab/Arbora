@@ -144,18 +144,19 @@ grep "Training Epoch.*100%" experiments/<name>/logs/train_<jobid>.log
 
 ## 3. Benchmark & Analysis
 
-### 提交 Bench（8 卡并行，所有 checkpoint）
+### 提交 Bench（每 checkpoint 1 卡，自动并行调度）
 
 ```bash
-sbatch experiments/<name>/bench_all.sh
-tail -f experiments/<name>/logs/bench_<jobid>.log
+bash scripts/submit_bench_all.sh <experiment_name>
+# 例: bash scripts/submit_bench_all.sh flash-v2
 ```
 
-bench_all 自动：
-- 检测 SLURM 分配的 GPU 数量，每张卡同时 bench 一个 checkpoint
+为每个 checkpoint 提交一个独立的 1-GPU SLURM job。有 N 张空闲 GPU 就同时跑 N 个。
+
 - 已 bench 的 checkpoint 自动跳过（断点续跑）
 - 结果: `experiments/<name>/results/<checkpoint>_results_*.jsonl`
-- 日志: `experiments/<name>/results/<checkpoint>_bench.log`
+- 日志: `experiments/<name>/results/<checkpoint>_slurm.log`
+- 查看进度: `squeue -u chuyi2024`
 
 ### 查看结果
 
@@ -199,7 +200,7 @@ python scripts/visualize_results.py \
 experiments/                        # 每个实验独立目录
 ├── <name>/
 │   ├── train.sh                   # 训练脚本
-│   ├── bench_all.sh               # Bench 所有 checkpoint（多卡并行）
+│   ├── bench_all.sh               # Bench 配置（OUTPUT_DIR 等，被 submit_bench_all.sh 读取）
 │   ├── logs/                      # SLURM 日志
 │   ├── results/                   # Bench 结果 + 每 checkpoint 日志
 │   └── figures/                   # 可视化图表
@@ -207,7 +208,7 @@ experiments/                        # 每个实验独立目录
 outputs/                            # 训练 checkpoint
 scripts/
 ├── train_eagle3.py                # SpecForge 训练入口
-├── bench_all_core.sh              # Bench 并行核心逻辑
+├── submit_bench_all.sh            # 提交所有 checkpoint 的 bench（每个 1 GPU）
 ├── compare_results.py             # 文本对比
 ├── visualize_results.py           # 可视化
 ├── check_deps.py                  # 依赖检查
