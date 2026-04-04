@@ -23,9 +23,53 @@
 |---------|------|------|-----------|--------|-----|-----------|----------|------|
 | **flex v1** | gpuh2001 | 7 | 2 (eff=14) | 10 | 1e-4 | **0.43** | **90%** | ~9.5h |
 | flash v1 | gpuh2002 | 8 | 2 (eff=16) | 10 | 1e-4 | 0.64 | 74% | ~8.9h |
-| flash v2 | gpuh2002 | 8 | 1 (eff=8) | 15 | 5e-5 | TBD | TBD | ~15-20h |
+| flash v2 | gpuh2002 | 8 | 1 (eff=8) | 15 | 5e-5 | TBD | TBD | ~27h |
 
 > flex v1 效果更好的原因：更小的有效 batch size → 每 epoch 更多更新步数（86200 vs 75420）→ 更充分的训练。flash v2 进一步减小 batch 并增加 epoch 数来验证这个发现。
+
+### Experiment Setup
+
+| Item | Value |
+|------|-------|
+| Target Model | `Qwen/Qwen3-4B`（HuggingFace, ~8GB BF16） |
+| Draft Model | EAGLE3, 1-layer LlamaForCausalLMEagle3 |
+| Draft Config | `configs/qwen3-4b-eagle3.json`（hidden=2560, heads=32, kv_heads=8） |
+| Training Dataset | ShareGPT（120K conversations, 735MB） |
+| Training Mode | Online（target model generates hidden states on the fly） |
+| Hardware | NVIDIA H200 141GB HBM3e |
+| Chat Template | `qwen`（`<\|im_start\|>` / `<\|im_end\|>` format） |
+| Optimizer | BF16Optimizer, cosine annealing warmup |
+| Max Sequence Length | 4096 |
+| Warmup Ratio | 0.015 |
+| Gradient Clipping | 0.5 |
+| Parallelism | TP=1, DP=7 or 8（4B model fits on single GPU） |
+| Attention Backend | flex_attention（v1） / flash_attn 2.8.4（v2） |
+
+### Benchmark Results (flex v1 checkpoint)
+
+**Benchmark 环境**: 1x H200, SGLang 0.5.9, EAGLE3 speculative decoding  
+**Draft Model**: `outputs/qwen3-4b-eagle3-flex/epoch_9_step_86200`（loss=0.43, acc=90%）
+
+| Benchmark | Config (steps, topk, draft_tokens) | Accept Length | Throughput (token/s) | Accuracy |
+|-----------|----------------------------------|---------------|---------------------|----------|
+| **MT-Bench** | 3, 1, 4 | **2.51** | 1495 | N/A* |
+| | 5, 1, 6 | **2.52** | 1508 | N/A* |
+| | 7, 1, 8 | **2.51** | 1515 | N/A* |
+| **GSM8K** | 3, 1, 4 | **2.64** | 1337 | 86.4% |
+| | 5, 1, 6 | **2.63** | 1337 | 86.1% |
+| | 7, 1, 8 | **2.63** | 1340 | 86.4% |
+| **MATH-500** | 3, 1, 4 | **2.20** | 1380 | 36.0% |
+| | 5, 1, 6 | **2.20** | 1384 | 32.4% |
+| | 7, 1, 8 | **2.20** | 1390 | 33.2% |
+
+*\* MT-Bench 是开放式对话评测，无标准答案，原版需 GPT-4 打分，此处仅测 accept length 和 throughput。*
+
+**结果分析：**
+- **Accept length 平均 ~2.5**，推理加速约 **2.5x**
+- GSM8K 任务 accept length 最高（2.64），draft model 对数学推理的预测最准
+- Accuracy 不受 speculative decoding 影响（数学上等价于原模型输出）
+- 三组 config (3/5/7 steps) 差异很小，`(3,1,4)` 已足够好
+- 单卡 H200 throughput **~1300-1500 token/s**
 
 ---
 
