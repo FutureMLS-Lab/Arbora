@@ -2,8 +2,7 @@
 #SBATCH --job-name=bench-flex-v1
 #SBATCH --account=hmt03
 #SBATCH --partition=h200
-#SBATCH --nodelist=gpuh2001
-#SBATCH --gres=gpu:8
+#SBATCH --gres=gpu:1
 #SBATCH --time=04:00:00
 #SBATCH --output=experiments/flex-v1/logs/bench_%j.log
 #SBATCH --error=experiments/flex-v1/logs/bench_%j.log

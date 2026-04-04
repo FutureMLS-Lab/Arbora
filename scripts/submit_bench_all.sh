@@ -1,0 +1,112 @@
+#!/bin/bash
+# ============================================================================
+# Submit Bench Jobs - One per Checkpoint, 1 GPU each
+# ============================================================================
+# Usage:
+#   bash scripts/submit_bench_all.sh <experiment_name>
+#
+# Example:
+#   bash scripts/submit_bench_all.sh flash-v2
+#
+# This submits one SLURM job per checkpoint. SLURM auto-schedules them
+# across available GPUs. N free GPUs = N checkpoints benched in parallel.
+# ============================================================================
+
+if [ -z "$1" ]; then
+    echo "Usage: bash scripts/submit_bench_all.sh <experiment_name>"
+    echo "Example: bash scripts/submit_bench_all.sh flash-v2"
+    exit 1
+fi
+
+EXP_NAME=$1
+EXP_DIR="experiments/${EXP_NAME}"
+BENCH_TEMPLATE="${EXP_DIR}/bench_all.sh"
+
+if [ ! -f "$BENCH_TEMPLATE" ]; then
+    echo "Error: ${BENCH_TEMPLATE} not found"
+    exit 1
+fi
+
+# Read OUTPUT_DIR from bench_all.sh
+OUTPUT_DIR=$(grep "^OUTPUT_DIR=" $BENCH_TEMPLATE | sed 's/OUTPUT_DIR=//' | tr -d '"')
+RESULTS_DIR=$(grep "^RESULTS_DIR=" $BENCH_TEMPLATE | sed 's/RESULTS_DIR=//' | tr -d '"')
+
+if [ -z "$OUTPUT_DIR" ]; then
+    echo "Error: OUTPUT_DIR not found in $BENCH_TEMPLATE"
+    exit 1
+fi
+
+mkdir -p $RESULTS_DIR
+
+echo "Experiment: $EXP_NAME"
+echo "Output dir: $OUTPUT_DIR"
+echo "Results dir: $RESULTS_DIR"
+echo ""
+
+# Collect checkpoints
+SUBMITTED=0
+SKIPPED=0
+
+for CKPT_DIR in $(ls -d ${OUTPUT_DIR}/epoch_* 2>/dev/null | sort -t_ -k4,4n); do
+    CKPT_NAME=$(basename $CKPT_DIR)
+
+    if [ ! -f "$CKPT_DIR/config.json" ]; then
+        echo "Skip $CKPT_NAME (no config.json)"
+        SKIPPED=$((SKIPPED + 1))
+        continue
+    fi
+
+    if ls ${RESULTS_DIR}/${CKPT_NAME}_results_*.jsonl 1>/dev/null 2>&1; then
+        echo "Skip $CKPT_NAME (already benched)"
+        SKIPPED=$((SKIPPED + 1))
+        continue
+    fi
+
+    # Submit individual bench job
+    JOBID=$(sbatch --parsable \
+        --job-name="bench-${CKPT_NAME}" \
+        --account=hmt03 \
+        --partition=h200 \
+        --gres=gpu:1 \
+        --time=01:00:00 \
+        --output="${RESULTS_DIR}/${CKPT_NAME}_bench.log" \
+        --error="${RESULTS_DIR}/${CKPT_NAME}_bench.log" \
+        --wrap="
+eval \"\$(/data/home/chuyi2024/miniconda3/bin/conda shell.bash hook)\"
+conda activate specforge
+export CUDA_HOME=/usr/local/cuda-12.8
+export PATH=\$CUDA_HOME/bin:\$PATH
+export HF_HUB_OFFLINE=1
+export HF_DATASETS_OFFLINE=1
+
+cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
+
+# Copy bench data
+cp -f mtbench.jsonl benchmarks/mtbench.jsonl 2>/dev/null
+cp -f cache/bench_data/gsm8k_test.jsonl /tmp/test.jsonl 2>/dev/null
+
+cd benchmarks
+python bench_eagle3.py \
+    --model-path Qwen/Qwen3-4B \
+    --speculative-draft-model-path ${CKPT_DIR} \
+    --speculative-algorithm EAGLE3 \
+    --speculative-num-steps 3 \
+    --speculative-eagle-topk 1 \
+    --speculative-num-draft-tokens 4 \
+    --dtype bfloat16 \
+    --port \$((30000 + RANDOM % 1000)) \
+    --tp-size 1 \
+    --config-list '4,3,1,4' \
+    --benchmark-list mtbench gsm8k math500 \
+    --output-dir ../${RESULTS_DIR} \
+    --name ${CKPT_NAME}
+")
+
+    echo "Submitted $CKPT_NAME → job $JOBID"
+    SUBMITTED=$((SUBMITTED + 1))
+done
+
+echo ""
+echo "Done: $SUBMITTED submitted, $SKIPPED skipped"
+echo "Monitor: squeue -u chuyi2024"
+echo "Results: ls $RESULTS_DIR/"
