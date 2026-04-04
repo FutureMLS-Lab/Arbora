@@ -359,74 +359,125 @@ scancel <jobid>                               # 取消任务
 
 日志中关注：`loss`（越低越好）、`acc`（越高越好）、`it/s`（训练速度）
 
-## 6. Post-Training: Benchmark
+## 6. Post-Training: Benchmark & Analysis
 
-### 6a. 预下载测试数据（login 节点）
+### 6a. 预下载测试数据（login 节点，仅需一次）
 
 ```bash
 export HF_ENDPOINT=https://hf-mirror.com
 python scripts/download_bench_data.py
+# 还需手动拷贝 gsm8k 到共享目录（/tmp 不跨节点）
+mkdir -p cache/bench_data
+cp /tmp/test.jsonl cache/bench_data/gsm8k_test.jsonl
 ```
 
-### 6b. 提交 Benchmark
+### 6b. Bench 所有 Checkpoint
+
+每个实验训练完成后，提交 bench_all 遍历该实验的所有 checkpoint：
 
 ```bash
-sbatch jobs/bench_eagle3.sh
-# 日志: tail -f jobs/bench_eagle3_<jobid>.log
+# 以 flash-v2 为例
+sbatch experiments/flash-v2/bench_all.sh
+
+# 查看进度
+tail -f experiments/flash-v2/logs/bench_<jobid>.log
 ```
 
-> **注意**: `bench_eagle3.sh` 中的 `DRAFT_MODEL` 必须指向具体的 checkpoint 目录（包含 `config.json` + `model.safetensors`），不是输出根目录。例如：
-> ```
-> DRAFT_MODEL="./outputs/qwen3-4b-eagle3-flex/epoch_9_step_86200"  # ✓ 正确
-> DRAFT_MODEL="./outputs/qwen3-4b-eagle3-flex"                     # ✗ 错误
-> ```
+bench_all 会自动：
+1. 遍历 `outputs/<experiment>/epoch_*` 下所有 checkpoint
+2. 对每个 checkpoint 启动 SGLang server → bench mtbench/gsm8k/math500 → 保存结果 → 关闭 server
+3. 已 bench 的 checkpoint 自动跳过（支持断点续跑）
+4. 结果保存到 `experiments/<name>/results/<checkpoint>_results_<timestamp>.jsonl`
 
-### 6c. Benchmark 结果解读
+### 6c. 查看结果对比表
 
-日志中会对每个测试集（mtbench, gsm8k, math500）输出：
+```bash
+# 单个实验：查看所有 checkpoint 的指标对比
+python scripts/compare_results.py experiments/flash-v2/results/
 
-```
-==================================================
-mtbench Evaluation Results
-==================================================
-Number of questions: 80
-Average Accuracy: xx.xx%
-Average Latency: xx.xxx s
-Average Output throughput: xx.xxx token/s
-Average Accept length: x.xxx
-==================================================
+# 多个实验对比
+python scripts/compare_results.py experiments/flash-v2/results/ experiments/flex-v2/results/
 ```
 
-**关键指标：**
+### 6d. 可视化
+
+生成训练过程中各指标随 checkpoint 变化的曲线图：
+
+```bash
+# 单个实验可视化
+python scripts/visualize_results.py experiments/flash-v2/results/
+
+# 多实验对比（曲线叠加在同一图中）
+python scripts/visualize_results.py \
+    experiments/flash-v2/results/ \
+    experiments/flex-v2/results/ \
+    experiments/exp-a-lr1e4/results/ \
+    -o experiments/comparison_figures/
+```
+
+输出图表（保存到 `experiments/<name>/figures/`）：
+
+| 文件 | 内容 |
+|------|------|
+| `accept_length.png` | Accept length vs training step（核心指标，3 个 benchmark 子图） |
+| `throughput.png` | Throughput vs training step |
+| `accuracy.png` | Accuracy vs training step（GSM8K, MATH-500） |
+| `summary.png` | 所有指标 2x3 汇总图 |
+| `summary_table.txt` | 文本对比表，标注最佳 checkpoint |
+
+图表特性：
+- 最佳 checkpoint 自动标注（数值 + step）
+- 多实验对比时用不同颜色区分
+- 横轴自动格式化为 `15k`, `60k` 等
+
+### 6e. Benchmark 指标解读
 
 | Metric | 含义 | 目标 |
 |--------|------|------|
-| **Accept length** | 每次验证平均接受的 token 数，≈ 加速比 | >2.0 好，>3.0 优秀 |
+| **Accept length** | 每次验证平均接受的 token 数，≈ 推理加速比 | >2.0 好，>3.0 优秀 |
 | **Output throughput** | 每秒生成 token 数（token/s）| 越高越好 |
-| **Latency** | 总延迟（秒）| 越低越好 |
-| **Accuracy** | 任务正确率 | 不应因 speculative decoding 下降 |
-
-Benchmark 测试了 3 组 speculative decoding 配置：
-- `(4,3,1,4)` — batch=4, steps=3, topk=1, draft_tokens=4
-- `(4,5,1,6)` — batch=4, steps=5, topk=1, draft_tokens=6
-- `(4,7,1,8)` — batch=4, steps=7, topk=1, draft_tokens=8
-
-对比哪组的 accept length 和 throughput 最优。
+| **Accuracy** | 任务正确率（GSM8K/MATH-500）| 不应因 speculative decoding 下降 |
 
 ## 7. Project Structure
 
 ```
-SpecForge/
-├── scripts/
-│   ├── train_eagle3.py             # EAGLE3 训练入口
-│   ├── prepare_data.py             # 数据准备
-│   ├── download_bench_data.py      # Benchmark 数据预下载
-│   ├── check_deps.py              # 依赖检查
-│   └── regenerate_train_data.py
-├── configs/
-│   └── qwen3-4b-eagle3.json       # Draft model config
-├── examples/
-│   └── run_qwen3_4b_eagle3_online.sh
+experiments/                        # 每个实验独立目录
+├── flex-v1/
+│   ├── train.sh                   # SLURM 训练脚本
+│   ├── bench_all.sh               # SLURM bench 所有 checkpoint
+│   ├── logs/                      # SLURM 日志 (train_*.log, bench_*.log)
+│   ├── results/                   # bench 结果 (epoch_*_results_*.jsonl)
+│   └── figures/                   # 可视化图表 (*.png, summary_table.txt)
+├── flash-v1/                      # 同结构
+├── flash-v2/
+├── flex-v2/
+├── exp-a-lr1e4/
+└── exp-b-maxlen2048/
+
+outputs/                            # 训练 checkpoint（不动）
+├── qwen3-4b-eagle3-flex/
+├── qwen3-4b-eagle3-sharegpt/
+├── qwen3-4b-eagle3-flash-v2/
+├── qwen3-4b-eagle3-flex-v2/
+├── exp-a-lr1e4/
+└── exp-b-maxlen2048/
+
+scripts/                            # 工具脚本
+├── train_eagle3.py                # SpecForge 训练入口
+├── bench_all_core.sh              # bench 遍历核心逻辑（被 bench_all.sh source）
+├── compare_results.py             # 文本对比表
+├── visualize_results.py           # 可视化图表
+├── check_deps.py                  # 依赖检查
+├── download_bench_data.py         # bench 数据预下载
+└── prepare_data.py                # 训练数据准备
+
+jobs/                               # 环境工具脚本
+├── build_flash_attn.sh
+└── check_cuda.sh
+
+configs/
+└── qwen3-4b-eagle3.json           # Draft model config
+```
 ├── jobs/                           # SLURM 脚本
 │   ├── train_qwen3_4b_eagle3.sh   # Flash v2: 8卡, BS=1, 15ep, gpuh2002
 │   ├── train_qwen3_4b_flex.sh     # Flex v1:  7卡, BS=2, 10ep, gpuh2001
