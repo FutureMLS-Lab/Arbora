@@ -16,6 +16,21 @@
 
 ---
 
+## Current Status
+
+| Job ID | 实验 | 类型 | Node | 状态 |
+|--------|------|------|------|------|
+| 58720 | flex v1 | train | gpuh2001 | ✅ 完成 (loss=0.43, acc=90%) |
+| 58728 | flash v1 | train | gpuh2002 | ✅ 完成 (loss=0.64, acc=74%) |
+| 58795 | flex v1 | bench | gpuh2001 | ✅ 完成 (accept_len ~2.5) |
+| 58791 | flash v2 | train | gpuh2002 | ✅ 完成 |
+| 58822 | flex v2 | train | gpuh2001 | ⏳ running |
+| 58979 | flash v2 | bench | gpuh2002 | ⏳ running (4 GPU 并行) |
+| 58980 | flash-v2-lr1e4 | train | gpuh2001 | 🕐 排队 (等 58822) |
+| 58981 | flash-v2-maxlen2048 | train | gpuh2002 | 🕐 排队 (等 58979) |
+
+---
+
 ## Experiments
 
 ### Experiment Setup
@@ -200,7 +215,7 @@ python scripts/visualize_results.py \
 experiments/                        # 每个实验独立目录
 ├── <name>/
 │   ├── train.sh                   # 训练脚本
-│   ├── bench_all.sh               # Bench 配置（OUTPUT_DIR 等，被 submit_bench_all.sh 读取）
+│   ├── bench_all.sh               # Bench SLURM 脚本（4 GPU 并行，source bench_all_core.sh）
 │   ├── logs/                      # SLURM 日志
 │   ├── results/                   # Bench 结果 + 每 checkpoint 日志
 │   └── figures/                   # 可视化图表
