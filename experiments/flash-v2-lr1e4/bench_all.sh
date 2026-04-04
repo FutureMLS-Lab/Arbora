@@ -2,7 +2,7 @@
 #SBATCH --job-name=bench-flash-v2-lr1e4
 #SBATCH --account=hmt03
 #SBATCH --partition=h200
-#SBATCH --nodelist=gpuh2002
+#SBATCH --nodelist=gpuh2001
 #SBATCH --gres=gpu:4
 #SBATCH --time=04:00:00
 #SBATCH --output=experiments/flash-v2-lr1e4/logs/bench_%j.log
