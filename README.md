@@ -28,8 +28,8 @@
 | 58795 | bench (flex v1) | gpuh2001 | `bench_eagle3.sh` | ✅ 完成 |
 | 58791 | flash v2 | gpuh2002 | `train_qwen3_4b_eagle3.sh` | ⏳ running |
 | 58822 | flex v2 | gpuh2001 | `train_qwen3_4b_flex_v2.sh` | ⏳ running |
-| 58840 | Exp A (LR=1e-4) | gpuh2001 | `exp_a_lr1e4.sh` | 🕐 queued |
-| 58841 | Exp B (len=2048) | gpuh2002 | `exp_b_maxlen2048.sh` | 🕐 queued |
+| TBD | flash-v2-maxlen2048 | gpuh2001 | `experiments/flash-v2-maxlen2048/train.sh` | 待提交 |
+| TBD | flash-v2-lr1e4 | gpuh2002 | `experiments/flash-v2-lr1e4/train.sh` | 待提交 |
 
 #### Phase 1: Exploratory Training
 
@@ -59,21 +59,21 @@
 
 | 实验 | 控制变量 | Baseline (flash v2) | 实验值 | Node | 预计耗时 |
 |------|---------|-------------------|--------|------|---------|
-| **Exp A** | Learning Rate | 5e-5 | **1e-4** | gpuh2001 | ~27h |
-| **Exp B** | Max Length | 4096 | **2048** | gpuh2002 | ~16h |
+| **flash-v2-maxlen2048** | Max Length | 4096 | **2048** | gpuh2001 | ~16h |
+| **flash-v2-lr1e4** | Learning Rate | 5e-5 | **1e-4** | gpuh2002 | ~27h |
 
 **Ablation 固定参数（与 flash v2 完全一致）：**
 - Target Model: `Qwen/Qwen3-4B` | Draft Config: `configs/qwen3-4b-eagle3.json`
 - GPUs: 8x H200 (TP=1, DP=8) | BS: 1 per GPU (eff=8) | Epochs: 15
 - Warmup: 0.015 | Grad Clip: 0.5 | Chat Template: `qwen` | Save Interval: 15000
 
-**Exp A (LR Ablation) 设计逻辑：**
+**flash-v2-lr1e4 (LR Ablation) 设计逻辑：**
 - Phase 1 中 flex v1 (LR=1e-4) 大幅优于 flash v1 (LR=1e-4)，但无法确定是 LR 还是 BS 的贡献
-- Phase 2 已将 BS 统一为 8，Exp A 在此基础上对比 LR=1e-4 vs 5e-5
-- 若 Exp A > flash v2 → 小 batch + 大 LR 是更优组合
-- 若 Exp A < flash v2 → 小 batch 需要配合小 LR 才稳定
+- Phase 2 已将 BS 统一为 8，flash-v2-lr1e4 在此基础上对比 LR=1e-4 vs 5e-5
+- 若 flash-v2-lr1e4 > flash v2 → 小 batch + 大 LR 是更优组合
+- 若 flash-v2-lr1e4 < flash v2 → 小 batch 需要配合小 LR 才稳定
 
-**Exp B (Sequence Length Ablation) 设计逻辑：**
+**flash-v2-maxlen2048 (Sequence Length Ablation) 设计逻辑：**
 - max_length 从 4096 减半到 2048，每步处理 token 数减少，训练加速约 40-50%
 - 总训练时间预计从 ~27h 降到 ~16h
 - 若 accept length 差异 <5% → 可用短序列大幅节省训练成本
@@ -411,7 +411,7 @@ python scripts/visualize_results.py experiments/flash-v2/results/
 python scripts/visualize_results.py \
     experiments/flash-v2/results/ \
     experiments/flex-v2/results/ \
-    experiments/exp-a-lr1e4/results/ \
+    experiments/flash-v2-lr1e4/results/ \
     -o experiments/comparison_figures/
 ```
 
@@ -451,16 +451,16 @@ experiments/                        # 每个实验独立目录
 ├── flash-v1/                      # 同结构
 ├── flash-v2/
 ├── flex-v2/
-├── exp-a-lr1e4/
-└── exp-b-maxlen2048/
+├── flash-v2-lr1e4/
+└── flash-v2-maxlen2048/
 
 outputs/                            # 训练 checkpoint（不动）
 ├── qwen3-4b-eagle3-flex/
 ├── qwen3-4b-eagle3-sharegpt/
 ├── qwen3-4b-eagle3-flash-v2/
 ├── qwen3-4b-eagle3-flex-v2/
-├── exp-a-lr1e4/
-└── exp-b-maxlen2048/
+├── flash-v2-lr1e4/
+└── flash-v2-maxlen2048/
 
 scripts/                            # 工具脚本
 ├── train_eagle3.py                # SpecForge 训练入口

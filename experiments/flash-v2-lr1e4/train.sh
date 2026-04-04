@@ -1,19 +1,19 @@
 #!/bin/bash
-#SBATCH --job-name=exp-a-lr1e4
+#SBATCH --job-name=flash-v2-lr1e4
 #SBATCH --account=hmt03
 #SBATCH --partition=h200
 #SBATCH --nodes=1
-#SBATCH --nodelist=gpuh2001
+#SBATCH --nodelist=gpuh2002
 #SBATCH --gres=gpu:8
 #SBATCH --time=48:00:00
 #SBATCH --cpus-per-task=192
 #SBATCH --mem=1900G
-#SBATCH --output=experiments/exp-a-lr1e4/logs/train_%j.log
-#SBATCH --error=experiments/exp-a-lr1e4/logs/train_%j.log
+#SBATCH --output=experiments/flash-v2-lr1e4/logs/train_%j.log
+#SBATCH --error=experiments/flash-v2-lr1e4/logs/train_%j.log
 
-# Exp A: LR ablation - LR=1e-4 (baseline flash v2 uses 5e-5)
+# flash-v2-lr1e4: LR ablation vs flash v2
+# Baseline flash v2: LR=5e-5 | This experiment: LR=1e-4
 # All other params identical to flash v2
-# Job 58840
 
 eval "$(/data/home/chuyi2024/miniconda3/bin/conda shell.bash hook)"
 conda activate specforge
@@ -25,11 +25,17 @@ export TORCHINDUCTOR_CACHE_DIR=./cache/compiled_kernels
 
 cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
 
+echo "================================================================"
+echo " Job: $SLURM_JOB_ID | Node: $(hostname)"
+echo " Experiment: flash-v2-lr1e4 (LR=1e-4, baseline flash v2 uses LR=5e-5)"
+echo " Start: $(date)"
+echo "================================================================"
+
 torchrun --standalone --nproc_per_node 8 scripts/train_eagle3.py \
     --target-model-path Qwen/Qwen3-4B \
     --draft-model-config ./configs/qwen3-4b-eagle3.json \
     --train-data-path ./cache/dataset/sharegpt_train.jsonl \
-    --output-dir ./outputs/exp-a-lr1e4 \
+    --output-dir ./outputs/flash-v2-lr1e4 \
     --num-epochs 15 --batch-size 1 --learning-rate 1e-4 \
     --max-length 4096 --warmup-ratio 0.015 --max-grad-norm 0.5 \
     --chat-template qwen --cache-dir ./cache \
@@ -38,3 +44,8 @@ torchrun --standalone --nproc_per_node 8 scripts/train_eagle3.py \
     --build-dataset-num-proc 64 --dataloader-num-workers 4 \
     --dist-timeout 60 --log-interval 50 \
     --save-interval 15000 --eval-interval 15000 --report-to none
+
+echo "================================================================"
+echo " Training complete: $(date)"
+echo "================================================================"
+ls -la ./outputs/flash-v2-lr1e4/
