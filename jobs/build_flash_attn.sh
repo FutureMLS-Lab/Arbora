@@ -5,8 +5,6 @@
 #SBATCH --nodelist=gpuh2002
 #SBATCH --gres=gpu:1
 #SBATCH --time=02:00:00
-#SBATCH --cpus-per-task=16
-#SBATCH --mem=64G
 #SBATCH --output=jobs/flash_attn_build_%j.log
 #SBATCH --error=jobs/flash_attn_build_%j.log
 

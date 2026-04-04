@@ -6,8 +6,6 @@
 #SBATCH --nodelist=gpuh2001
 #SBATCH --gres=gpu:8
 #SBATCH --time=48:00:00
-#SBATCH --cpus-per-task=192
-#SBATCH --mem=1900G
 #SBATCH --output=jobs/train_qwen3_4b_flex_v2_%j.log
 #SBATCH --error=jobs/train_qwen3_4b_flex_v2_%j.log
 

@@ -5,7 +5,6 @@
 #SBATCH --nodelist=gpuh2002
 #SBATCH --gres=gpu:1
 #SBATCH --time=00:05:00
-#SBATCH --cpus-per-task=4
 #SBATCH --output=jobs/check_cuda_%j.log
 #SBATCH --error=jobs/check_cuda_%j.log
 

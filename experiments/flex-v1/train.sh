@@ -6,8 +6,6 @@
 #SBATCH --nodelist=gpuh2001
 #SBATCH --gres=gpu:7
 #SBATCH --time=48:00:00
-#SBATCH --cpus-per-task=168
-#SBATCH --mem=1700G
 #SBATCH --output=experiments/flex-v1/logs/train_%j.log
 #SBATCH --error=experiments/flex-v1/logs/train_%j.log
 

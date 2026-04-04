@@ -5,8 +5,6 @@
 #SBATCH --nodelist=gpuh2002
 #SBATCH --gres=gpu:1
 #SBATCH --time=24:00:00
-#SBATCH --cpus-per-task=16
-#SBATCH --mem=64G
 #SBATCH --output=jobs/train_eagle3_%j.log
 #SBATCH --error=jobs/train_eagle3_%j.log
 
