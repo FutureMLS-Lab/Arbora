@@ -108,7 +108,7 @@ pip install torch torchvision torchaudio --index-url https://download.pytorch.or
 # 2. 依赖 + SpecForge
 pip install "sglang[all]==0.5.9" transformers==4.57.1 datasets accelerate pydantic wandb \
     tensorboard tqdm psutil numpy ninja packaging qwen-vl-utils==0.0.11 \
-    openai-harmony yunchang setuptools pre-commit
+    openai-harmony yunchang setuptools pre-commit matplotlib
 pip install -v . --no-deps
 python scripts/check_deps.py
 
