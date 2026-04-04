@@ -19,13 +19,19 @@
 
 ### Training Results
 
-| Version | Node | GPUs | Batch Size | Epochs | LR | Final Loss | Final Acc | 耗时 |
-|---------|------|------|-----------|--------|-----|-----------|----------|------|
-| **flex v1** | gpuh2001 | 7 | 2 (eff=14) | 10 | 1e-4 | **0.43** | **90%** | ~9.5h |
-| flash v1 | gpuh2002 | 8 | 2 (eff=16) | 10 | 1e-4 | 0.64 | 74% | ~8.9h |
-| flash v2 | gpuh2002 | 8 | 1 (eff=8) | 15 | 5e-5 | TBD | TBD | ~27h |
+| Version | Node | GPUs | Batch Size | Epochs | LR | Attention | Final Loss | Final Acc | 耗时 |
+|---------|------|------|-----------|--------|-----|-----------|-----------|----------|------|
+| flex v1 | gpuh2001 | 7 | 2 (eff=14) | 10 | 1e-4 | flex | 0.43 | 90% | ~9.5h |
+| flash v1 | gpuh2002 | 8 | 2 (eff=16) | 10 | 1e-4 | flash | 0.64 | 74% | ~8.9h |
+| **flash v2** | gpuh2002 | 8 | 1 (eff=8) | 15 | 5e-5 | flash | TBD | TBD | ~27h |
+| **flex v2** | gpuh2001 | 8 | 1 (eff=8) | 15 | 5e-5 | flex | TBD | TBD | ~27h |
 
-> flex v1 效果更好的原因：更小的有效 batch size → 每 epoch 更多更新步数（86200 vs 75420）→ 更充分的训练。flash v2 进一步减小 batch 并增加 epoch 数来验证这个发现。
+**Controlled comparison design:**
+- v1 对比（flex v1 vs flash v1）：多个变量不同（GPU 数、batch size），无法归因
+- **v2 对比（flex v2 vs flash v2）：唯一变量为 attention backend**，其余参数完全相同
+  - 8 GPUs, BS=1 (eff=8), 15 epochs, LR=5e-5, max_length=4096
+  - flash v2 → `flash_attn 2.8.4` on gpuh2002
+  - flex v2 → `flex_attention` on gpuh2001
 
 ### Experiment Setup
 
