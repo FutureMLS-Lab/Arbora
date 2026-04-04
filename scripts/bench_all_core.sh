@@ -9,23 +9,17 @@
 #   EXP_NAME      - experiment name for logging
 #   ROOT_DIR      - project root
 #
-# Automatically detects available GPUs. Each GPU benchmarks one checkpoint
-# at a time. Dispatches in waves until all checkpoints are done.
+# SLURM allocates GPUs and sets CUDA_VISIBLE_DEVICES automatically.
+# Each GPU benchmarks one checkpoint at a time. Dispatches in waves.
 # ============================================================================
 
-# Detect GPUs available to this job (respects SLURM allocation)
-if [ -n "$CUDA_VISIBLE_DEVICES" ]; then
-    IFS=',' read -ra GPU_LIST <<< "$CUDA_VISIBLE_DEVICES"
-else
-    GPU_LIST=($(seq 0 $(($(nvidia-smi --query-gpu=name --format=csv,noheader | wc -l) - 1))))
-fi
-NUM_GPUS=${#GPU_LIST[@]}
+NUM_GPUS=$(nvidia-smi --query-gpu=name --format=csv,noheader | wc -l)
 
 echo "================================================================"
 echo " Bench All Checkpoints (Parallel): $EXP_NAME"
 echo " Output dir:  $OUTPUT_DIR"
 echo " Results dir: $RESULTS_DIR"
-echo " GPUs:        $NUM_GPUS (${GPU_LIST[*]})"
+echo " GPUs:        $NUM_GPUS"
 echo " Start:       $(date)"
 echo "================================================================"
 
@@ -62,17 +56,16 @@ fi
 
 # ── Bench one checkpoint on one GPU ──
 bench_one() {
-    local REAL_GPU=$1     # actual GPU id (e.g., 0, 2, 5)
-    local SLOT=$2         # logical slot for port assignment
-    local CKPT_DIR=$3
-    local PORT=$((30000 + SLOT))
+    local GPU_ID=$1       # 0-based index within SLURM allocation
+    local CKPT_DIR=$2
+    local PORT=$((30000 + GPU_ID))
     local CKPT_NAME=$(basename $CKPT_DIR)
-    local LOG_PREFIX="[GPU${REAL_GPU}:${CKPT_NAME}]"
+    local LOG_PREFIX="[GPU${GPU_ID}:${CKPT_NAME}]"
 
     echo "$LOG_PREFIX Start (port $PORT) $(date '+%H:%M:%S')"
 
-    # Each process sees only its assigned GPU as cuda:0
-    CUDA_VISIBLE_DEVICES=$REAL_GPU \
+    # CUDA_VISIBLE_DEVICES=N makes this process see only the Nth SLURM-allocated GPU
+    CUDA_VISIBLE_DEVICES=$GPU_ID \
     python ${ROOT_DIR}/benchmarks/bench_eagle3.py \
         --model-path $TARGET_MODEL \
         --speculative-draft-model-path $CKPT_DIR \
@@ -110,8 +103,7 @@ while [ $DONE -lt $TOTAL ]; do
     PIDS=()
     for SLOT in $(seq 0 $((WAVE_SIZE - 1))); do
         CKPT_IDX=$((DONE + SLOT))
-        REAL_GPU=${GPU_LIST[$SLOT]}
-        bench_one $REAL_GPU $SLOT "${CHECKPOINTS[$CKPT_IDX]}" &
+        bench_one $SLOT "${CHECKPOINTS[$CKPT_IDX]}" &
         PIDS+=($!)
     done
 
