@@ -33,6 +33,43 @@
   - flash v2 → `flash_attn 2.8.4` on gpuh2002
   - flex v2 → `flex_attention` on gpuh2001
 
+### Ablation Experiments（以 flash v2 为 baseline）
+
+所有实验与 flash v2 只改变一个变量，其余参数严格相同：
+
+| 实验 | 变量 | flash v2 (baseline) | 实验值 | Node | Output | 预计耗时 | 目的 |
+|------|------|-------------------|--------|------|--------|---------|------|
+| **Exp A** | Learning Rate | 5e-5 | **1e-4** | gpuh2001 | `outputs/exp-a-lr1e4/` | ~27h | 在 eff BS=8 下验证最优 LR |
+| **Exp B** | Max Length | 4096 | **2048** | gpuh2002 | `outputs/exp-b-maxlen2048/` | ~16h | 测试短序列能否在不损失质量的前提下大幅加速训练 |
+
+**固定参数（与 flash v2 完全一致）：**
+
+| Parameter | Value |
+|-----------|-------|
+| Target Model | `Qwen/Qwen3-4B` |
+| Draft Config | `configs/qwen3-4b-eagle3.json` |
+| GPUs | 8x H200 (TP=1, DP=8) |
+| Batch Size | 1 per GPU (effective = 8) |
+| Epochs | 15 |
+| Warmup Ratio | 0.015 |
+| Max Grad Norm | 0.5 |
+| Chat Template | `qwen` |
+| Report To | none |
+| Save/Eval Interval | 15000 |
+
+**实验 A 预期分析：**
+- flex v1 (LR=1e-4, BS=14) 的 loss=0.43 远优于 flash v1 (LR=1e-4, BS=16) 的 loss=0.64
+- 但 v1 对比中多个变量同时变化（GPU 数、BS），无法确定 LR 的独立贡献
+- 本实验固定 BS=8，单独对比 LR=1e-4 vs 5e-5
+- 若 Exp A (LR=1e-4) > flash v2 (LR=5e-5) → 小 batch 下大 LR 更优
+- 若 Exp A (LR=1e-4) < flash v2 (LR=5e-5) → 小 batch 需要小 LR 配合
+
+**实验 B 预期分析：**
+- max_length 从 4096 减半到 2048，每步处理 token 数减少，训练速度预计提升 40-50%
+- 总训练时间从 ~27h 降到 ~16h
+- 若 accept length 差异 <5% → 可用短序列训练 draft model，大幅节省时间
+- 若 accept length 明显下降 → 长上下文信息对 draft model 预测很关键
+
 ### Experiment Setup
 
 | Item | Value |
