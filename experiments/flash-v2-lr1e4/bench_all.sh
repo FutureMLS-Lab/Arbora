@@ -3,10 +3,10 @@
 #SBATCH --account=hmt03
 #SBATCH --partition=h200
 #SBATCH --nodelist=gpuh2002
-#SBATCH --gres=gpu:1
-#SBATCH --time=12:00:00
-#SBATCH --cpus-per-task=16
-#SBATCH --mem=64G
+#SBATCH --gres=gpu:8
+#SBATCH --time=04:00:00
+#SBATCH --cpus-per-task=192
+#SBATCH --mem=1900G
 #SBATCH --output=experiments/flash-v2-lr1e4/logs/bench_%j.log
 #SBATCH --error=experiments/flash-v2-lr1e4/logs/bench_%j.log
 
