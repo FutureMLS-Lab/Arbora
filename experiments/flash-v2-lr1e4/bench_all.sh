@@ -4,8 +4,8 @@
 #SBATCH --partition=h200
 #SBATCH --nodelist=gpuh2001
 #SBATCH --gres=gpu:4
-#SBATCH --cpus-per-task=88
-#SBATCH --mem=900G
+#SBATCH --cpus-per-task=64
+#SBATCH --mem=512G
 #SBATCH --time=04:00:00
 #SBATCH --output=experiments/flash-v2-lr1e4/logs/bench_%j.log
 #SBATCH --error=experiments/flash-v2-lr1e4/logs/bench_%j.log

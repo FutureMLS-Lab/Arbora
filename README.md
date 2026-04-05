@@ -156,7 +156,9 @@ sbatch experiments/<name>/bench_all.sh
 tail -f experiments/<name>/logs/bench_<jobid>.log
 ```
 
-4 张 GPU 同时 bench 不同 checkpoint，分波次处理。已 bench 的自动跳过（断点续跑）。
+4 张 GPU 同时 bench 不同 checkpoint，分波次处理。已 bench 的自动跳过（断点续跑）。Bench 在训练同节点上运行。
+
+**资源分配**：训练 8 GPU + 176 CPU + 1800G mem（锁定节点资源防止被挤占），bench 4 GPU + 64 CPU + 512G mem。
 
 ### 查看结果
 
