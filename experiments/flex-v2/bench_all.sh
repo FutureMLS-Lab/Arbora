@@ -4,6 +4,8 @@
 #SBATCH --partition=h200
 #SBATCH --nodelist=gpuh2002
 #SBATCH --gres=gpu:4
+#SBATCH --cpus-per-task=88
+#SBATCH --mem=900G
 #SBATCH --time=04:00:00
 #SBATCH --output=experiments/flex-v2/logs/bench_%j.log
 #SBATCH --error=experiments/flex-v2/logs/bench_%j.log

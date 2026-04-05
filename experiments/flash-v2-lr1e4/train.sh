@@ -5,6 +5,8 @@
 #SBATCH --nodes=1
 #SBATCH --nodelist=gpuh2001
 #SBATCH --gres=gpu:8
+#SBATCH --cpus-per-task=176
+#SBATCH --mem=1800G
 #SBATCH --time=48:00:00
 #SBATCH --output=experiments/flash-v2-lr1e4/logs/train_%j.log
 #SBATCH --error=experiments/flash-v2-lr1e4/logs/train_%j.log
