@@ -4,36 +4,21 @@
 
 ## Overview
 
-[SpecForge](https://github.com/sgl-project/SpecForge) is the SGLang team's framework for training speculative decoding models. This repo contains scripts and configs for training an **EAGLE3 draft model** for **Qwen3-4B** on the H200 GPU 集群。
+[SpecForge](https://github.com/sgl-project/SpecForge) is the SGLang team's framework for training speculative decoding models. This repo trains an **EAGLE3 draft model** for **Qwen3-4B** on H200 GPU 集群。
 
-**What is EAGLE3?** A speculative decoding approach where a lightweight draft model predicts upcoming tokens, and the target model verifies them in parallel. This can achieve up to **3-4x inference speedup** without changing output quality.
+**EAGLE3**: 轻量级 draft model 预测 upcoming tokens，target model 并行验证，实现 **2-3x 推理加速**，输出质量不变。
 
 ### Key Constraint: GPU 节点无外网
 
-本集群 GPU 节点（gpuh2001/gpuh2002）**没有互联网访问**。所有下载操作必须在 login 节点完成：
-- HuggingFace 模型/数据下载：`export HF_ENDPOINT=https://hf-mirror.com`
-- GitHub 访问：用镜像 `https://ghfast.top/`
-
----
-
-## Current Status
-
-| Job ID | 实验 | 类型 | Node | 状态 |
-|--------|------|------|------|------|
-| 58720 | flex v1 | train | gpuh2001 | ✅ 完成 (loss=0.43, acc=90%) |
-| 58728 | flash v1 | train | gpuh2002 | ✅ 完成 (loss=0.64, acc=74%) |
-| 58795 | flex v1 | bench | gpuh2001 | ✅ 完成 (accept_len ~2.5) |
-| 58791 | flash v2 | train | gpuh2002 | ✅ 完成 |
-| 58822 | flex v2 | train | gpuh2001 | ⏳ running |
-| 58979 | flash v2 | bench | gpuh2002 | ⏳ running (4 GPU 并行) |
-| 58980 | flash-v2-lr1e4 | train | gpuh2001 | 🕐 排队 (等 58822) |
-| 58981 | flash-v2-maxlen2048 | train | gpuh2002 | 🕐 排队 (等 58979) |
+GPU 节点（gpuh2001/gpuh2002）**没有互联网**。所有下载在 login 节点完成：
+- HuggingFace: `export HF_ENDPOINT=https://hf-mirror.com`
+- GitHub: 镜像 `https://ghfast.top/`
 
 ---
 
 ## Experiments
 
-### Experiment Setup
+### Setup
 
 | Item | Value |
 |------|-------|
@@ -46,7 +31,7 @@
 | Chat Template | `qwen` |
 | Optimizer | BF16Optimizer, cosine annealing warmup |
 
-### Phase 1: Exploratory Training
+### Phase 1: Exploratory
 
 初步探索，发现有效 batch size 对效果有显著影响。
 
@@ -55,7 +40,7 @@
 | flex v1 | 7 | 2 (14) | 10 | 1e-4 | flex | **0.43** | **90%** | 9.5h |
 | flash v1 | 8 | 2 (16) | 10 | 1e-4 | flash | 0.64 | 74% | 8.9h |
 
-**发现**: flex v1 效果更好，但多个变量不同（GPU 数、BS、attention），无法归因。
+**发现**: flex v1 效果更好，但多变量不同（GPU 数、BS、attention），无法归因。
 
 **Benchmark (flex v1, epoch_9_step_86200, config 4,3,1,4):**
 
@@ -65,18 +50,30 @@
 | GSM8K | 2.64 | 1337 | 86.4% |
 | MATH-500 | 2.20 | 1380 | 36.0% |
 
-### Phase 2: Controlled Comparison
+### Phase 2: Attention Backend Comparison
 
-固定所有参数，仅改变 attention backend。
+固定所有参数，仅改变 attention backend，测量训练速度差异。
 
-| Version | GPUs | BS (eff) | Epochs | LR | Attention | Loss | Acc | 耗时 |
-|---------|------|----------|--------|-----|-----------|------|-----|------|
-| flash v2 | 8 | 1 (8) | 15 | 5e-5 | **flash** | TBD | TBD | ~27h |
-| flex v2 | 8 | 1 (8) | 15 | 5e-5 | **flex** | TBD | TBD | ~27h |
+| Version | GPUs | BS (eff) | Epochs | LR | Attention | 训练时间 |
+|---------|------|----------|--------|-----|-----------|---------|
+| flash v2 | 8 | 1 (8) | 15 | 5e-5 | flash_attn 2.8.4 | 21h 13min |
+| flex v2 | 8 | 1 (8) | 15 | 5e-5 | flex_attention | 21h 17min |
+
+**训练速度严格对比（排除模型加载时间，仅计算纯训练）：**
+
+| 指标 | Flash v2 | Flex v2 | 差异 |
+|------|----------|---------|------|
+| 每 15000 步 | 90.9 min | 91.2 min | +0.3 min |
+| 每步耗时 | 0.363 s | 0.365 s | +0.002 s |
+| 纯训练总时间 | 21h 13min | 21h 17min | **+4 min (0.3%)** |
+
+**结论: flash_attn vs flex_attention 在 Qwen3-4B 上训练速度完全一致（差异 0.3%，在误差范围内）。**
+
+原因：Qwen3-4B 仅有 4B 参数，attention 计算只占总 FLOPs 的一小部分，大部分时间花在 FFN 的矩阵乘法上。flash_attn 的优势（减少 HBM 访问、fused kernel）在小模型上不构成瓶颈。该优势需要在更大模型（30B+）或更长序列（8192+）时才能体现。
 
 ### Phase 3: Ablation (baseline = flash v2)
 
-每组仅改变一个变量。
+每组仅改变一个变量，验证关键超参数的独立影响。
 
 | 实验 | 控制变量 | Baseline | 实验值 | 预计耗时 |
 |------|---------|----------|--------|---------|
@@ -84,6 +81,10 @@
 | flash-v2-lr1e4 | LR | 5e-5 | **1e-4** | ~27h |
 
 **固定参数**: 8 GPU, BS=1 (eff=8), 15 epochs, warmup=0.015, grad_clip=0.5, save_interval=15000
+
+**flash-v2-lr1e4**: 在 eff BS=8 下对比 LR=1e-4 vs 5e-5，验证小 batch 下最优 LR。
+
+**flash-v2-maxlen2048**: max_length 减半，训练加速约 40%。若 accept length 差异 <5%，则可用短序列大幅节省训练成本。
 
 ### 超参数影响
 
@@ -100,8 +101,6 @@
 
 ## 1. Environment Setup
 
-### Server Info
-
 | Item | Value |
 |------|-----|
 | Login Node | **login002** |
@@ -109,8 +108,6 @@
 | SLURM Account | `hmt03` |
 | Working Dir | `/data/home/chuyi2024/rw/speculative-decoding/SpecForge` |
 | GPU Nodes | `gpuh2001` / `gpuh2002`（8x H200, partition `h200`） |
-
-### Setup Steps
 
 ```bash
 conda activate specforge
@@ -143,17 +140,10 @@ mkdir -p cache/bench_data && cp /tmp/test.jsonl cache/bench_data/gsm8k_test.json
 
 ## 2. Training
 
-每个实验的脚本在 `experiments/<name>/train.sh`：
-
 ```bash
-# 提交训练
 sbatch experiments/<name>/train.sh
-
-# 查看进度
 squeue -u chuyi2024
 tail -f experiments/<name>/logs/train_<jobid>.log
-
-# 查看每 epoch 结果
 grep "Training Epoch.*100%" experiments/<name>/logs/train_<jobid>.log
 ```
 
@@ -166,12 +156,7 @@ sbatch experiments/<name>/bench_all.sh
 tail -f experiments/<name>/logs/bench_<jobid>.log
 ```
 
-一个 SLURM job 申请 4 张 GPU，每张卡同时 bench 一个 checkpoint，分波次处理直到全部完成。
-
-- 已 bench 的 checkpoint 自动跳过（断点续跑）
-- 结果: `experiments/<name>/results/<checkpoint>_results_*.jsonl`
-- 日志: `experiments/<name>/results/<checkpoint>_bench.log`
-- 所有 bench 统一在 gpuh2002 上运行
+4 张 GPU 同时 bench 不同 checkpoint，分波次处理。已 bench 的自动跳过（断点续跑）。
 
 ### 查看结果
 
@@ -179,7 +164,7 @@ tail -f experiments/<name>/logs/bench_<jobid>.log
 # 文本对比表
 python scripts/compare_results.py experiments/<name>/results/
 
-# 可视化（生成 figures/ 目录）
+# 可视化
 python scripts/visualize_results.py experiments/<name>/results/
 
 # 多实验对比
@@ -191,7 +176,7 @@ python scripts/visualize_results.py \
     -o experiments/comparison_figures/
 ```
 
-### 输出图表
+### 输出
 
 | 文件 | 内容 |
 |------|------|
@@ -215,7 +200,7 @@ python scripts/visualize_results.py \
 experiments/                        # 每个实验独立目录
 ├── <name>/
 │   ├── train.sh                   # 训练脚本
-│   ├── bench_all.sh               # Bench SLURM 脚本（4 GPU 并行，source bench_all_core.sh）
+│   ├── bench_all.sh               # Bench SLURM 脚本（4 GPU 并行）
 │   ├── logs/                      # SLURM 日志
 │   ├── results/                   # Bench 结果 + 每 checkpoint 日志
 │   └── figures/                   # 可视化图表
@@ -223,7 +208,7 @@ experiments/                        # 每个实验独立目录
 outputs/                            # 训练 checkpoint
 scripts/
 ├── train_eagle3.py                # SpecForge 训练入口
-├── bench_all_core.sh              # Bench 并行核心逻辑（4 GPU 分波次处理）
+├── bench_all_core.sh              # Bench 并行核心逻辑
 ├── compare_results.py             # 文本对比
 ├── visualize_results.py           # 可视化
 ├── check_deps.py                  # 依赖检查
