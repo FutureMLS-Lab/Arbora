@@ -46,7 +46,6 @@ plt.rcParams.update({
     "legend.fontsize": 10,
     "figure.dpi": 150,
     "savefig.dpi": 150,
-    "savefig.bbox_inches": "tight",
     "savefig.pad_inches": 0.15,
 })
 
@@ -133,7 +132,7 @@ def plot_accept_length(fig_dir, all_data):
 
     plt.tight_layout()
     path = os.path.join(fig_dir, "accept_length.png")
-    fig.savefig(path)
+    fig.savefig(path, bbox_inches="tight")
     plt.close(fig)
     print(f"  Saved: {path}")
 
@@ -149,7 +148,7 @@ def plot_throughput(fig_dir, all_data):
 
     plt.tight_layout()
     path = os.path.join(fig_dir, "throughput.png")
-    fig.savefig(path)
+    fig.savefig(path, bbox_inches="tight")
     plt.close(fig)
     print(f"  Saved: {path}")
 
@@ -165,7 +164,7 @@ def plot_accuracy(fig_dir, all_data):
 
     plt.tight_layout()
     path = os.path.join(fig_dir, "accuracy.png")
-    fig.savefig(path)
+    fig.savefig(path, bbox_inches="tight")
     plt.close(fig)
     print(f"  Saved: {path}")
 
@@ -191,7 +190,7 @@ def plot_summary(fig_dir, all_data):
 
     plt.tight_layout()
     path = os.path.join(fig_dir, "summary.png")
-    fig.savefig(path)
+    fig.savefig(path, bbox_inches="tight")
     plt.close(fig)
     print(f"  Saved: {path}")
 
