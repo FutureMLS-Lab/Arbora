@@ -52,39 +52,52 @@ GPU 节点（gpuh2001/gpuh2002）**没有互联网**。所有下载在 login 节
 
 ### Phase 2: Attention Backend Comparison
 
-固定所有参数，仅改变 attention backend，测量训练速度差异。
+固定所有参数，仅改变 attention backend，测量训练速度和模型质量差异。
 
-| Version | GPUs | BS (eff) | Epochs | LR | Attention | 训练时间 |
-|---------|------|----------|--------|-----|-----------|---------|
-| flash v2 | 8 | 1 (8) | 15 | 5e-5 | flash_attn 2.8.4 | 21h 13min |
-| flex v2 | 8 | 1 (8) | 15 | 5e-5 | flex_attention | 21h 17min |
+**训练配置**: 8 GPU, BS=1 (eff=8), 15 epochs, LR=5e-5, max_length=4096
 
-**训练速度严格对比（排除模型加载时间，仅计算纯训练）：**
+**训练速度对比（纯训练时间，排除模型加载）：**
 
-| 指标 | Flash v2 | Flex v2 | 差异 |
+| 指标 | Flash v2 (flash_attn) | Flex v2 (flex_attention) | 差异 |
 |------|----------|---------|------|
 | 每 15000 步 | 90.9 min | 91.2 min | +0.3 min |
 | 每步耗时 | 0.363 s | 0.365 s | +0.002 s |
 | 纯训练总时间 | 21h 13min | 21h 17min | **+4 min (0.3%)** |
 
-**结论: flash_attn vs flex_attention 在 Qwen3-4B 上训练速度完全一致（差异 0.3%，在误差范围内）。**
+**模型质量对比（最佳 checkpoint: epoch_5_step_90000）：**
 
-原因：Qwen3-4B 仅有 4B 参数，attention 计算只占总 FLOPs 的一小部分，大部分时间花在 FFN 的矩阵乘法上。flash_attn 的优势（减少 HBM 访问、fused kernel）在小模型上不构成瓶颈。该优势需要在更大模型（30B+）或更长序列（8192+）时才能体现。
+| Benchmark | Flash v2 Accept Len | Flex v2 Accept Len | 差异 |
+|-----------|--------------------|--------------------|------|
+| MT-Bench | 2.522 | 2.536 | +0.014 |
+| GSM8K | 2.648 | 2.651 | +0.003 |
+| MATH-500 | 2.210 | 2.212 | +0.002 |
+| **平均** | **2.460** | **2.466** | **+0.006 (0.2%)** |
+
+| Benchmark | Flash v2 Accuracy | Flex v2 Accuracy | 差异 |
+|-----------|------------------|-----------------|------|
+| GSM8K | 85.9% | 85.7% | -0.2% |
+| MATH-500 | 34.8% | 35.6% | +0.8% |
+
+**结论**: flash_attn 和 flex_attention 在 Qwen3-4B 上**训练速度和模型质量完全一致**。
+- 训练速度差异 0.3%，模型质量差异 0.2%，均在误差范围内
+- 两者最佳 checkpoint 均出现在 epoch 5 (step 90000)，之后 accept length 开始缓慢下降
+- 原因：4B 模型 attention 计算仅占总 FLOPs 的一小部分，FFN 矩阵乘法是瓶颈。flash_attn 的优势需在更大模型（30B+）或更长序列（8192+）时才能体现
+
+**训练曲线关键发现**：
+- Accept length 在 epoch 0→5 快速上升，epoch 5 达到峰值后缓慢下降
+- 这表明 **6 个 epoch（~90000 步）已足够**，继续训练反而导致轻微过拟合
+- GSM8K accuracy 在所有 checkpoint 上保持稳定（~86%），不受 speculative decoding 影响
 
 ### Phase 3: Ablation (baseline = flash v2)
 
 每组仅改变一个变量，验证关键超参数的独立影响。
 
-| 实验 | 控制变量 | Baseline | 实验值 | 预计耗时 |
-|------|---------|----------|--------|---------|
-| flash-v2-maxlen2048 | max_length | 4096 | **2048** | ~16h |
-| flash-v2-lr1e4 | LR | 5e-5 | **1e-4** | ~27h |
+| 实验 | 控制变量 | Baseline | 实验值 | 状态 |
+|------|---------|----------|--------|------|
+| flash-v2-maxlen2048 | max_length | 4096 | **2048** | ⏳ training (epoch 9/15) |
+| flash-v2-lr1e4 | LR | 5e-5 | **1e-4** | 🕐 排队 |
 
 **固定参数**: 8 GPU, BS=1 (eff=8), 15 epochs, warmup=0.015, grad_clip=0.5, save_interval=15000
-
-**flash-v2-lr1e4**: 在 eff BS=8 下对比 LR=1e-4 vs 5e-5，验证小 batch 下最优 LR。
-
-**flash-v2-maxlen2048**: max_length 减半，训练加速约 40%。若 accept length 差异 <5%，则可用短序列大幅节省训练成本。
 
 ### 超参数影响
 
