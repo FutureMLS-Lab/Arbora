@@ -1,22 +1,9 @@
 """Visualize benchmark results across checkpoints for one or more experiments.
 
 Usage:
-    # Single experiment
     python scripts/visualize_results.py experiments/flash-v2/results/
-
-    # Compare multiple experiments
     python scripts/visualize_results.py experiments/flash-v2/results/ experiments/flex-v2/results/
-
-    # Custom output path
     python scripts/visualize_results.py experiments/flash-v2/results/ -o experiments/flash-v2/figures/
-
-Output:
-    Saves PNG figures to <first_results_dir>/../figures/ by default:
-      - accept_length.png    : accept length vs training step (core metric)
-      - throughput.png       : throughput vs training step
-      - accuracy.png         : accuracy vs training step (gsm8k, math500)
-      - summary.png          : all metrics in one combined figure
-      - summary_table.txt    : text table of all results
 """
 
 import argparse
@@ -54,6 +41,16 @@ MARKERS = ["o", "s", "^", "D", "v", "P"]
 BENCHMARKS = ["mtbench", "gsm8k", "math500"]
 BENCH_LABELS = {"mtbench": "MT-Bench", "gsm8k": "GSM8K", "math500": "MATH-500"}
 
+# Vertical offsets for annotations to avoid overlap (per experiment index)
+ANNOTATION_OFFSETS = [
+    (0, 18),    # experiment 0: above
+    (0, -28),   # experiment 1: below
+    (40, 18),   # experiment 2: above-right
+    (-40, -28), # experiment 3: below-left
+    (40, -28),  # experiment 4: below-right
+    (-40, 18),  # experiment 5: above-left
+]
+
 
 def parse_checkpoint_name(filename):
     match = re.search(r"epoch_(\d+)_step_(\d+)", filename)
@@ -89,6 +86,8 @@ def get_experiment_name(results_dir):
 
 def plot_metric(ax, all_data, metric_key, ylabel, title, show_best=True):
     """Plot a single metric across steps for all experiments."""
+    num_exps = len(all_data)
+
     for idx, (exp_name, results) in enumerate(all_data.items()):
         steps = [r["step"] for r in results if r.get(metric_key) is not None]
         values = [r[metric_key] for r in results if r.get(metric_key) is not None]
@@ -98,33 +97,40 @@ def plot_metric(ax, all_data, metric_key, ylabel, title, show_best=True):
         color = COLORS[idx % len(COLORS)]
         marker = MARKERS[idx % len(MARKERS)]
 
-        ax.plot(steps, values, color=color, marker=marker, markersize=5,
+        ax.plot(steps, values, color=color, marker=marker, markersize=4,
                 linewidth=1.8, label=exp_name, alpha=0.9)
 
         if show_best and values:
             best_idx = np.argmax(values)
             best_step = steps[best_idx]
             best_val = values[best_idx]
+
+            # Use different offsets per experiment to avoid overlap
+            offset = ANNOTATION_OFFSETS[idx % len(ANNOTATION_OFFSETS)]
+
             ax.annotate(
-                f"{best_val:.3f}\n(step {best_step//1000}k)",
+                f"{exp_name}: {best_val:.3f}\n(step {best_step//1000}k)",
                 xy=(best_step, best_val),
-                xytext=(0, 12), textcoords="offset points",
-                fontsize=8, ha="center", color=color, fontweight="bold",
+                xytext=offset, textcoords="offset points",
+                fontsize=7.5, ha="center", color=color, fontweight="bold",
                 bbox=dict(boxstyle="round,pad=0.2", facecolor="white",
-                          edgecolor=color, alpha=0.8),
+                          edgecolor=color, alpha=0.85),
+                arrowprops=dict(arrowstyle="-|>", color=color, lw=1.0,
+                                connectionstyle="arc3,rad=0.2") if abs(offset[0]) > 0 else None,
             )
 
     ax.set_xlabel("Training Step")
     ax.set_ylabel(ylabel)
-    ax.set_title(title, fontweight="bold")
+    ax.set_title(title, fontweight="bold", pad=12)
     ax.xaxis.set_major_formatter(ticker.FuncFormatter(lambda x, _: f"{x/1000:.0f}k"))
-    ax.legend(loc="best", framealpha=0.9)
+    ax.legend(loc="lower right", framealpha=0.9)
 
 
 def plot_accept_length(fig_dir, all_data):
     """Plot accept length per benchmark."""
-    fig, axes = plt.subplots(1, 3, figsize=(18, 5))
-    fig.suptitle("Accept Length vs Training Step (higher = better)", fontsize=14, fontweight="bold", y=1.02)
+    fig, axes = plt.subplots(1, 3, figsize=(19, 5.5))
+    fig.suptitle("Accept Length vs Training Step (higher = better)",
+                 fontsize=14, fontweight="bold", y=1.02)
 
     for i, bench in enumerate(BENCHMARKS):
         key = f"{bench}_accept_len"
@@ -139,12 +145,14 @@ def plot_accept_length(fig_dir, all_data):
 
 def plot_throughput(fig_dir, all_data):
     """Plot throughput per benchmark."""
-    fig, axes = plt.subplots(1, 3, figsize=(18, 5))
-    fig.suptitle("Throughput vs Training Step (higher = better)", fontsize=14, fontweight="bold", y=1.02)
+    fig, axes = plt.subplots(1, 3, figsize=(19, 5.5))
+    fig.suptitle("Throughput vs Training Step (higher = better)",
+                 fontsize=14, fontweight="bold", y=1.02)
 
     for i, bench in enumerate(BENCHMARKS):
         key = f"{bench}_throughput"
-        plot_metric(axes[i], all_data, key, "Throughput (token/s)", BENCH_LABELS[bench])
+        plot_metric(axes[i], all_data, key, "Throughput (token/s)",
+                    BENCH_LABELS[bench], show_best=False)
 
     plt.tight_layout()
     path = os.path.join(fig_dir, "throughput.png")
@@ -155,8 +163,9 @@ def plot_throughput(fig_dir, all_data):
 
 def plot_accuracy(fig_dir, all_data):
     """Plot accuracy for benchmarks that have it."""
-    fig, axes = plt.subplots(1, 2, figsize=(12, 5))
-    fig.suptitle("Accuracy vs Training Step", fontsize=14, fontweight="bold", y=1.02)
+    fig, axes = plt.subplots(1, 2, figsize=(13, 5.5))
+    fig.suptitle("Accuracy vs Training Step",
+                 fontsize=14, fontweight="bold", y=1.02)
 
     for i, bench in enumerate(["gsm8k", "math500"]):
         key = f"{bench}_accuracy"
@@ -171,7 +180,7 @@ def plot_accuracy(fig_dir, all_data):
 
 def plot_summary(fig_dir, all_data):
     """Combined 2x3 summary figure."""
-    fig, axes = plt.subplots(2, 3, figsize=(20, 10))
+    fig, axes = plt.subplots(2, 3, figsize=(21, 11))
     fig.suptitle("Benchmark Summary: All Metrics vs Training Step",
                  fontsize=15, fontweight="bold", y=1.01)
 
@@ -180,7 +189,7 @@ def plot_summary(fig_dir, all_data):
         plot_metric(axes[0][i], all_data, f"{bench}_accept_len",
                     "Accept Length", f"{BENCH_LABELS[bench]} - Accept Length")
 
-    # Row 2: Throughput for mtbench, Accuracy for gsm8k/math500
+    # Row 2: Throughput (no best annotation), Accuracy for gsm8k/math500
     plot_metric(axes[1][0], all_data, "mtbench_throughput",
                 "Throughput (token/s)", "MT-Bench - Throughput", show_best=False)
     plot_metric(axes[1][1], all_data, "gsm8k_accuracy",
