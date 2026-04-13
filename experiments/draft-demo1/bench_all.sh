@@ -1,21 +1,20 @@
 #!/bin/bash
-#SBATCH --job-name=bench-draft-baseline
+#SBATCH --job-name=bench-draft-demo1
 #SBATCH --account=hmt03
 #SBATCH --partition=h200
 #SBATCH --nodelist=gpuh2002
 #SBATCH --gres=gpu:4
 #SBATCH --cpus-per-task=64
 #SBATCH --mem=512G
-#SBATCH --time=08:00:00
-#SBATCH --output=experiments/draft-baseline/logs/bench_%j.log
-#SBATCH --error=experiments/draft-baseline/logs/bench_%j.log
+#SBATCH --time=04:00:00
+#SBATCH --output=experiments/draft-demo1/logs/bench_%j.log
+#SBATCH --error=experiments/draft-demo1/logs/bench_%j.log
 
 # ============================================================================
-# Benchmark Draft Model - with target-only baseline
+# Benchmark draft-demo1 - with target-only baseline
 # ============================================================================
-# Key fixes vs previous bench:
-#   1. config-list: added "1,0,0,0" (target-only baseline for speedup comparison)
-#   2. time increased to 8h (2 configs * ~22 checkpoints)
+# config-list: "1,0,0,0" (target-only) + "4,3,1,4" (draft 加速)
+# ~8 checkpoints, 2 configs each, 4 GPU parallel
 # ============================================================================
 
 eval "$(/data/home/chuyi2024/miniconda3/bin/conda shell.bash hook)"
@@ -27,12 +26,11 @@ export HF_DATASETS_OFFLINE=1
 
 cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
 
-OUTPUT_DIR="./outputs/qwen3-4b-eagle3-draft-baseline"
-RESULTS_DIR="./experiments/draft-baseline/results"
+OUTPUT_DIR="./outputs/qwen3-4b-eagle3-draft-demo1"
+RESULTS_DIR="./experiments/draft-demo1/results"
 TARGET_MODEL="Qwen/Qwen3-4B"
-EXP_NAME="draft-baseline"
+EXP_NAME="draft-demo1"
 
-# ── Override bench_all_core.sh's bench_one to use corrected config-list ──
 ROOT_DIR="/data/home/chuyi2024/rw/speculative-decoding/SpecForge"
 NUM_GPUS=$(nvidia-smi --query-gpu=name --format=csv,noheader | wc -l)
 

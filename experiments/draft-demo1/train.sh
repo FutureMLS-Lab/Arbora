@@ -1,5 +1,5 @@
 #!/bin/bash
-#SBATCH --job-name=draft-baseline
+#SBATCH --job-name=draft-demo1
 #SBATCH --account=hmt03
 #SBATCH --partition=h200
 #SBATCH --nodes=1
@@ -8,31 +8,27 @@
 #SBATCH --cpus-per-task=176
 #SBATCH --mem=1800G
 #SBATCH --time=48:00:00
-#SBATCH --output=experiments/draft-baseline/logs/train_%j.log
-#SBATCH --error=experiments/draft-baseline/logs/train_%j.log
+#SBATCH --output=experiments/draft-demo1/logs/train_%j.log
+#SBATCH --error=experiments/draft-demo1/logs/train_%j.log
 
 # ============================================================================
-# Draft Model Baseline Experiment
+# Draft Demo1: EAGLE3 draft model 流程验证实验
 # ============================================================================
-# Goal: Train EAGLE3 draft model with corrected parameters
+# Key changes vs flash-v2:
+#   1. num-epochs: 15 -> 6 (旧实验 epoch 5-6 达峰值，之后过拟合)
+#   2. batch-size: 1 -> 2 (提高 GPU 利用率，加速训练)
+#   3. learning-rate: 5e-5 -> 1e-4 (effective BS 翻倍，LR 线性缩放)
+#   4. weight-decay: 0.0 -> 0.01 (新增正则化)
+#   5. eval-data-path: 启用 eval (之前从未设置)
+#   6. save/eval-interval: 15000 -> 5000 (更细粒度)
+#   7. warmup-ratio: 0.015 -> 0.03 (总步数少，保持绝对 warmup 步数)
 #
-# Key fixes vs previous experiments:
-#   1. num-epochs: 15 -> 6 (old exps peaked at epoch 5-6 step 90000, 15 epochs was overfitting)
-#   2. weight-decay: 0.0 -> 0.01 (regularization to prevent overfitting)
-#   3. save-interval: 15000 -> 5000 (finer checkpoint granularity)
-#   4. eval-interval: 15000 -> 5000 (must monitor eval loss to detect overfitting)
-#   5. eval-data-path: none -> sharegpt_test.jsonl (CRITICAL: was never set before)
-#   6. warmup-ratio: 0.015 -> 0.03 (total steps shorter, need proportionally longer warmup)
-#
-# Fixed params (same as flash-v2 baseline):
-#   8 GPU, BS=1 (effective global BS=8), max_length=4096, ttt_length=7, grad_clip=0.5
-#
-# Effective batch size = batch_size(1) × num_gpus(8) = 8
+# Effective batch size = batch_size(2) × num_gpus(8) = 16
 # Dataset: ShareGPT 95% split ~114K samples
-# Steps per epoch: floor(114000 / 8) = 14250
-# Total steps: 14250 * 6 = 85500
-# Checkpoints: every 5000 steps -> ~17 checkpoints
-# Estimated time: ~9.5 hours (training ~8.6h + eval ~0.85h)
+# Steps per epoch: floor(114000 / 16) = 7125
+# Total steps: 7125 * 6 = 42750
+# Checkpoints: every 5000 steps -> ~8 checkpoints
+# Estimated time: ~5-6 hours
 # ============================================================================
 
 eval "$(/data/home/chuyi2024/miniconda3/bin/conda shell.bash hook)"
@@ -55,8 +51,8 @@ torchrun --standalone --nproc_per_node 8 scripts/train_eagle3.py \
     --draft-model-config ./configs/qwen3-4b-eagle3.json \
     --train-data-path ./cache/dataset/sharegpt_train.jsonl \
     --eval-data-path ./cache/dataset/sharegpt_test.jsonl \
-    --output-dir ./outputs/qwen3-4b-eagle3-draft-baseline \
-    --num-epochs 6 --batch-size 1 --learning-rate 5e-5 \
+    --output-dir ./outputs/qwen3-4b-eagle3-draft-demo1 \
+    --num-epochs 6 --batch-size 2 --learning-rate 1e-4 \
     --weight-decay 0.01 \
     --max-length 4096 --warmup-ratio 0.03 --max-grad-norm 0.5 \
     --chat-template qwen --cache-dir ./cache \

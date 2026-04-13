@@ -1,4 +1,4 @@
-# EAGLE3 Draft Model 实验计划
+# EAGLE3 Draft Model 实验计划 — draft-demo1
 
 ## 实验总览
 
@@ -10,14 +10,14 @@
 | **数据** | 训练集 | ShareGPT 120K × 95% ≈ 114K 条 (demo 级别，非生产数据) |
 | | 验证集 | ShareGPT 120K × 5% ≈ 6K 条 |
 | | 数据处理 | qwen chat template → tokenize (max_len=4096) → loss_mask (仅 assistant 部分参与训练) |
-| **训练参数** | GPU | 8 × H200, effective global batch size = 8 |
-| | Epochs / 总步数 | 6 epochs / ~85500 步 |
-| | Learning rate | 5e-5, cosine annealing, warmup 0.03 (~2565 步) |
+| **训练参数** | GPU | 8 × H200, batch_size=2/卡, effective global batch size = **16** |
+| | Epochs / 总步数 | 6 epochs / ~42750 步 |
+| | Learning rate | **1e-4**, cosine annealing, warmup 0.03 (~1283 步) |
 | | Weight decay | 0.01 (新增，之前为 0) |
 | | TTT length | 7 (训练时展开 7 步自回归，loss 按 0.8^i 衰减) |
 | | Max sequence length | 4096 |
 | | Gradient clipping | 0.5 |
-| | Save / Eval interval | 每 5000 步 (~17 个 checkpoint) |
+| | Save / Eval interval | 每 5000 步 (~8 个 checkpoint) |
 | **推理参数** | Speculative draft tokens | 4 (lookahead = 4, draft model 一次生成 4 个 candidate token) |
 | | Speculative num steps | 3 (EAGLE3 tree-based 展开) |
 | | Speculative topk | 1 |
@@ -27,7 +27,7 @@
 | | 过拟合检测 | train/acc vs eval/acc 的 gap |
 | | Accept length | `output_tokens / verify_count` (全局平均，推理时) |
 | | Speedup | `throughput(draft) / throughput(target-only)` |
-| **预计耗时** | 训练 | ~9.5 小时 (训练 8.6h + eval 0.85h) |
+| **预计耗时** | 训练 | ~5-6 小时 |
 
 ## 1. 实验对象
 
@@ -100,23 +100,22 @@ python scripts/prepare_data.py --dataset sharegpt --split-eval
 
 ### 参数修改
 
-| 参数 | 旧值 (flash-v2) | 新值 (draft-baseline) | 修改原因 |
-|------|-----------------|----------------------|---------|
+| 参数 | 旧值 (flash-v2) | 新值 (draft-demo1) | 修改原因 |
+|------|-----------------|-------------------|---------|
 | `--num-epochs` | 15 | **6** | 旧实验 epoch 5-6 (step 75000-90000) 达到峰值，之后过拟合。6 epochs 刚好覆盖峰值区域 |
+| `--batch-size` | 1 | **2** | 提高 GPU 利用率 (Qwen3-4B 仅 8GB，H200 有 141GB 显存)，加速训练 |
+| `--learning-rate` | 5e-5 | **1e-4** | effective BS 从 8 翻倍到 16，LR 线性缩放 ×2。Phase 1 flex-v1 (BS=2, LR=1e-4) 验证过此搭配 |
 | `--weight-decay` | 0.0 (无此参数) | **0.01** | 新增正则化。AdamW weight decay 防止参数过大，减缓过拟合 |
 | `--eval-data-path` | 未设置 | **sharegpt_test.jsonl** | 启用 eval loop 监控 eval loss，检测过拟合时间点 |
-| `--save-interval` | 15000 | **5000** | 更细粒度保存 checkpoint (~17 个)，精确定位最优 checkpoint |
+| `--save-interval` | 15000 | **5000** | 更细粒度保存 checkpoint (~8 个)，精确定位最优 checkpoint |
 | `--eval-interval` | 15000 | **5000** | 与 save-interval 对齐，每个 checkpoint 都有 eval 数据 |
-| `--warmup-ratio` | 0.015 | **0.03** | 总步数 ~85.5K (vs 旧 ~225K)，保持绝对 warmup 步数在同一量级 (85.5K×0.03=2565 vs 225K×0.015=3375) |
+| `--warmup-ratio` | 0.015 | **0.03** | 总步数 ~42.8K (vs 旧 ~225K)，保持绝对 warmup 步数合理 (42.8K×0.03=1283 vs 225K×0.015=3375) |
 
 ### 不变参数
 
 | 参数 | 值 | 说明 |
 |------|-----|------|
 | GPU 数 | 8 × H200 | 固定 |
-| `--batch-size` | 1 | 每 GPU batch size |
-| effective global batch size | 1 × 8 = **8** | `batch_size × num_gpus`。`DistributedSampler` 将数据分到 8 个 GPU，每个 GPU 每步处理 1 条样本 |
-| `--learning-rate` | 5e-5 | 与 flash-v2 一致 |
 | `--max-length` | 4096 | 序列最大长度 |
 | `--ttt-length` | 7 | TTT 展开步数 (lookahead training depth) |
 | `--max-grad-norm` | 0.5 | 梯度裁剪 |
@@ -129,13 +128,13 @@ python scripts/prepare_data.py --dataset sharegpt --split-eval
 
 ```
 数据集大小: ~114K (120K × 95%)
-每 GPU 每 epoch 样本数: 114K / 8 = 14250
-每 epoch 步数 (steps_per_epoch): floor(14250 / 1) = 14250
-总步数 (total_steps): 14250 × 6 = 85500
-Warmup 步数: 85500 × 0.03 = 2565 步 (约 0.18 个 epoch)
-Cosine annealing: 从 step 2565 开始衰减到 0
-Checkpoint 数: floor(85500 / 5000) = 17 个
-预计耗时: 训练 85500 × 0.363s ≈ 8.6h + eval ~0.85h ≈ 9.5 小时
+Effective global batch size: batch_size(2) × num_gpus(8) = 16
+每 epoch 步数 (steps_per_epoch): floor(114000 / 16) = 7125
+总步数 (total_steps): 7125 × 6 = 42750
+Warmup 步数: 42750 × 0.03 = 1283 步 (约 0.18 个 epoch)
+Cosine annealing: 从 step 1283 开始衰减到 0
+Checkpoint 数: floor(42750 / 5000) = 8 个
+预计耗时: ~5-6 小时
 ```
 
 ## 6. Benchmark 配置
@@ -192,18 +191,18 @@ Benchmark 列表: **mtbench, gsm8k, math500**
 python scripts/prepare_data.py --dataset sharegpt --split-eval
 
 # 2. 提交训练
-sbatch experiments/draft-baseline/train.sh
+sbatch experiments/draft-demo1/train.sh
 
 # 3. 监控训练
-tail -f experiments/draft-baseline/logs/train_<jobid>.log
-# 关注: eval/ploss_* 是否在某个 step 后持续上升 (= 过拟合)
+tail -f experiments/draft-demo1/logs/train_<jobid>.log
+# 关注: eval/acc_* 是否在某个 step 后开始下降 (= draft model 过拟合)
 
 # 4. 训练完成后 benchmark
-sbatch experiments/draft-baseline/bench_all.sh
+sbatch experiments/draft-demo1/bench_all.sh
 
 # 5. 分析结果
-python scripts/compare_results.py experiments/draft-baseline/results/
-python scripts/visualize_results.py experiments/draft-baseline/results/
+python scripts/compare_results.py experiments/draft-demo1/results/
+python scripts/visualize_results.py experiments/draft-demo1/results/
 ```
 
 ## 9. 期望结果
