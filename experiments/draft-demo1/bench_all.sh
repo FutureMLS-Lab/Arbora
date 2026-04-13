@@ -92,7 +92,7 @@ bench_one() {
         --dtype bfloat16 \
         --port $PORT \
         --tp-size 1 \
-        --config-list "1,0,0,0" "4,3,1,4" \
+        --config-list "1,0,0,0" "1,3,1,4" \
         --benchmark-list mtbench gsm8k math500 \
         --output-dir $RESULTS_DIR \
         --name $CKPT_NAME \

@@ -4,29 +4,32 @@
 
 | 类别 | 项目 | 值 |
 |------|------|-----|
-| **模型** | Target model | Qwen/Qwen3-4B (36 层, thinking model, ~8GB BF16) |
+| **模型** | Target model | Qwen/Qwen3-4B (36 层, thinking model, ~8GB BF16), **frozen** (不参与训练) |
 | | Draft model | 1 层 LlamaForCausalLMEagle3 (hidden=2560, heads=32, kv_heads=8) |
-| | Target → Draft 信息传递 | 提取 target 第 1/17/32 层 hidden states，拼接投影后输入 draft model |
+| | Target → Draft 信息传递 | 在线 forward target model，提取第 1/17/32 层 hidden states (0-indexed)，拼接投影后输入 draft model |
 | **数据** | 训练集 | ShareGPT 120K × 95% ≈ 114K 条 (demo 级别，非生产数据) |
 | | 验证集 | ShareGPT 120K × 5% ≈ 6K 条 |
 | | 数据处理 | qwen chat template → tokenize (max_len=4096) → loss_mask (仅 assistant 部分参与训练) |
 | **训练参数** | GPU | 8 × H200, batch_size=2/卡, effective global batch size = **16** |
 | | Epochs / 总步数 | 6 epochs / ~42750 步 |
+| | Optimizer | AdamW (betas=(0.9, 0.999), eps=1e-8, weight_decay=0.01) |
 | | Learning rate | **1e-4**, cosine annealing, warmup 0.03 (~1283 步) |
-| | Weight decay | 0.01 (新增，之前为 0) |
+| | 训练精度 | **BF16 mixed precision** (参数 FP32 master copy, 计算 BF16) |
+| | Loss | Soft cross-entropy: `-Σ(target_p · log_softmax(draft_logits))` |
 | | TTT length | 7 (训练时展开 7 步自回归，loss 按 0.8^i 衰减) |
 | | Max sequence length | 4096 |
 | | Gradient clipping | 0.5 |
+| | Gradient accumulation | 1 (未使用累积) |
 | | Save / Eval interval | 每 5000 步 (~8 个 checkpoint) |
-| **推理参数** | Speculative draft tokens | 4 (lookahead = 4, draft model 一次生成 4 个 candidate token) |
-| | Speculative num steps | 3 (EAGLE3 tree-based 展开) |
-| | Speculative topk | 1 |
-| | Benchmark configs | `1,0,0,0` (target-only baseline) + `4,3,1,4` (draft 加速) — 格式: `BS,steps,topk,draft_tokens` |
+| **推理参数** | Speculative draft tokens | 4 (= steps + 1, 链式投机生成 4 个 candidate token) |
+| | Speculative num steps | 3 |
+| | Speculative topk | 1 (链式，SpecBundle 数据表明 topk=1 accept length 优于 topk>1) |
+| | Benchmark configs | `1,0,0,0` + `1,3,1,4` (BS=1 统一，格式: `BS,steps,topk,draft_tokens`) |
 | | Benchmarks | MT-Bench, GSM8K, MATH-500 |
 | **Draft model 指标** | 逐 token 接受率 | `eval/acc_0` ~ `eval/acc_6`: 第 1~7 个 token position 的接受率 |
 | | 过拟合检测 | train/acc vs eval/acc 的 gap |
 | | Accept length | `output_tokens / verify_count` (全局平均，推理时) |
-| | Speedup | `throughput(draft) / throughput(target-only)` |
+| | Speedup | `throughput(1,3,1,4) / throughput(1,0,0,0)` |
 | **预计耗时** | 训练 | ~5-6 小时 |
 
 ## 1. 实验对象
@@ -36,9 +39,12 @@
 **Draft model**: 1 层 LlamaForCausalLMEagle3 decoder (hidden=2560, heads=32, kv_heads=8)
 **Target model**: Qwen/Qwen3-4B (~8GB BF16, 36 层, thinking model)
 
+- **Target model 冻结**: `requires_grad_(False)` + `eval()` + `@torch.no_grad()`，不参与训练，仅提供 hidden states
+- **Hidden states 获取**: 在线模式 (is_online=True)，每步 forward target model 实时获取，非预计算
+
 ### 工作原理
 
-1. Target model 在输入上做 forward，提取 3 个中间层的 hidden states (第 1 层、第 17 层、第 32 层)  <!-- aux_layers = [1, num_layers//2-1, num_layers-4] = [1, 17, 32] -->
+1. Target model 在输入上做 forward，提取 3 个中间层的 hidden states (第 1、17、32 层，0-indexed，公式: `[1, num_layers//2-1, num_layers-4]`)
 2. 3 个 hidden states 拼接后投影: `(B, T, 3×hidden) → (B, T, hidden)`
 3. Draft model 接收投影后的 hidden states + token embedding，预测 next token
 4. 训练使用 TTT (Test-Time Training) 方式展开多步自回归
@@ -49,15 +55,28 @@
 - `--ttt-length 7`: draft model 自回归展开 **7 步**，每步用上一步的 hidden states 预测下一个 token
 - 每步都有独立的 loss 和 accuracy，按 `0.8^i` 衰减加权：step 0 权重 1.0, step 1 权重 0.8, ..., step 6 权重 0.26
 - 这 7 个 position 的 accuracy (`acc_0` ~ `acc_6`) 就是**逐 token 的预测准确率**，反映 draft model 在不同预测距离上的能力衰减
+- **Loss function**: Soft cross-entropy `-Σ(position_mask × target_p × log_softmax(draft_logits))`，其中 `target_p` 是 target model 的完整概率分布 (soft label)
 
 **推理时 (Speculative Decoding)**:
-- `--speculative-num-draft-tokens 4`: draft model 一次生成 **4 个 candidate tokens** (即 lookahead = 4)
-- `--speculative-num-steps 3`: EAGLE3 用 tree-based 方式展开 3 步，构建一棵候选 token 树
-- Target model 对这 4 个 draft tokens **并行做一次 forward** 进行验证
-- 从第 1 个 token 开始顺序检查：如果 draft token 被 target model 接受则保留，遇到第一个被拒绝的 token 则丢弃该位置及之后的所有 draft tokens，由 target model 在该位置重新采样
-- **一轮验证的产出**: 接受 k 个 tokens (0 ≤ k ≤ 4) + target model 重新采样的 1 个 token = 共 k+1 个 tokens
+- `--speculative-num-steps 3`: draft model 展开 3 步
+- `--speculative-eagle-topk 1`: 每步取 top-1，链式 (非树形)
+- `--speculative-num-draft-tokens 4`: 共生成 4 个 candidate tokens (= steps + 1)
+- Target model 对 4 个 draft tokens **并行做一次 forward** 验证
+- 从第 1 个 token 开始顺序检查：接受则保留，遇到拒绝则丢弃该位置及之后所有 draft tokens
+- **一轮验证的产出**: 接受 k 个 tokens (0 ≤ k ≤ 4) + target model 重新采样 1 个 = 共 k+1 个 tokens
 
-**Lookahead 的意义**: 如果 draft model 质量高，4 个 draft tokens 中大部分被接受，则一次 target forward 产出多个 token，throughput 提升约为 accept_length 倍
+**为什么 topk=1 (链式) 而不是树形 (topk>1)?**
+SpecBundle benchmark 数据表明 topk=1 的 accept length **优于** topk>1：
+
+| steps | topk | draft_tokens | Accept Length |
+|-------|------|-------------|---------------|
+| 3 | 1 | 4 | 2.64 |
+| 5 | **1** | 6 | **3.01** |
+| 5 | 3 | 6 | 2.53 |
+| 7 | **1** | 8 | **3.15** |
+| 7 | 4 | 8 | 2.52 |
+
+原因: `num_draft_tokens` 总量固定，topk>1 分支越多每条路径越短，accept length 反而下降。topk=1 链式是 EAGLE3 的标准最优配置。
 
 ## 2. 训练数据
 
@@ -88,7 +107,7 @@ python scripts/prepare_data.py --dataset sharegpt --split-eval
 | 3 | **无正则化** | `optimizer.py:30`：`weight_decay=0.0` 硬编码，`train_eagle3.py` 无 CLI 参数传递 | 加剧过拟合 |
 | 4 | **checkpoint 粒度太粗** | `save-interval=15000`，每 epoch 只存一个 checkpoint | 无法精确定位最优点 |
 | 5 | **benchmark 无 target-only baseline** | `bench_all_core.sh:74`：只用 `config-list "4,3,1,4"`，无 `1,0,0,0` | 无法计算 draft model 带来的 speedup |
-| 6 | **Phase 1 多变量混淆** | flex-v1 (7 GPU, BS=2, effective global BS=14) vs flash-v1 (8 GPU, BS=2, effective global BS=16) 同时改了 GPU 数和 effective BS | 无法归因性能差异 |
+| 6 | **benchmark BS 不一致** | baseline `1,0,0,0` (BS=1) vs draft `4,3,1,4` (BS=4)，throughput 不可直接对比 | speedup 被 batching 效应污染 |
 
 ## 4. 修改内容
 
@@ -97,6 +116,10 @@ python scripts/prepare_data.py --dataset sharegpt --split-eval
 **`scripts/train_eagle3.py`**: 新增 `--weight-decay` CLI 参数
 - 添加 argparse 定义 (default=0.0 保持向后兼容)
 - 构建 optimizer 时传递给 `BF16Optimizer(weight_decay=args.weight_decay)`
+
+**`scripts/compare_results.py` & `scripts/visualize_results.py`**: 修复多 config 结果解析
+- 新增 `_find_speculative_config()` 自动选取 `steps>0` 的投机解码结果
+- 旧代码 `data[bench_name][0]` 硬取第一个 config，多 config 时会错误取到 target-only baseline
 
 ### 参数修改
 
@@ -110,6 +133,7 @@ python scripts/prepare_data.py --dataset sharegpt --split-eval
 | `--save-interval` | 15000 | **5000** | 更细粒度保存 checkpoint (~8 个)，精确定位最优 checkpoint |
 | `--eval-interval` | 15000 | **5000** | 与 save-interval 对齐，每个 checkpoint 都有 eval 数据 |
 | `--warmup-ratio` | 0.015 | **0.03** | 总步数 ~42.8K (vs 旧 ~225K)，保持绝对 warmup 步数合理 (42.8K×0.03=1283 vs 225K×0.015=3375) |
+| bench config | `4,3,1,4` only | **`1,0,0,0` + `1,3,1,4`** | 统一 BS=1，新增 target-only baseline |
 
 ### 不变参数
 
@@ -122,7 +146,7 @@ python scripts/prepare_data.py --dataset sharegpt --split-eval
 | `--chat-template` | qwen | Qwen3-4B 格式 |
 | `--tp-size` | 1 | target model tensor parallel |
 | `--target-model-backend` | sglang | target model 推理后端 |
-| `--draft-accumulation-steps` | 1 | 梯度累积步数 |
+| `--draft-accumulation-steps` | 1 | 梯度累积步数 (未使用累积) |
 
 ## 5. 训练估算
 
@@ -142,7 +166,9 @@ Checkpoint 数: floor(42750 / 5000) = 8 个
 | bench config | 含义 | 目的 |
 |-------------|------|------|
 | `1,0,0,0` | BS=1, steps=0: **target-only baseline** (不加载 draft model) | 获取无投机解码的 throughput 作为 baseline |
-| `4,3,1,4` | BS=4, steps=3, topk=1, 4 draft tokens | 标准投机解码配置，与旧实验可比 |
+| `1,3,1,4` | BS=1, steps=3, topk=1, 4 draft tokens | 标准 EAGLE3 投机解码配置 |
+
+> BS 统一为 1，确保 throughput 可直接对比，speedup 不被 batching 效应污染。
 
 Benchmark 列表: **mtbench, gsm8k, math500**
 
@@ -180,7 +206,7 @@ Benchmark 列表: **mtbench, gsm8k, math500**
 |------|------|------|
 | **Accept length** | `num_output_tokens / spec_verify_ct` | 每次 target verify 平均接受多少 draft tokens (全局平均)。>2.0 好, >3.0 优秀 |
 | **Throughput** (tok/s) | `num_output_tokens / latency` | 实际推理速度 |
-| **Speedup** | `throughput(4,3,1,4) / throughput(1,0,0,0)` | draft model 带来的实际加速比 |
+| **Speedup** | `throughput(1,3,1,4) / throughput(1,0,0,0)` | draft model 带来的实际加速比 |
 
 > 注: SGLang 推理侧只提供全局 accept_length，不提供逐 position 接受率。逐 token 接受率以训练/eval 的 `acc_0` ~ `acc_6` 为准。
 
