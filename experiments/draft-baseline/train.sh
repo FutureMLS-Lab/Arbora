@@ -17,7 +17,7 @@
 # Goal: Train EAGLE3 draft model with corrected parameters
 #
 # Key fixes vs previous experiments:
-#   1. num-epochs: 15 -> 8 (old exps peaked at epoch 5-6 step 90000, 15 epochs was overfitting)
+#   1. num-epochs: 15 -> 6 (old exps peaked at epoch 5-6 step 90000, 15 epochs was overfitting)
 #   2. weight-decay: 0.0 -> 0.01 (regularization to prevent overfitting)
 #   3. save-interval: 15000 -> 5000 (finer checkpoint granularity)
 #   4. eval-interval: 15000 -> 5000 (must monitor eval loss to detect overfitting)
@@ -30,8 +30,9 @@
 # Effective batch size = batch_size(1) × num_gpus(8) = 8
 # Dataset: ShareGPT 95% split ~114K samples
 # Steps per epoch: floor(114000 / 8) = 14250
-# Total steps: 14250 * 8 = 114000
-# Checkpoints: every 5000 steps -> ~23 checkpoints
+# Total steps: 14250 * 6 = 85500
+# Checkpoints: every 5000 steps -> ~17 checkpoints
+# Estimated time: ~9.5 hours (training ~8.6h + eval ~0.85h)
 # ============================================================================
 
 eval "$(/data/home/chuyi2024/miniconda3/bin/conda shell.bash hook)"
@@ -55,7 +56,7 @@ torchrun --standalone --nproc_per_node 8 scripts/train_eagle3.py \
     --train-data-path ./cache/dataset/sharegpt_train.jsonl \
     --eval-data-path ./cache/dataset/sharegpt_test.jsonl \
     --output-dir ./outputs/qwen3-4b-eagle3-draft-baseline \
-    --num-epochs 8 --batch-size 1 --learning-rate 5e-5 \
+    --num-epochs 6 --batch-size 1 --learning-rate 5e-5 \
     --weight-decay 0.01 \
     --max-length 4096 --warmup-ratio 0.03 --max-grad-norm 0.5 \
     --chat-template qwen --cache-dir ./cache \

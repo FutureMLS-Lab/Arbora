@@ -74,7 +74,7 @@ python scripts/prepare_data.py --dataset sharegpt --split-eval
 
 | 参数 | 旧值 (flash-v2) | 新值 (draft-baseline) | 修改原因 |
 |------|-----------------|----------------------|---------|
-| `--num-epochs` | 15 | **8** | 旧实验 epoch 5-6 (step 75000-90000) 达到峰值。设 8 epochs 覆盖峰值区域并留观察余量，同时 weight_decay=0.01 的正则化效果可能推迟过拟合点，给充分训练空间 |
+| `--num-epochs` | 15 | **6** | 旧实验 epoch 5-6 (step 75000-90000) 达到峰值，之后过拟合。6 epochs 刚好覆盖峰值区域 |
 | `--weight-decay` | 0.0 (无此参数) | **0.01** | 新增正则化。AdamW weight decay 防止参数过大，减缓过拟合 |
 | `--eval-data-path` | 未设置 | **sharegpt_test.jsonl** | 启用 eval loop 监控 eval loss，检测过拟合时间点 |
 | `--save-interval` | 15000 | **5000** | 更细粒度保存 checkpoint (~23 个)，精确定位最优 checkpoint |
@@ -103,11 +103,11 @@ python scripts/prepare_data.py --dataset sharegpt --split-eval
 数据集大小: ~114K (120K × 95%)
 每 GPU 每 epoch 样本数: 114K / 8 = 14250
 每 epoch 步数 (steps_per_epoch): floor(14250 / 1) = 14250
-总步数 (total_steps): 14250 × 8 = 114000
-Warmup 步数: 114000 × 0.03 = 3420 步 (约 0.24 个 epoch)
-Cosine annealing: 从 step 3420 开始衰减到 0
-Checkpoint 数: floor(114000 / 5000) = 22 个
-预计耗时: 114000 × 0.363s = ~11.5 小时
+总步数 (total_steps): 14250 × 6 = 85500
+Warmup 步数: 85500 × 0.03 = 2565 步 (约 0.18 个 epoch)
+Cosine annealing: 从 step 2565 开始衰减到 0
+Checkpoint 数: floor(85500 / 5000) = 17 个
+预计耗时: 训练 85500 × 0.363s ≈ 8.6h + eval ~0.85h ≈ 9.5 小时
 ```
 
 ## 6. Benchmark 配置
@@ -164,6 +164,6 @@ python scripts/visualize_results.py experiments/draft-baseline/results/
 ## 9. 期望结果
 
 1. 通过 train loss vs eval loss 曲线确定 draft model 最优训练步数
-2. Weight decay=0.01 应延缓过拟合，最优 checkpoint 可能出现在 epoch 5-7
+2. Weight decay=0.01 应延缓过拟合，最优 checkpoint 预期在 epoch 4-6
 3. Accept length >= 2.4 (至少达到旧实验 flash-v2 最佳水平 2.46)
 4. 获得 target-only baseline throughput，计算实际 speedup ratio
