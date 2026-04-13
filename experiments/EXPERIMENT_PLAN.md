@@ -21,7 +21,7 @@
 | **推理参数** | Speculative draft tokens | 4 (lookahead = 4, draft model 一次生成 4 个 candidate token) |
 | | Speculative num steps | 3 (EAGLE3 tree-based 展开) |
 | | Speculative topk | 1 |
-| | Benchmark configs | `1,0,0,0` (target-only baseline) + `4,3,1,4` (draft 加速) |
+| | Benchmark configs | `1,0,0,0` (target-only baseline) + `4,3,1,4` (draft 加速) — 格式: `BS,steps,topk,draft_tokens` |
 | | Benchmarks | MT-Bench, GSM8K, MATH-500 |
 | **Draft model 指标** | 逐 token 接受率 | `eval/acc_0` ~ `eval/acc_6`: 第 1~7 个 token position 的接受率 |
 | | 过拟合检测 | train/acc vs eval/acc 的 gap |
