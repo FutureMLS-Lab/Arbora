@@ -14,22 +14,21 @@
 3. Draft model 接收投影后的 hidden states + token embedding，预测 next token
 4. 训练使用 TTT (Test-Time Training) 方式展开多步自回归
 
-### Lookahead
+### Lookahead 与 Draft Token 生成
 
-| 阶段 | 参数 | 值 | 含义 |
-|------|------|---|------|
-| 训练 | `--ttt-length` | 7 | draft model 展开 7 步自回归预测，每步预测下一个 token |
-| 推理 | `--speculative-num-draft-tokens` | 4 | draft model 一次生成 4 个 candidate tokens |
-| 推理 | `--speculative-num-steps` | 3 | EAGLE3 tree-based 展开 3 步 |
+**训练时 (TTT)**:
+- `--ttt-length 7`: draft model 自回归展开 **7 步**，每步用上一步的 hidden states 预测下一个 token
+- 每步都有独立的 loss 和 accuracy，按 `0.8^i` 衰减加权：step 0 权重 1.0, step 1 权重 0.8, ..., step 6 权重 0.26
+- 这 7 个 position 的 accuracy (`acc_0` ~ `acc_6`) 就是**逐 token 的预测准确率**，反映 draft model 在不同预测距离上的能力衰减
 
-训练时展开 7 步是为了让 draft model 在更远的 position 也有学习信号。loss 权重按 `0.8^i` 衰减:
-- position 0: 权重 1.0
-- position 1: 权重 0.8
-- position 2: 权重 0.64
-- ...
-- position 6: 权重 0.26
+**推理时 (Speculative Decoding)**:
+- `--speculative-num-draft-tokens 4`: draft model 一次生成 **4 个 candidate tokens** (即 lookahead = 4)
+- `--speculative-num-steps 3`: EAGLE3 用 tree-based 方式展开 3 步，构建一棵候选 token 树
+- Target model 对这 4 个 draft tokens **并行做一次 forward** 进行验证
+- 从第 1 个 token 开始顺序检查：如果 draft token 被 target model 接受则保留，遇到第一个被拒绝的 token 则丢弃该位置及之后的所有 draft tokens，由 target model 在该位置重新采样
+- **一轮验证的产出**: 接受 k 个 tokens (0 ≤ k ≤ 4) + target model 重新采样的 1 个 token = 共 k+1 个 tokens
 
-推理时 draft model 实际生成 4 个 draft tokens，由 target model 并行 verify，被接受的 tokens 直接采用，被拒绝的位置重新由 target model 生成。
+**Lookahead 的意义**: 如果 draft model 质量高，4 个 draft tokens 中大部分被接受，则一次 target forward 产出多个 token，throughput 提升约为 accept_length 倍
 
 ## 2. 训练数据
 
@@ -123,19 +122,21 @@ Benchmark 列表: **mtbench, gsm8k, math500**
 
 ### 训练阶段 (每 5000 步记录)
 
-| 指标 | 含义 | 位置 |
-|------|------|------|
-| `train/ploss_0` ~ `train/ploss_6` | draft model 在 TTT 第 0~6 步的 prediction loss | 越低 = draft model 预测越准 |
-| `train/acc_0` ~ `train/acc_6` | draft model 在 TTT 第 0~6 步的 top-1 accuracy (与 target model 的 argmax 比较) | 越高越好 |
-| `eval/ploss_0` ~ `eval/ploss_6` | eval 集上同样的 loss | **核心**: train vs eval gap 检测过拟合 |
-| `eval/acc_0` ~ `eval/acc_6` | eval 集上同样的 accuracy | 同上 |
-| `train/lr` | 当前学习率 | 确认 cosine schedule 正常 |
+| 指标 | 含义 |
+|------|------|
+| `train/acc_0` ~ `train/acc_6` | **逐 token 接受率 (训练时代理指标)**：draft model 在 TTT 第 i 步预测的 token 与 target model argmax 一致的比例。`acc_0` 是预测第 1 个 token 的准确率，`acc_6` 是预测第 7 个 token 的准确率。预期 `acc_0` 最高，随 i 增大逐步衰减 |
+| `train/ploss_0` ~ `train/ploss_6` | 逐 token 的 prediction loss (LogSoftmax loss)，越低 = draft model 在该 position 预测越准 |
+| `eval/acc_0` ~ `eval/acc_6` | eval 集上的逐 token 准确率。**核心**: 与 train/acc_* 对比检测过拟合 |
+| `eval/ploss_0` ~ `eval/ploss_6` | eval 集上的逐 token loss。与 train/ploss_* 对比检测过拟合 |
+| `train/lr` | 当前学习率，确认 cosine schedule 正常 |
+
+> **关于逐 token 接受率**: 推理时 SGLang 只暴露全局 `spec_verify_ct`（总验证次数），不提供逐 position 的接受/拒绝统计。因此推理侧**无法直接获得**逐 token 接受率。训练时的 `acc_0` ~ `acc_6` 是最接近的代理指标——它反映 draft model 在第 1/2/.../7 个 token position 上与 target model 输出的匹配程度。
 
 ### Benchmark 阶段 (每个 checkpoint)
 
 | 指标 | 公式 | 含义 |
 |------|------|------|
-| **Accept length** | `num_output_tokens / spec_verify_ct` | draft model 核心指标：每次 target verify 平均接受多少 tokens。>2.0 好, >3.0 优秀 |
+| **Accept length** | `num_output_tokens / spec_verify_ct` | draft model 核心指标：每次 target verify 平均接受多少 tokens (全局平均)。>2.0 好, >3.0 优秀。例如 accept_length=2.5 意味着每轮验证平均接受 2.5 个 draft token |
 | **Throughput** (tok/s) | `num_output_tokens / latency` | 实际推理速度 |
 | **Speedup** | `throughput(4,3,1,4) / throughput(1,0,0,0)` | draft model 带来的实际加速比 (需手动从两个 config 的结果计算) |
 | **Accuracy** | benchmark-specific (GSM8K, MATH-500) | sanity check: 投机解码在数学上保证不改变 target model 输出分布，accuracy 应与 baseline 一致 |
