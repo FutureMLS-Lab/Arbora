@@ -6,15 +6,15 @@
 #SBATCH --gres=gpu:4
 #SBATCH --cpus-per-task=64
 #SBATCH --mem=512G
-#SBATCH --time=04:00:00
+#SBATCH --time=08:00:00
 #SBATCH --output=experiments/draft-demo1/logs/bench_%j.log
 #SBATCH --error=experiments/draft-demo1/logs/bench_%j.log
 
 # ============================================================================
 # Benchmark draft-demo1 - with target-only baseline
 # ============================================================================
-# config-list: "1,0,0,0" (target-only) + "1,3,1,4" (draft 加速)
-# ~8 checkpoints, 2 configs each, 4 GPU parallel
+# config-list: test different draft token counts to show speculative decoding tradeoff
+# ~9 checkpoints, 4 configs each, 4 GPU parallel
 # ============================================================================
 
 eval "$(/data/home/chuyi2024/miniconda3/bin/conda shell.bash hook)"
@@ -92,7 +92,7 @@ bench_one() {
         --dtype bfloat16 \
         --port $PORT \
         --tp-size 1 \
-        --config-list "1,0,0,0" "1,3,1,4" \
+        --config-list "1,0,0,0" "1,3,1,4" "1,5,1,6" "1,7,1,8" \
         --benchmark-list mtbench gsm8k math500 \
         --output-dir $RESULTS_DIR \
         --name $CKPT_NAME \
