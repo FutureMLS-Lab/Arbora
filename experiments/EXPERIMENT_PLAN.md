@@ -1,5 +1,34 @@
 # EAGLE3 Draft Model 实验计划
 
+## 实验总览
+
+| 类别 | 项目 | 值 |
+|------|------|-----|
+| **模型** | Target model | Qwen/Qwen3-4B (36 层, thinking model, ~8GB BF16) |
+| | Draft model | 1 层 LlamaForCausalLMEagle3 (hidden=2560, heads=32, kv_heads=8) |
+| | Target → Draft 信息传递 | 提取 target 第 1/17/32 层 hidden states，拼接投影后输入 draft model |
+| **数据** | 训练集 | ShareGPT 120K × 95% ≈ 114K 条 (demo 级别，非生产数据) |
+| | 验证集 | ShareGPT 120K × 5% ≈ 6K 条 |
+| | 数据处理 | qwen chat template → tokenize (max_len=4096) → loss_mask (仅 assistant 部分参与训练) |
+| **训练参数** | GPU | 8 × H200, effective global batch size = 8 |
+| | Epochs / 总步数 | 6 epochs / ~85500 步 |
+| | Learning rate | 5e-5, cosine annealing, warmup 0.03 (~2565 步) |
+| | Weight decay | 0.01 (新增，之前为 0) |
+| | TTT length | 7 (训练时展开 7 步自回归，loss 按 0.8^i 衰减) |
+| | Max sequence length | 4096 |
+| | Gradient clipping | 0.5 |
+| | Save / Eval interval | 每 5000 步 (~17 个 checkpoint) |
+| **推理参数** | Speculative draft tokens | 4 (lookahead = 4, draft model 一次生成 4 个 candidate token) |
+| | Speculative num steps | 3 (EAGLE3 tree-based 展开) |
+| | Speculative topk | 1 |
+| | Benchmark configs | `1,0,0,0` (target-only baseline) + `4,3,1,4` (draft 加速) |
+| | Benchmarks | MT-Bench, GSM8K, MATH-500 |
+| **Draft model 指标** | 逐 token 接受率 | `eval/acc_0` ~ `eval/acc_6`: 第 1~7 个 token position 的接受率 |
+| | 过拟合检测 | train/acc vs eval/acc 的 gap |
+| | Accept length | `output_tokens / verify_count` (全局平均，推理时) |
+| | Speedup | `throughput(draft) / throughput(target-only)` |
+| **预计耗时** | 训练 | ~9.5 小时 (训练 8.6h + eval 0.85h) |
+
 ## 1. 实验对象
 
 训练一个 **EAGLE3 draft model** 来加速 Qwen3-4B (target model) 的推理。
