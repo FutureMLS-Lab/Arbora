@@ -120,26 +120,41 @@ Benchmark 列表: **mtbench, gsm8k, math500**
 
 ## 7. 评估指标
 
+### Draft model 核心指标：逐 token 接受率
+
+训练时 `acc_i` = draft model 在第 i 个 position 预测的 token 与 target model argmax 一致的比例。这就是 draft model 的**逐 token 接受率**。
+
+| 指标 | 含义 |
+|------|------|
+| `eval/acc_0` | draft model 预测第 1 个 token 的接受率 (预期最高) |
+| `eval/acc_1` | draft model 预测第 2 个 token 的接受率 |
+| `eval/acc_2` | draft model 预测第 3 个 token 的接受率 |
+| ... | 随 position 增大逐步衰减 |
+| `eval/acc_6` | draft model 预测第 7 个 token 的接受率 (预期最低) |
+
+这组指标直接反映 draft model 在不同预测距离上的能力。`acc_0` ~ `acc_6` 的衰减曲线是评估 draft model 质量的核心依据。
+
 ### 训练阶段 (每 5000 步记录)
 
 | 指标 | 含义 |
 |------|------|
-| `train/acc_0` ~ `train/acc_6` | **逐 token 接受率 (训练时代理指标)**：draft model 在 TTT 第 i 步预测的 token 与 target model argmax 一致的比例。`acc_0` 是预测第 1 个 token 的准确率，`acc_6` 是预测第 7 个 token 的准确率。预期 `acc_0` 最高，随 i 增大逐步衰减 |
-| `train/ploss_0` ~ `train/ploss_6` | 逐 token 的 prediction loss (LogSoftmax loss)，越低 = draft model 在该 position 预测越准 |
-| `eval/acc_0` ~ `eval/acc_6` | eval 集上的逐 token 准确率。**核心**: 与 train/acc_* 对比检测过拟合 |
-| `eval/ploss_0` ~ `eval/ploss_6` | eval 集上的逐 token loss。与 train/ploss_* 对比检测过拟合 |
-| `train/lr` | 当前学习率，确认 cosine schedule 正常 |
+| `eval/acc_0` ~ `eval/acc_6` | **eval 集上的逐 token 接受率** — draft model 质量的核心指标 |
+| `train/acc_0` ~ `train/acc_6` | train 集上的逐 token 接受率 — 与 eval 对比检测过拟合 |
+| `eval/ploss_0` ~ `eval/ploss_6` | eval 集上逐 token 的 prediction loss |
+| `train/ploss_0` ~ `train/ploss_6` | train 集上逐 token 的 prediction loss — 与 eval 对比检测过拟合 |
+| `train/lr` | 当前学习率 |
 
-> **关于逐 token 接受率**: 推理时 SGLang 只暴露全局 `spec_verify_ct`（总验证次数），不提供逐 position 的接受/拒绝统计。因此推理侧**无法直接获得**逐 token 接受率。训练时的 `acc_0` ~ `acc_6` 是最接近的代理指标——它反映 draft model 在第 1/2/.../7 个 token position 上与 target model 输出的匹配程度。
+**过拟合判断**: 当 `train/acc_*` 持续上升而 `eval/acc_*` 开始下降，说明 draft model 过拟合了。
 
 ### Benchmark 阶段 (每个 checkpoint)
 
 | 指标 | 公式 | 含义 |
 |------|------|------|
-| **Accept length** | `num_output_tokens / spec_verify_ct` | draft model 核心指标：每次 target verify 平均接受多少 tokens (全局平均)。>2.0 好, >3.0 优秀。例如 accept_length=2.5 意味着每轮验证平均接受 2.5 个 draft token |
+| **Accept length** | `num_output_tokens / spec_verify_ct` | 每次 target verify 平均接受多少 draft tokens (全局平均)。>2.0 好, >3.0 优秀 |
 | **Throughput** (tok/s) | `num_output_tokens / latency` | 实际推理速度 |
-| **Speedup** | `throughput(4,3,1,4) / throughput(1,0,0,0)` | draft model 带来的实际加速比 (需手动从两个 config 的结果计算) |
-| **Accuracy** | benchmark-specific (GSM8K, MATH-500) | sanity check: 投机解码在数学上保证不改变 target model 输出分布，accuracy 应与 baseline 一致 |
+| **Speedup** | `throughput(4,3,1,4) / throughput(1,0,0,0)` | draft model 带来的实际加速比 |
+
+> 注: SGLang 推理侧只提供全局 accept_length，不提供逐 position 接受率。逐 token 接受率以训练/eval 的 `acc_0` ~ `acc_6` 为准。
 
 ## 8. 执行步骤
 
@@ -164,7 +179,7 @@ python scripts/visualize_results.py experiments/draft-baseline/results/
 
 ## 9. 期望结果
 
-1. 通过 train loss vs eval loss 曲线确定 draft model 最优训练步数
-2. Weight decay=0.01 应延缓过拟合，最优 checkpoint 预期在 epoch 4-6
+1. 获得 draft model 逐 token 接受率曲线 (`eval/acc_0` ~ `eval/acc_6`)，观察不同 position 上的衰减趋势
+2. 通过 train/acc vs eval/acc 的 gap 确定 draft model 过拟合时间点，定位最优 checkpoint
 3. Accept length >= 2.4 (至少达到旧实验 flash-v2 最佳水平 2.46)
-4. 获得 target-only baseline throughput，计算实际 speedup ratio
+4. 获得 target-only baseline throughput，计算 draft model 实际 speedup ratio
