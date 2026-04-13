@@ -3,10 +3,10 @@
 #SBATCH --account=hmt03
 #SBATCH --partition=h200
 #SBATCH --nodes=1
-#SBATCH --nodelist=gpuh2002
+#SBATCH --nodelist=gpuh2001
 #SBATCH --gres=gpu:8
-#SBATCH --cpus-per-task=176
-#SBATCH --mem=1800G
+#SBATCH --cpus-per-task=192
+#SBATCH --mem=1900G
 #SBATCH --time=48:00:00
 #SBATCH --output=experiments/draft-demo1/logs/train_%j.log
 #SBATCH --error=experiments/draft-demo1/logs/train_%j.log
