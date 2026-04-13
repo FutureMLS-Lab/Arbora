@@ -35,6 +35,8 @@
 
 **数据集**: ShareGPT (`Aeala/ShareGPT_Vicuna_unfiltered`)，约 120K 条多轮对话
 
+> **注意**: ShareGPT 120K 仅为 demo 级别数据集，SpecForge 文档明确指出 "performance is not optimal due to the size and limited coverage"。正式实验应使用 PerfectBlend (1.4M) 或 Magpie-Qwen2.5-Pro-1M (1M)。本次实验仅作为流程验证。
+
 准备方式:
 ```bash
 python scripts/prepare_data.py --dataset sharegpt --split-eval
