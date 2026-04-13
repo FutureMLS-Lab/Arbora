@@ -55,12 +55,12 @@ python scripts/prepare_data.py --dataset sharegpt --split-eval
 
 | # | 问题 | 代码位置 | 影响 |
 |---|------|---------|------|
-| 1 | **从未启用 eval** | `train_eagle3.py:949-952`：`should_evaluate` 依赖 `eval_data_path`，之前所有实验均未设置此参数 | 无法检测 draft model 过拟合 |
+| 1 | **从未启用 eval** | `train_eagle3.py:956-958`：`should_evaluate` 依赖 `eval_data_path`，之前所有实验均未设置此参数 | 无法检测 draft model 过拟合 |
 | 2 | **严重过拟合** | README: "accept length 在 epoch 5 达峰值后缓慢下降"。15 epochs 中后 9 个 epochs 全在过拟合 | 浪费算力 + 模型泛化变差 |
 | 3 | **无正则化** | `optimizer.py:30`：`weight_decay=0.0` 硬编码，`train_eagle3.py` 无 CLI 参数传递 | 加剧过拟合 |
 | 4 | **checkpoint 粒度太粗** | `save-interval=15000`，每 epoch 只存一个 checkpoint | 无法精确定位最优点 |
 | 5 | **benchmark 无 target-only baseline** | `bench_all_core.sh:74`：只用 `config-list "4,3,1,4"`，无 `1,0,0,0` | 无法计算 draft model 带来的 speedup |
-| 6 | **Phase 1 多变量混淆** | flex-v1 (7 GPU, BS=2, eff=14) vs flash-v1 (8 GPU, BS=2, eff=16) 同时改了 GPU 数和 effective BS | 无法归因性能差异 |
+| 6 | **Phase 1 多变量混淆** | flex-v1 (7 GPU, BS=2, effective global BS=14) vs flash-v1 (8 GPU, BS=2, effective global BS=16) 同时改了 GPU 数和 effective BS | 无法归因性能差异 |
 
 ## 4. 修改内容
 
@@ -79,7 +79,7 @@ python scripts/prepare_data.py --dataset sharegpt --split-eval
 | `--eval-data-path` | 未设置 | **sharegpt_test.jsonl** | 启用 eval loop 监控 eval loss，检测过拟合时间点 |
 | `--save-interval` | 15000 | **5000** | 更细粒度保存 checkpoint (~17 个)，精确定位最优 checkpoint |
 | `--eval-interval` | 15000 | **5000** | 与 save-interval 对齐，每个 checkpoint 都有 eval 数据 |
-| `--warmup-ratio` | 0.015 | **0.03** | 总步数 ~85.5K (vs 旧 ~213K)，保持绝对 warmup 步数相近 (85.5K×0.03=2565 vs 213K×0.015=3200) |
+| `--warmup-ratio` | 0.015 | **0.03** | 总步数 ~85.5K (vs 旧 ~225K)，保持绝对 warmup 步数在同一量级 (85.5K×0.03=2565 vs 225K×0.015=3375) |
 
 ### 不变参数
 
