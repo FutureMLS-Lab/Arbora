@@ -6,15 +6,20 @@
 #SBATCH --gres=gpu:4
 #SBATCH --cpus-per-task=64
 #SBATCH --mem=512G
-#SBATCH --time=08:00:00
+#SBATCH --time=16:00:00
 #SBATCH --output=experiments/draft-demo1/logs/bench_%j.log
 #SBATCH --error=experiments/draft-demo1/logs/bench_%j.log
 
 # ============================================================================
-# Benchmark draft-demo1 - with target-only baseline
+# Benchmark draft-demo1
 # ============================================================================
-# config-list: test different draft token counts to show speculative decoding tradeoff
-# ~9 checkpoints, 4 configs each, 4 GPU parallel
+# Test different draft token counts to show speculative decoding tradeoff:
+#   1,0,0,0  = target-only baseline (只跑一次，结果与 checkpoint 无关)
+#   1,3,1,4  = 4 draft tokens (标准)
+#   1,5,1,6  = 6 draft tokens
+#   1,7,1,8  = 8 draft tokens
+#
+# ~9 checkpoints, 4 GPU parallel
 # ============================================================================
 
 eval "$(/data/home/chuyi2024/miniconda3/bin/conda shell.bash hook)"
@@ -73,6 +78,32 @@ if [ $TOTAL -eq 0 ]; then
     exit 0
 fi
 
+# ── Step 1: Run baseline (1,0,0,0) once on first checkpoint ──
+# Baseline result is independent of draft checkpoint (target-only, no draft loaded)
+BASELINE_CKPT="${CHECKPOINTS[0]}"
+BASELINE_NAME=$(basename $BASELINE_CKPT)
+echo "── Baseline: running 1,0,0,0 on $BASELINE_NAME (GPU 0) ──"
+
+CUDA_VISIBLE_DEVICES=0 \
+python ${ROOT_DIR}/benchmarks/bench_eagle3.py \
+    --model-path $TARGET_MODEL \
+    --speculative-draft-model-path $BASELINE_CKPT \
+    --speculative-algorithm EAGLE3 \
+    --speculative-num-steps 3 \
+    --speculative-eagle-topk 1 \
+    --speculative-num-draft-tokens 4 \
+    --dtype bfloat16 \
+    --port 31000 \
+    --tp-size 1 \
+    --config-list "1,0,0,0" \
+    --benchmark-list mtbench gsm8k math500 \
+    --output-dir $RESULTS_DIR \
+    --name baseline \
+    > ${RESULTS_DIR}/baseline_bench.log 2>&1
+
+echo "── Baseline done ──"
+
+# ── Step 2: Run speculative configs on all checkpoints (4 GPU parallel) ──
 bench_one() {
     local GPU_ID=$1
     local CKPT_DIR=$2
@@ -92,7 +123,7 @@ bench_one() {
         --dtype bfloat16 \
         --port $PORT \
         --tp-size 1 \
-        --config-list "1,0,0,0" "1,3,1,4" "1,5,1,6" "1,7,1,8" \
+        --config-list "1,3,1,4" "1,5,1,6" "1,7,1,8" \
         --benchmark-list mtbench gsm8k math500 \
         --output-dir $RESULTS_DIR \
         --name $CKPT_NAME \
@@ -131,6 +162,6 @@ echo ""
 echo "================================================================"
 echo " All benchmarks complete: $(date)"
 echo " Results: $RESULTS_DIR"
-echo " Total: $TOTAL checkpoints"
+echo " Total: $TOTAL checkpoints + 1 baseline"
 echo "================================================================"
 ls -lh $RESULTS_DIR/*.jsonl 2>/dev/null
