@@ -5,11 +5,11 @@
 训练一个 **EAGLE3 draft model** 来加速 Qwen3-4B (target model) 的推理。
 
 **Draft model**: 1 层 LlamaForCausalLMEagle3 decoder (hidden=2560, heads=32, kv_heads=8)
-**Target model**: Qwen/Qwen3-4B (~8GB BF16, 36 层)
+**Target model**: Qwen/Qwen3-4B (~8GB BF16, 36 层, thinking model)
 
 ### 工作原理
 
-1. Target model 在输入上做 forward，提取 3 个中间层的 hidden states (第 1 层、第 18 层、第 32 层)
+1. Target model 在输入上做 forward，提取 3 个中间层的 hidden states (第 1 层、第 17 层、第 32 层)  <!-- aux_layers = [1, num_layers//2-1, num_layers-4] = [1, 17, 32] -->
 2. 3 个 hidden states 拼接后投影: `(B, T, 3×hidden) → (B, T, hidden)`
 3. Draft model 接收投影后的 hidden states + token embedding，预测 next token
 4. 训练使用 TTT (Test-Time Training) 方式展开多步自回归
@@ -77,9 +77,9 @@ python scripts/prepare_data.py --dataset sharegpt --split-eval
 | `--num-epochs` | 15 | **6** | 旧实验 epoch 5-6 (step 75000-90000) 达到峰值，之后过拟合。6 epochs 刚好覆盖峰值区域 |
 | `--weight-decay` | 0.0 (无此参数) | **0.01** | 新增正则化。AdamW weight decay 防止参数过大，减缓过拟合 |
 | `--eval-data-path` | 未设置 | **sharegpt_test.jsonl** | 启用 eval loop 监控 eval loss，检测过拟合时间点 |
-| `--save-interval` | 15000 | **5000** | 更细粒度保存 checkpoint (~23 个)，精确定位最优 checkpoint |
+| `--save-interval` | 15000 | **5000** | 更细粒度保存 checkpoint (~17 个)，精确定位最优 checkpoint |
 | `--eval-interval` | 15000 | **5000** | 与 save-interval 对齐，每个 checkpoint 都有 eval 数据 |
-| `--warmup-ratio` | 0.015 | **0.03** | 总步数 ~114K (vs 旧 ~213K)，保持绝对 warmup 步数相近 (114K×0.03=3420 vs 213K×0.015=3200) |
+| `--warmup-ratio` | 0.015 | **0.03** | 总步数 ~85.5K (vs 旧 ~213K)，保持绝对 warmup 步数相近 (85.5K×0.03=2565 vs 213K×0.015=3200) |
 
 ### 不变参数
 
