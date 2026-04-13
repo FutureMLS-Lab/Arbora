@@ -20,6 +20,16 @@ def parse_checkpoint_name(filename):
     return 999, 999
 
 
+def _find_speculative_config(configs):
+    """Find the speculative decoding config entry (steps > 0) from a list of configs.
+    Falls back to the first entry if none found."""
+    for cfg in configs:
+        steps = cfg.get("steps", 0)
+        if steps is not None and steps > 0:
+            return cfg
+    return configs[0]
+
+
 def load_results(results_dir):
     """Load all jsonl results from a directory."""
     results = []
@@ -31,7 +41,8 @@ def load_results(results_dir):
 
         for bench_name in ["mtbench", "gsm8k", "math500"]:
             if bench_name in data and len(data[bench_name]) > 0:
-                metrics = data[bench_name][0]["metrics"][0]
+                cfg = _find_speculative_config(data[bench_name])
+                metrics = cfg["metrics"][0]
                 entry[f"{bench_name}_accept_len"] = metrics.get("accept_length", 0)
                 entry[f"{bench_name}_throughput"] = metrics.get("output_throughput", 0)
                 entry[f"{bench_name}_accuracy"] = metrics.get("accuracy")

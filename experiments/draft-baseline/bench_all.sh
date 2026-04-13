@@ -15,8 +15,7 @@
 # ============================================================================
 # Key fixes vs previous bench:
 #   1. config-list: added "1,0,0,0" (target-only baseline for speedup comparison)
-#   2. config-list: added "4,3,1,8" (test more draft tokens)
-#   3. time increased to 8h (more configs * more checkpoints)
+#   2. time increased to 8h (2 configs * ~22 checkpoints)
 # ============================================================================
 
 eval "$(/data/home/chuyi2024/miniconda3/bin/conda shell.bash hook)"

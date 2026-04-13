@@ -17,18 +17,21 @@
 # Goal: Train EAGLE3 draft model with corrected parameters
 #
 # Key fixes vs previous experiments:
-#   1. num-epochs: 15 -> 5 (previous exps peaked at epoch 5, rest was overfitting)
+#   1. num-epochs: 15 -> 8 (old exps peaked at epoch 5-6 step 90000, 15 epochs was overfitting)
 #   2. weight-decay: 0.0 -> 0.01 (regularization to prevent overfitting)
-#   3. save-interval: 15000 -> 3000 (finer checkpoint granularity)
-#   4. eval-interval: 15000 -> 3000 (must monitor eval loss to detect overfitting)
-#   5. eval-data-path: none -> sharegpt_eval.jsonl (CRITICAL: was never set before)
-#   6. warmup-ratio: 0.015 -> 0.03 (slightly longer warmup for stability)
+#   3. save-interval: 15000 -> 5000 (finer checkpoint granularity)
+#   4. eval-interval: 15000 -> 5000 (must monitor eval loss to detect overfitting)
+#   5. eval-data-path: none -> sharegpt_test.jsonl (CRITICAL: was never set before)
+#   6. warmup-ratio: 0.015 -> 0.03 (total steps shorter, need proportionally longer warmup)
 #
 # Fixed params (same as flash-v2 baseline):
-#   8 GPU, BS=1 (eff=8), max_length=4096, ttt_length=7, grad_clip=0.5
+#   8 GPU, BS=1 (effective global BS=8), max_length=4096, ttt_length=7, grad_clip=0.5
 #
-# Total steps: ~120K/8 * 5 = ~75000 steps
-# Checkpoints: every 3000 steps -> ~25 checkpoints
+# Effective batch size = batch_size(1) × num_gpus(8) = 8
+# Dataset: ShareGPT 95% split ~114K samples
+# Steps per epoch: floor(114000 / 8) = 14250
+# Total steps: 14250 * 8 = 114000
+# Checkpoints: every 5000 steps -> ~23 checkpoints
 # ============================================================================
 
 eval "$(/data/home/chuyi2024/miniconda3/bin/conda shell.bash hook)"
@@ -52,7 +55,7 @@ torchrun --standalone --nproc_per_node 8 scripts/train_eagle3.py \
     --train-data-path ./cache/dataset/sharegpt_train.jsonl \
     --eval-data-path ./cache/dataset/sharegpt_test.jsonl \
     --output-dir ./outputs/qwen3-4b-eagle3-draft-baseline \
-    --num-epochs 5 --batch-size 1 --learning-rate 5e-5 \
+    --num-epochs 8 --batch-size 1 --learning-rate 5e-5 \
     --weight-decay 0.01 \
     --max-length 4096 --warmup-ratio 0.03 --max-grad-norm 0.5 \
     --chat-template qwen --cache-dir ./cache \
@@ -60,4 +63,4 @@ torchrun --standalone --nproc_per_node 8 scripts/train_eagle3.py \
     --tp-size 1 --target-model-backend sglang \
     --build-dataset-num-proc 64 --dataloader-num-workers 4 \
     --dist-timeout 60 --log-interval 50 \
-    --save-interval 3000 --eval-interval 3000 --report-to none
+    --save-interval 5000 --eval-interval 5000 --report-to none
