@@ -9,7 +9,7 @@
 | | Target → Draft 信息传递 | 在线 forward target model，提取第 1/17/32 层 hidden states (0-indexed)，拼接投影后输入 draft model |
 | **数据** | 训练集 | ShareGPT ~120K 条 (全量，不划分，demo 级别非生产数据) |
 | | 数据处理 | qwen chat template → tokenize (max_len=4096) → loss_mask (仅 assistant 部分参与训练) |
-| **训练参数** | GPU | 8 × H200 (gpuh2001, 192 CPU, 1900G mem), batch_size=2/卡, effective global BS = **16** |
+| **训练参数** | GPU | 8 × H200 (gpuh2002, 192 CPU, 1900G mem), batch_size=2/卡, effective global BS = **16** |
 | | Epochs / 总步数 | 6 epochs / ~45000 步 |
 | | Optimizer | AdamW (betas=(0.9, 0.999), eps=1e-8, weight_decay=0.01) |
 | | Learning rate | **1e-4**, cosine annealing, warmup 0.03 (~1350 步) |
@@ -23,12 +23,13 @@
 | **推理参数** | Speculative draft tokens | 4 (= steps + 1, 链式投机生成 4 个 candidate token) |
 | | Speculative num steps | 3 |
 | | Speculative topk | 1 (链式，SpecBundle 数据表明 topk=1 accept length 优于 topk>1) |
-| | Benchmark configs | `1,0,0,0` + `1,3,1,4` (BS=1 统一，格式: `BS,steps,topk,draft_tokens`) |
+| | Benchmark configs | `1,0,0,0` (baseline, 跑 1 次) + `1,3,1,4` / `1,5,1,6` / `1,7,1,8` (每个 checkpoint 都跑) — 格式: `BS,steps,topk,draft_tokens` |
 | | Benchmarks | MT-Bench, GSM8K, MATH-500 |
 | **Draft model 指标** | 逐 token 接受率 | `train/acc_0` ~ `train/acc_6`: 第 1~7 个 token position 的预测准确率 |
 | | Accept length | `output_tokens / verify_count` (全局平均，benchmark 时测) |
-| | Speedup | `throughput(1,3,1,4) / throughput(1,0,0,0)` |
+| | Speedup | `throughput(draft) / throughput(baseline)` |
 | **预计耗时** | 训练 | ~5-6 小时 |
+| | Benchmark | ~8-12 小时 (1 次 baseline + 9 checkpoints × 3 configs × 3 benchmarks) |
 
 ## 1. 实验对象
 
@@ -122,7 +123,7 @@ SpecBundle benchmark 数据表明 topk=1 的 accept length **优于** topk>1：
 | `--weight-decay` | 0.0 (无此参数) | **0.01** | 新增正则化。AdamW weight decay 防止参数过大，减缓过拟合 |
 | `--save-interval` | 15000 | **5000** | 更细粒度保存 checkpoint (~9 个)，精确定位最优 checkpoint |
 | `--warmup-ratio` | 0.015 | **0.03** | 总步数 ~45K (vs 旧 ~225K)，保持绝对 warmup 步数合理 (45K×0.03=1350 vs 225K×0.015=3375) |
-| bench config | `4,3,1,4` only | **`1,0,0,0` + `1,3,1,4`** | 统一 BS=1，新增 target-only baseline |
+| bench config | `4,3,1,4` only | **`1,0,0,0` + `1,3,1,4` + `1,5,1,6` + `1,7,1,8`** | BS=1 统一，测不同 draft token 数的 tradeoff |
 
 ### 不变参数
 
@@ -152,12 +153,15 @@ Checkpoint 数: floor(45000 / 5000) = 9 个
 
 ## 6. Benchmark 配置
 
-| bench config | 含义 | 目的 |
-|-------------|------|------|
-| `1,0,0,0` | BS=1, steps=0: **target-only baseline** (不加载 draft model) | 获取无投机解码的 throughput 作为 baseline |
-| `1,3,1,4` | BS=1, steps=3, topk=1, 4 draft tokens | 标准 EAGLE3 投机解码配置 |
+| bench config | draft tokens | 含义 |
+|-------------|-------------|------|
+| `1,0,0,0` | 0 | target-only baseline (只跑 1 次，结果与 checkpoint 无关) |
+| `1,3,1,4` | 4 | 标准配置 |
+| `1,5,1,6` | 6 | 更多 draft tokens |
+| `1,7,1,8` | 8 | 最激进 lookahead |
 
-> BS 统一为 1，确保 throughput 可直接对比，speedup 不被 batching 效应污染。
+> BS 统一为 1。baseline 只跑 1 次 (结果与 draft checkpoint 无关)，3 个 speculative config 在每个 checkpoint 上都跑。
+> 展示投机解码核心 tradeoff: draft 越多 token → accept length 越高，但单次 verify 开销也越大 → throughput 不一定线性增长。
 
 Benchmark 列表: **mtbench, gsm8k, math500**
 
@@ -191,7 +195,7 @@ Benchmark 列表: **mtbench, gsm8k, math500**
 |------|------|------|
 | **Accept length** | `num_output_tokens / spec_verify_ct` | 每次 target verify 平均接受多少 draft tokens (全局平均)。>2.0 好, >3.0 优秀 |
 | **Throughput** (tok/s) | `num_output_tokens / latency` | 实际推理速度 |
-| **Speedup** | `throughput(1,3,1,4) / throughput(1,0,0,0)` | draft model 带来的实际加速比 |
+| **Speedup** | `throughput(draft) / throughput(baseline)` | draft model 带来的实际加速比，对比不同 draft token 数 |
 
 > 注: SGLang 推理侧只提供全局 accept_length，不提供逐 position 接受率。逐 token 接受率以训练日志的 `acc_0` ~ `acc_6` 为准。
 
@@ -207,10 +211,13 @@ squeue -u chuyi2024
 # 3. 监控训练日志
 tail -f experiments/draft-demo1/logs/train_<jobid>.log
 
-# 4. 训练完成后提交 benchmark
+# 4. 提交 benchmark (可在训练进行中提交，训练结束后自动开始)
 sbatch experiments/draft-demo1/bench_all.sh
 
-# 5. 分析结果
+# 5. 监控 benchmark
+tail -f experiments/draft-demo1/logs/bench_<jobid>.log
+
+# 6. 分析结果
 python scripts/compare_results.py experiments/draft-demo1/results/
 python scripts/visualize_results.py experiments/draft-demo1/results/
 ```
@@ -220,4 +227,5 @@ python scripts/visualize_results.py experiments/draft-demo1/results/
 1. 获得 draft model 逐 token 接受率曲线 (`train/acc_0` ~ `train/acc_6`)，观察不同 position 上的衰减趋势
 2. 通过 benchmark 的 accept length 曲线定位最优 checkpoint
 3. Accept length >= 2.4 (至少达到旧实验 flash-v2 最佳水平 2.46)
-4. 获得 target-only baseline throughput，计算 draft model 实际 speedup ratio
+4. 获得 draft_tokens=4/6/8 的 accept length 和 throughput tradeoff 曲线，展示投机解码的核心特性
+5. 获得 target-only baseline throughput，计算不同配置下 draft model 的实际 speedup ratio

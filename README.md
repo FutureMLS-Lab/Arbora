@@ -92,7 +92,7 @@ GPU 节点（gpuh2001/gpuh2002）**没有互联网**。所有下载在 login 节
 
 修复之前实验的问题（过拟合、无正则化、benchmark 无 baseline），快速验证完整流程。
 
-详细实验计划: [`experiments/EXPERIMENT_PLAN.md`](experiments/EXPERIMENT_PLAN.md)
+详细实验计划: [`experiments/draft-demo1/EXPERIMENT_PLAN.md`](experiments/draft-demo1/EXPERIMENT_PLAN.md)
 
 | 参数 | 值 | vs flash-v2 |
 |------|-----|-------------|
