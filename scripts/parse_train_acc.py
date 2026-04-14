@@ -1,4 +1,8 @@
-"""Extract per-token acceptance rate (acc_0 ~ acc_6) from training logs.
+"""Extract training metrics (avg acc, loss) from training log progress bar.
+
+Note: Per-position acc_0~acc_6 is logged by record_metrcs() but gets overwritten
+by tqdm progress bar in the SLURM log. To get per-position data, use --report-to
+tensorboard/wandb. This script extracts the averaged metrics from tqdm output.
 
 Usage:
     python scripts/parse_train_acc.py experiments/draft-demo1/logs/train_68314.log
@@ -21,143 +25,130 @@ COLORS = ["#2563eb", "#dc2626", "#16a34a", "#f59e0b", "#8b5cf6", "#ec4899", "#08
 
 
 def parse_log(log_path):
-    """Parse training log to extract per-position accuracy at each logged step.
+    """Parse tqdm progress bar output from training log.
 
-    Returns: dict of {position: [(step, acc), ...]}
+    Extracts epoch, step_in_epoch, loss, acc from lines like:
+    Training Epoch 0:  66%|██████▋   | 4999/7542 [35:46<15:41, 2.70it/s, loss=0.95, acc=0.52, time=0.47s]
+
+    Returns: list of {epoch, step_in_epoch, global_step, loss, acc}
     """
-    # Pattern: "Eval - Step 50 [51/6], position 0,  Acc: 0.85"
-    pattern = re.compile(r"Eval - Step (\d+) \[.*?\], position (\d+),\s+Acc: ([\d.]+)")
+    # Match tqdm progress bar lines
+    pattern = re.compile(
+        r"Training Epoch (\d+):\s+\d+%\|[^|]*\|\s+(\d+)/(\d+)\s+\[.*?loss=([\d.]+),\s*acc=([\d.]+)"
+    )
 
-    data = {}  # {position: [(step, acc), ...]}
+    data = []
+    steps_per_epoch = None
 
-    with open(log_path, "r") as f:
-        for line in f:
-            match = pattern.search(line)
-            if match:
-                step = int(match.group(1))
-                position = int(match.group(2))
-                acc = float(match.group(3))
-                if position not in data:
-                    data[position] = []
-                data[position].append((step, acc))
+    for line in open(log_path, "r"):
+        match = pattern.search(line)
+        if match:
+            epoch = int(match.group(1))
+            step_in_epoch = int(match.group(2))
+            total_in_epoch = int(match.group(3))
+            loss = float(match.group(4))
+            acc = float(match.group(5))
+
+            if steps_per_epoch is None:
+                steps_per_epoch = total_in_epoch
+
+            global_step = epoch * (steps_per_epoch or total_in_epoch) + step_in_epoch
+
+            data.append({
+                "epoch": epoch,
+                "step_in_epoch": step_in_epoch,
+                "global_step": global_step,
+                "loss": loss,
+                "acc": acc,
+            })
 
     return data
 
 
 def print_table(data):
-    """Print per-token acceptance rate table."""
+    """Print training metrics table."""
     if not data:
         print("No data found.")
         return
 
-    positions = sorted(data.keys())
-    steps = sorted(set(s for pos in positions for s, _ in data[pos]))
+    print(f"\n  {'Epoch':>5} {'Step':>8} {'Global':>8} | {'Loss':>8} {'Acc':>8}")
+    print(f"  {'-'*5} {'-'*8} {'-'*8}-+-{'-'*8}-{'-'*8}")
 
-    # Build step -> {pos: acc} mapping
-    step_data = {}
-    for pos in positions:
-        for step, acc in data[pos]:
-            if step not in step_data:
-                step_data[step] = {}
-            step_data[step][pos] = acc
+    for d in data:
+        print(f"  {d['epoch']:>5} {d['step_in_epoch']:>8} {d['global_step']:>8} | {d['loss']:>8.3f} {d['acc']:>8.3f}")
 
-    # Header
-    header = f"  {'Step':>8}"
-    for pos in positions:
-        header += f" | {'acc_' + str(pos):^8}"
-    print(header)
-    print(f"  {'-'*8}" + ("-+-" + "-"*8) * len(positions))
-
-    # Rows
-    for step in sorted(step_data.keys()):
-        row = f"  {step:>8}"
-        for pos in positions:
-            acc = step_data[step].get(pos)
-            if acc is not None:
-                row += f" | {acc:^8.4f}"
-            else:
-                row += f" | {'':^8}"
-        print(row)
-
-    # Final row: last step's values as summary
-    last_step = max(step_data.keys())
-    print(f"\n  Final (step {last_step}):")
-    for pos in positions:
-        acc = step_data[last_step].get(pos)
-        if acc is not None:
-            print(f"    acc_{pos} = {acc:.4f}")
+    # Summary per epoch (last entry of each epoch)
+    print(f"\n  Per-epoch summary (last logged step):")
+    seen_epochs = set()
+    for d in reversed(data):
+        if d["epoch"] not in seen_epochs:
+            seen_epochs.add(d["epoch"])
+    epochs_data = {}
+    for d in data:
+        epochs_data[d["epoch"]] = d
+    for epoch in sorted(epochs_data.keys()):
+        d = epochs_data[epoch]
+        print(f"    Epoch {epoch}: loss={d['loss']:.3f}, acc={d['acc']:.3f} (step {d['global_step']})")
 
 
-def plot_acc_curves(data, fig_dir, log_name):
-    """Plot per-token acceptance rate over training steps."""
+def plot_training_curves(data, fig_dir):
+    """Plot loss and acc over training steps."""
     if not data:
         return
 
-    fig, ax = plt.subplots(1, 1, figsize=(12, 7))
+    steps = [d["global_step"] for d in data]
+    losses = [d["loss"] for d in data]
+    accs = [d["acc"] for d in data]
 
-    positions = sorted(data.keys())
-    for pos in positions:
-        steps_vals = sorted(data[pos], key=lambda x: x[0])
-        steps = [s for s, _ in steps_vals]
-        accs = [a for _, a in steps_vals]
-        color = COLORS[pos % len(COLORS)]
-        ax.plot(steps, accs, color=color, linewidth=1.8, label=f"acc_{pos} (token {pos+1})", alpha=0.9)
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(16, 6))
+    fig.suptitle("Draft Model Training Curves (averaged across 7 TTT positions)",
+                 fontsize=14, fontweight="bold", y=1.02)
 
-    ax.set_xlabel("Training Step", fontsize=13)
-    ax.set_ylabel("Acceptance Rate", fontsize=13)
-    ax.set_title("Per-Token Acceptance Rate During Training\n(acc_0 = 1st token, acc_6 = 7th token)",
-                 fontsize=14, fontweight="bold")
-    ax.xaxis.set_major_formatter(ticker.FuncFormatter(lambda x, _: f"{x/1000:.0f}k"))
-    ax.legend(loc="right", fontsize=10, framealpha=0.9)
-    ax.grid(True, alpha=0.3)
+    # Loss curve
+    ax1.plot(steps, losses, color=COLORS[0], linewidth=1.2, alpha=0.7)
+    # Smoothed
+    if len(losses) > 10:
+        window = min(20, len(losses) // 5)
+        smoothed = np.convolve(losses, np.ones(window)/window, mode="valid")
+        ax1.plot(steps[window-1:], smoothed, color=COLORS[1], linewidth=2.0, label=f"smoothed (window={window})")
+        ax1.legend()
+    ax1.set_xlabel("Global Step")
+    ax1.set_ylabel("Loss")
+    ax1.set_title("Training Loss", fontweight="bold")
+    ax1.xaxis.set_major_formatter(ticker.FuncFormatter(lambda x, _: f"{x/1000:.0f}k"))
+    ax1.grid(True, alpha=0.3)
 
-    plt.tight_layout()
-    path = str(Path(fig_dir) / "per_token_acceptance_rate.png")
-    fig.savefig(path, bbox_inches="tight")
-    plt.close(fig)
-    print(f"  Saved: {path}")
+    # Acc curve
+    ax2.plot(steps, accs, color=COLORS[2], linewidth=1.2, alpha=0.7)
+    if len(accs) > 10:
+        window = min(20, len(accs) // 5)
+        smoothed = np.convolve(accs, np.ones(window)/window, mode="valid")
+        ax2.plot(steps[window-1:], smoothed, color=COLORS[3], linewidth=2.0, label=f"smoothed (window={window})")
+        ax2.legend()
+    ax2.set_xlabel("Global Step")
+    ax2.set_ylabel("Accuracy (avg over 7 positions)")
+    ax2.set_title("Training Accuracy (avg acc_0~acc_6)", fontweight="bold")
+    ax2.xaxis.set_major_formatter(ticker.FuncFormatter(lambda x, _: f"{x/1000:.0f}k"))
+    ax2.grid(True, alpha=0.3)
 
-
-def plot_acc_decay(data, fig_dir, log_name):
-    """Plot acceptance rate decay curve at final step: acc vs token position."""
-    if not data:
-        return
-
-    positions = sorted(data.keys())
-    # Use last logged step
-    last_accs = {}
-    for pos in positions:
-        if data[pos]:
-            last_accs[pos] = data[pos][-1][1]  # last (step, acc) -> acc
-
-    fig, ax = plt.subplots(1, 1, figsize=(8, 6))
-
-    x = [p + 1 for p in positions]  # token position 1-7
-    y = [last_accs.get(p, 0) for p in positions]
-
-    ax.bar(x, y, color=COLORS[:len(x)], alpha=0.8, edgecolor="black", linewidth=0.5)
-    for i, (xi, yi) in enumerate(zip(x, y)):
-        ax.text(xi, yi + 0.005, f"{yi:.3f}", ha="center", va="bottom", fontsize=10, fontweight="bold")
-
-    ax.set_xlabel("Token Position", fontsize=13)
-    ax.set_ylabel("Acceptance Rate", fontsize=13)
-    last_step = max(s for pos in data for s, _ in data[pos])
-    ax.set_title(f"Per-Token Acceptance Rate Decay (step {last_step})\n(draft model accuracy drops with prediction distance)",
-                 fontsize=13, fontweight="bold")
-    ax.set_xticks(x)
-    ax.set_xticklabels([f"token {i}" for i in x])
-    ax.set_ylim(0, max(y) * 1.15)
-    ax.grid(True, alpha=0.3, axis="y")
+    # Mark epoch boundaries
+    epochs = sorted(set(d["epoch"] for d in data))
+    if len(epochs) > 1:
+        steps_per_epoch = data[0].get("step_in_epoch", 0)
+        for d in data:
+            if d["step_in_epoch"] == 0 and d["epoch"] > 0:
+                for ax in [ax1, ax2]:
+                    ax.axvline(x=d["global_step"], color="gray", linestyle=":", alpha=0.4)
 
     plt.tight_layout()
-    path = str(Path(fig_dir) / "acceptance_rate_decay.png")
+    path = str(Path(fig_dir) / "training_curves.png")
     fig.savefig(path, bbox_inches="tight")
     plt.close(fig)
     print(f"  Saved: {path}")
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Parse per-token acceptance rate from training log")
+    parser = argparse.ArgumentParser(description="Parse training metrics from log")
     parser.add_argument("log_file", help="Path to training log file")
     parser.add_argument("-o", "--output-dir", default=None, help="Output directory for figures")
     args = parser.parse_args()
@@ -170,12 +161,12 @@ def main():
     data = parse_log(args.log_file)
 
     if not data:
-        print("No per-token accuracy data found in log.")
+        print("No training metrics found in log.")
         sys.exit(1)
 
-    positions = sorted(data.keys())
-    total_entries = sum(len(v) for v in data.values())
-    print(f"Found {total_entries} entries for positions {positions}")
+    print(f"Found {len(data)} data points across {len(set(d['epoch'] for d in data))} epochs")
+    print(f"Note: acc is averaged across all 7 TTT positions (acc_0~acc_6).")
+    print(f"      For per-position acc, re-run training with --report-to tensorboard.")
 
     print_table(data)
 
@@ -185,9 +176,7 @@ def main():
         fig_dir = str(Path(args.log_file).parent.parent / "figures")
 
     Path(fig_dir).mkdir(parents=True, exist_ok=True)
-    log_name = Path(args.log_file).stem
-    plot_acc_curves(data, fig_dir, log_name)
-    plot_acc_decay(data, fig_dir, log_name)
+    plot_training_curves(data, fig_dir)
     print("\nDone!")
 
 
