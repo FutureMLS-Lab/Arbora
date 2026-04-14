@@ -53,4 +53,4 @@ torchrun --standalone --nproc_per_node 8 scripts/train_eagle3.py \
     --tp-size 1 --target-model-backend sglang \
     --build-dataset-num-proc 64 --dataloader-num-workers 4 \
     --dist-timeout 60 --log-interval 50 \
-    --save-interval 5000 --report-to none
+    --save-interval 5000 --report-to tensorboard

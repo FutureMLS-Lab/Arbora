@@ -118,7 +118,9 @@ SpecBundle benchmark 数据表明 topk=1 的 accept length **优于** topk>1：
 | `scripts/train_eagle3.py` | 新增 `--weight-decay` CLI 参数，传递给 `BF16Optimizer` |
 | `scripts/compare_results.py` | 重写：支持多 config 展示 (draft=4/6/8)，计算 speedup，去掉 target model accuracy |
 | `scripts/visualize_results.py` | 重写：生成 accept_length / speedup / draft_tokens_tradeoff 多图 |
-| `scripts/parse_train_acc.py` | **新增**：从训练日志提取逐 token 接受率 (acc_0~acc_6)，生成训练曲线和衰减柱状图 |
+| `scripts/parse_train_acc.py` | **新增**：从训练日志提取平均 acc/loss 曲线 |
+| `scripts/eval_per_token_acc.py` | **新增**：加载 checkpoint 在全量数据上 forward，计算逐 position acc_0~acc_6 |
+| `scripts/plot_per_token_acc.py` | **新增**：可视化 eval_per_token_acc.py 的输出 (逐 token 接受率柱状图) |
 
 ### 参数修改
 
@@ -198,11 +200,21 @@ Benchmark 列表: **mtbench, gsm8k, math500**
 
 | 指标 | 含义 |
 |------|------|
-| `train/acc_0` ~ `train/acc_6` | **逐 token 接受率** — draft model 质量的核心指标 |
-| `train/ploss_0` ~ `train/ploss_6` | 逐 token 的 prediction loss |
-| `train/lr` | 当前学习率 |
+| `train/acc` | **逐 token 接受率的平均值** (acc_0~acc_6 的均值)，从 tqdm 进度条提取 |
+| `train/loss` | prediction loss 平均值 |
 
-### Benchmark 阶段 (每个 checkpoint)
+> 注: 逐 position 的 acc_0~acc_6 由 `record_metrcs()` 打印，但被 tqdm 覆盖。下次训练已改为 `--report-to tensorboard` 解决此问题。本次通过 eval job 单独获取逐 position 数据。
+
+### Eval 阶段 (最优 checkpoint)
+
+| 指标 | 含义 |
+|------|------|
+| `acc_0` ~ `acc_6` | **逐 token 接受率** — draft model 在第 1~7 个 position 的预测准确率 |
+| `ploss_0` ~ `ploss_6` | 逐 token 的 prediction loss |
+
+通过 `eval_per_token_acc.py` 对最优 checkpoint 在全量数据上做 forward 获取（~30 分钟）。
+
+### Benchmark 阶段 (每个 checkpoint × 每个 config)
 
 | 指标 | 公式 | 含义 |
 |------|------|------|
@@ -210,13 +222,11 @@ Benchmark 列表: **mtbench, gsm8k, math500**
 | **Throughput** (tok/s) | `num_output_tokens / latency` | 实际推理速度 |
 | **Speedup** | `throughput(draft) / throughput(baseline)` | draft model 带来的实际加速比，对比不同 draft token 数 |
 
-> 注: SGLang 推理侧只提供全局 accept_length，不提供逐 position 接受率。逐 token 接受率以训练日志的 `acc_0` ~ `acc_6` 为准。
-
 ---
 
 ## 8. 执行步骤
 
-### 训练
+### Step 1: 训练
 
 ```bash
 sbatch experiments/draft-demo1/train.sh
@@ -224,26 +234,38 @@ squeue -u chuyi2024
 tail -f experiments/draft-demo1/logs/train_<jobid>.log
 ```
 
-### Benchmark (可在训练进行中提交，训练结束后自动开始)
+### Step 2: Benchmark (可在训练进行中提交，训练结束后自动开始)
 
 ```bash
 sbatch experiments/draft-demo1/bench_all.sh
 tail -f experiments/draft-demo1/logs/bench_<jobid>.log
 ```
 
-### 查看结果
+### Step 3: Eval 逐 token 接受率 (benchmark 完成后提交)
 
 ```bash
-# 逐 token 接受率 (从训练日志提取 acc_0~acc_6)
-# 产出: per_token_acceptance_rate.png + acceptance_rate_decay.png
+sbatch experiments/draft-demo1/eval_acc.sh
+tail -f experiments/draft-demo1/logs/eval_acc_<jobid>.log
+```
+
+### Step 4: 查看已有结果 (训练 + benchmark)
+
+```bash
+# 训练曲线 (平均 acc 和 loss 随步数变化)
 python scripts/parse_train_acc.py experiments/draft-demo1/logs/train_<jobid>.log
 
-# Benchmark 结果对比表 (多 config accept length + speedup)
+# Benchmark 对比表 (多 config accept length + throughput + speedup)
 python scripts/compare_results.py experiments/draft-demo1/results/
 
-# 可视化图表
-# 产出: accept_length.png + speedup.png + draft_tokens_tradeoff.png + summary_table.txt
+# Benchmark 可视化
 python scripts/visualize_results.py experiments/draft-demo1/results/
+```
+
+### Step 5: 查看 eval 结果 (eval job 完成后)
+
+```bash
+# 逐 token 接受率可视化
+python scripts/plot_per_token_acc.py experiments/draft-demo1/results/per_token_acc.json
 
 # 查看所有图表
 ls experiments/draft-demo1/figures/
@@ -251,14 +273,14 @@ ls experiments/draft-demo1/figures/
 
 ### 产出文件
 
-| 文件 | 内容 |
-|------|------|
-| `per_token_acceptance_rate.png` | acc_0~acc_6 随训练步数的曲线 (逐 token 接受率) |
-| `acceptance_rate_decay.png` | 最终步的逐 token 接受率柱状图 (token 1 最高 → token 7 最低) |
-| `accept_length.png` | 各 config (draft=4/6/8) 的 accept length vs training step |
-| `speedup.png` | 各 config 的 speedup vs training step |
-| `draft_tokens_tradeoff.png` | 最优 checkpoint 上 draft tokens vs accept length / speedup 曲线 |
-| `summary_table.txt` | 全部数字汇总 |
+| 文件 | 来源 | 内容 |
+|------|------|------|
+| `training_curves.png` | 训练日志 | 平均 acc 和 loss 随训练步数的变化 |
+| `per_token_acceptance_rate.png` | eval job | acc_0~acc_6 柱状图 + 逐 position loss (核心指标) |
+| `accept_length.png` | benchmark | 各 config (draft=4/6/8) 的 accept length vs training step |
+| `speedup.png` | benchmark | 各 config 的 speedup vs training step |
+| `draft_tokens_tradeoff.png` | benchmark | 最优 checkpoint 上 draft tokens vs accept length / speedup |
+| `summary_table.txt` | benchmark | 全部数字汇总 |
 
 ---
 
