@@ -37,5 +37,5 @@ torchrun --standalone --nproc_per_node 8 scripts/eval_per_token_acc.py \
     --max-length 4096 --batch-size 2 --chat-template qwen \
     --cache-dir ./cache --tp-size 1 --target-model-backend sglang \
     --embedding-key model.embed_tokens.weight \
-    --build-dataset-num-proc 64 --dataloader-num-workers 4 \
+    --build-dataset-num-proc 16 --dataloader-num-workers 4 \
     --dist-timeout 60

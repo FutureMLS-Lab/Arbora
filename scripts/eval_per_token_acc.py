@@ -83,15 +83,31 @@ def main():
     ).cuda()
     print_with_rank("Loaded draft model")
 
-    # Build target model
+    # Build target model (match train_eagle3.py's build_target_model logic)
+    from specforge.args import SGLangBackendArgs
+    if args.target_model_backend == "sglang":
+        target_model_kwargs = SGLangBackendArgs().to_kwargs()
+    else:
+        target_model_kwargs = {}
     target_model = get_eagle3_target_model(
         pretrained_model_name_or_path=args.target_model_path,
         backend=args.target_model_backend,
         torch_dtype=torch.bfloat16,
         device="cuda",
+        **target_model_kwargs,
         trust_remote_code=args.trust_remote_code,
     )
-    target_model.set_aux_hidden_states_layers()
+    # set aux hidden states layers (same as train_eagle3.py)
+    if (
+        hasattr(draft_model_config, "eagle_config")
+        and draft_model_config.eagle_config is not None
+        and "eagle_aux_hidden_state_layer_ids" in draft_model_config.eagle_config
+    ):
+        target_model.set_aux_hidden_states_layers(
+            draft_model_config.eagle_config["eagle_aux_hidden_state_layer_ids"]
+        )
+    else:
+        target_model.set_aux_hidden_states_layers()
     print_with_rank("Loaded target model")
 
     # Build dataloader
@@ -171,6 +187,9 @@ def main():
                 loss_mask=shard(eagle3_data.loss_mask),
                 target=shard(eagle3_data.target),
                 hidden_states=shard(eagle3_data.hidden_states),
+                position_ids=(
+                    data["position_ids"].cuda() if "position_ids" in data else None
+                ),
             )
 
             for i in range(len(acces)):
