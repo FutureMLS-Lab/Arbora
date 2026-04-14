@@ -116,7 +116,10 @@ def main():
 
     # Generate vocab mapping
     vocab_mapping_path = generate_vocab_mapping_file(
-        eagle3_dataset, draft_model_config, tokenizer, args.cache_dir
+        dataset=eagle3_dataset,
+        target_vocab_size=draft_model_config.vocab_size,
+        draft_vocab_size=draft_model_config.draft_vocab_size,
+        cache_dir=os.path.join(args.cache_dir, "vocab_mapping"),
     )
     draft_model.load_vocab_mapping(vocab_mapping_path)
 
