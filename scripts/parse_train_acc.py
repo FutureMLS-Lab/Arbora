@@ -77,15 +77,13 @@ def print_table(data):
     for d in data:
         print(f"  {d['epoch']:>5} {d['step_in_epoch']:>8} {d['global_step']:>8} | {d['loss']:>8.3f} {d['acc']:>8.3f}")
 
-    # Summary per epoch (last entry of each epoch)
-    print(f"\n  Per-epoch summary (last logged step):")
-    seen_epochs = set()
-    for d in reversed(data):
-        if d["epoch"] not in seen_epochs:
-            seen_epochs.add(d["epoch"])
+    # Summary per epoch (last valid entry of each epoch, skip acc=0 anomalies)
+    print(f"\n  Per-epoch summary:")
     epochs_data = {}
     for d in data:
-        epochs_data[d["epoch"]] = d
+        ep = d["epoch"]
+        if d["acc"] > 0 or ep not in epochs_data:
+            epochs_data[ep] = d
     for epoch in sorted(epochs_data.keys()):
         d = epochs_data[epoch]
         print(f"    Epoch {epoch}: loss={d['loss']:.3f}, acc={d['acc']:.3f} (step {d['global_step']})")
@@ -96,9 +94,13 @@ def plot_training_curves(data, fig_dir):
     if not data:
         return
 
-    steps = [d["global_step"] for d in data]
-    losses = [d["loss"] for d in data]
-    accs = [d["acc"] for d in data]
+    # Filter out anomalous acc=0 entries (batches with empty loss_mask)
+    valid = [d for d in data if d["acc"] > 0]
+    if not valid:
+        valid = data
+    steps = [d["global_step"] for d in valid]
+    losses = [d["loss"] for d in valid]
+    accs = [d["acc"] for d in valid]
 
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(16, 6))
     fig.suptitle("Draft Model Training Curves (averaged across 7 TTT positions)",
