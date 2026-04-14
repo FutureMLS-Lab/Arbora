@@ -31,6 +31,8 @@
 | **预计耗时** | 训练 | ~5-6 小时 |
 | | Benchmark | ~8-12 小时 (1 次 baseline + 9 checkpoints × 3 configs × 3 benchmarks) |
 
+---
+
 ## 1. 实验对象
 
 训练一个 **EAGLE3 draft model** 来加速 Qwen3-4B (target model) 的推理。
@@ -77,6 +79,8 @@ SpecBundle benchmark 数据表明 topk=1 的 accept length **优于** topk>1：
 
 原因: `num_draft_tokens` 总量固定，topk>1 分支越多每条路径越短，accept length 反而下降。topk=1 链式是 EAGLE3 的标准最优配置。
 
+---
+
 ## 2. 训练数据
 
 **数据集**: ShareGPT (`Aeala/ShareGPT_Vicuna_unfiltered`)，约 120K 条多轮对话，全量用于训练，不划分验证集。
@@ -91,6 +95,8 @@ SpecBundle benchmark 数据表明 topk=1 的 accept length **优于** topk>1：
 3. 根据 chat template 生成 `loss_mask`：assistant 回复部分 = 1，user/system 部分 = 0
 4. 训练时只有 `loss_mask=1` 的 token 参与 loss 计算
 
+---
+
 ## 3. 之前实验的问题
 
 | # | 问题 | 代码位置 | 影响 |
@@ -101,17 +107,18 @@ SpecBundle benchmark 数据表明 topk=1 的 accept length **优于** topk>1：
 | 4 | **benchmark 无 target-only baseline** | `bench_all_core.sh:74`：只用 `config-list "4,3,1,4"`，无 `1,0,0,0` | 无法计算 draft model 带来的 speedup |
 | 5 | **benchmark BS 不一致** | baseline `1,0,0,0` (BS=1) vs draft `4,3,1,4` (BS=4)，throughput 不可直接对比 | speedup 被 batching 效应污染 |
 
+---
+
 ## 4. 修改内容
 
 ### 代码修改
 
-**`scripts/train_eagle3.py`**: 新增 `--weight-decay` CLI 参数
-- 添加 argparse 定义 (default=0.0 保持向后兼容)
-- 构建 optimizer 时传递给 `BF16Optimizer(weight_decay=args.weight_decay)`
-
-**`scripts/compare_results.py` & `scripts/visualize_results.py`**: 修复多 config 结果解析
-- 新增 `_find_speculative_config()` 自动选取 `steps>0` 的投机解码结果
-- 旧代码 `data[bench_name][0]` 硬取第一个 config，多 config 时会错误取到 target-only baseline
+| 文件 | 修改 |
+|------|------|
+| `scripts/train_eagle3.py` | 新增 `--weight-decay` CLI 参数，传递给 `BF16Optimizer` |
+| `scripts/compare_results.py` | 重写：支持多 config 展示 (draft=4/6/8)，计算 speedup，去掉 target model accuracy |
+| `scripts/visualize_results.py` | 重写：生成 accept_length / speedup / draft_tokens_tradeoff 多图 |
+| `scripts/parse_train_acc.py` | **新增**：从训练日志提取逐 token 接受率 (acc_0~acc_6)，生成训练曲线和衰减柱状图 |
 
 ### 参数修改
 
@@ -138,6 +145,8 @@ SpecBundle benchmark 数据表明 topk=1 的 accept length **优于** topk>1：
 | `--target-model-backend` | sglang | target model 推理后端 |
 | `--draft-accumulation-steps` | 1 | 梯度累积步数 (未使用累积) |
 
+---
+
 ## 5. 训练估算
 
 ```
@@ -150,6 +159,8 @@ Cosine annealing: 从 step 1350 开始衰减到 0
 Checkpoint 数: floor(45000 / 5000) = 9 个
 预计耗时: ~5-6 小时
 ```
+
+---
 
 ## 6. Benchmark 配置
 
@@ -164,6 +175,8 @@ Checkpoint 数: floor(45000 / 5000) = 9 个
 > 展示投机解码核心 tradeoff: draft 越多 token → accept length 越高，但单次 verify 开销也越大 → throughput 不一定线性增长。
 
 Benchmark 列表: **mtbench, gsm8k, math500**
+
+---
 
 ## 7. 评估指标
 
@@ -199,28 +212,55 @@ Benchmark 列表: **mtbench, gsm8k, math500**
 
 > 注: SGLang 推理侧只提供全局 accept_length，不提供逐 position 接受率。逐 token 接受率以训练日志的 `acc_0` ~ `acc_6` 为准。
 
+---
+
 ## 8. 执行步骤
 
+### 训练
+
 ```bash
-# 1. 提交训练 (数据已就绪)
 sbatch experiments/draft-demo1/train.sh
-
-# 2. 查看任务状态
 squeue -u chuyi2024
-
-# 3. 监控训练日志
 tail -f experiments/draft-demo1/logs/train_<jobid>.log
-
-# 4. 提交 benchmark (可在训练进行中提交，训练结束后自动开始)
-sbatch experiments/draft-demo1/bench_all.sh
-
-# 5. 监控 benchmark
-tail -f experiments/draft-demo1/logs/bench_<jobid>.log
-
-# 6. 分析结果
-python scripts/compare_results.py experiments/draft-demo1/results/
-python scripts/visualize_results.py experiments/draft-demo1/results/
 ```
+
+### Benchmark (可在训练进行中提交，训练结束后自动开始)
+
+```bash
+sbatch experiments/draft-demo1/bench_all.sh
+tail -f experiments/draft-demo1/logs/bench_<jobid>.log
+```
+
+### 查看结果
+
+```bash
+# 逐 token 接受率 (从训练日志提取 acc_0~acc_6)
+# 产出: per_token_acceptance_rate.png + acceptance_rate_decay.png
+python scripts/parse_train_acc.py experiments/draft-demo1/logs/train_<jobid>.log
+
+# Benchmark 结果对比表 (多 config accept length + speedup)
+python scripts/compare_results.py experiments/draft-demo1/results/
+
+# 可视化图表
+# 产出: accept_length.png + speedup.png + draft_tokens_tradeoff.png + summary_table.txt
+python scripts/visualize_results.py experiments/draft-demo1/results/
+
+# 查看所有图表
+ls experiments/draft-demo1/figures/
+```
+
+### 产出文件
+
+| 文件 | 内容 |
+|------|------|
+| `per_token_acceptance_rate.png` | acc_0~acc_6 随训练步数的曲线 (逐 token 接受率) |
+| `acceptance_rate_decay.png` | 最终步的逐 token 接受率柱状图 (token 1 最高 → token 7 最低) |
+| `accept_length.png` | 各 config (draft=4/6/8) 的 accept length vs training step |
+| `speedup.png` | 各 config 的 speedup vs training step |
+| `draft_tokens_tradeoff.png` | 最优 checkpoint 上 draft tokens vs accept length / speedup 曲线 |
+| `summary_table.txt` | 全部数字汇总 |
+
+---
 
 ## 9. 期望结果
 
