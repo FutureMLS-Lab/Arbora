@@ -84,16 +84,14 @@ def main():
     print_with_rank("Loaded draft model")
 
     # Build target model
-    from specforge.args import SGLangBackendArgs
-    sglang_args = SGLangBackendArgs()
     target_model = get_eagle3_target_model(
-        args.target_model_path,
-        draft_model_config,
+        pretrained_model_name_or_path=args.target_model_path,
         backend=args.target_model_backend,
-        sglang_backend_args=sglang_args,
+        torch_dtype=torch.bfloat16,
+        device="cuda",
         trust_remote_code=args.trust_remote_code,
-        model_download_dir=None,
     )
+    target_model.set_aux_hidden_states_layers()
     print_with_rank("Loaded target model")
 
     # Build dataloader
