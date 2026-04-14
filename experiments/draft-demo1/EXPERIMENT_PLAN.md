@@ -25,7 +25,7 @@
 | | Speculative topk | 1 (链式，SpecBundle 数据表明 topk=1 accept length 优于 topk>1) |
 | | Benchmark configs | `1,0,0,0` (baseline, 跑 1 次) + `1,3,1,4` / `1,5,1,6` / `1,7,1,8` (每个 checkpoint 都跑) — 格式: `BS,steps,topk,draft_tokens` |
 | | Benchmarks | MT-Bench, GSM8K, MATH-500 |
-| **Draft model 指标** | 逐 token 接受率 | `train/acc_0` ~ `train/acc_6`: 第 1~7 个 token position 的预测准确率 |
+| **Draft model 指标** | 逐 token 接受率 | `train/acc_0` ~ `train/acc_6` (下次训练通过 tensorboard 记录) |
 | | Accept length | `output_tokens / verify_count` (全局平均，benchmark 时测) |
 | | Speedup | `throughput(draft) / throughput(baseline)` |
 | **预计耗时** | 训练 | ~5-6 小时 |
@@ -115,12 +115,10 @@ SpecBundle benchmark 数据表明 topk=1 的 accept length **优于** topk>1：
 
 | 文件 | 修改 |
 |------|------|
-| `scripts/train_eagle3.py` | 新增 `--weight-decay` CLI 参数，传递给 `BF16Optimizer` |
+| `scripts/train_eagle3.py` | 新增 `--weight-decay` CLI 参数，传递给 `BF16Optimizer`；下次训练改为 `--report-to tensorboard` 记录逐 position acc_0~acc_6 |
 | `scripts/compare_results.py` | 重写：支持多 config 展示 (draft=4/6/8)，计算 speedup，去掉 target model accuracy |
 | `scripts/visualize_results.py` | 重写：生成 accept_length / speedup / draft_tokens_tradeoff 多图 |
 | `scripts/parse_train_acc.py` | **新增**：从训练日志提取平均 acc/loss 曲线 |
-| `scripts/eval_per_token_acc.py` | **新增**：加载 checkpoint 在全量数据上 forward，计算逐 position acc_0~acc_6 |
-| `scripts/plot_per_token_acc.py` | **新增**：可视化 eval_per_token_acc.py 的输出 (逐 token 接受率柱状图) |
 
 ### 参数修改
 
@@ -182,37 +180,15 @@ Benchmark 列表: **mtbench, gsm8k, math500**
 
 ## 7. 评估指标
 
-### Draft model 核心指标：逐 token 接受率
-
-训练时 `acc_i` = draft model 在第 i 个 position 预测的 token 与 target model argmax 一致的比例，即该 position 的**逐 token 接受率**。
+### 训练阶段 (tqdm 进度条 + tensorboard)
 
 | 指标 | 含义 |
 |------|------|
-| `train/acc_0` | draft model 预测第 1 个 token 的接受率 (预期最高) |
-| `train/acc_1` | draft model 预测第 2 个 token 的接受率 |
-| `train/acc_2` | draft model 预测第 3 个 token 的接受率 |
-| ... | 随 position 增大逐步衰减 |
-| `train/acc_6` | draft model 预测第 7 个 token 的接受率 (预期最低) |
-
-这组指标直接反映 draft model 在不同预测距离上的能力。`acc_0` ~ `acc_6` 的衰减曲线是评估 draft model 质量的核心依据。
-
-### 训练阶段 (每 50 步 log)
-
-| 指标 | 含义 |
-|------|------|
-| `train/acc` | **逐 token 接受率的平均值** (acc_0~acc_6 的均值)，从 tqdm 进度条提取 |
+| `train/acc` | 逐 token 接受率的平均值 (acc_0~acc_6 均值)，从 tqdm 进度条提取 |
 | `train/loss` | prediction loss 平均值 |
+| `train/acc_0` ~ `train/acc_6` | **逐 token 接受率** — 下次训练通过 `--report-to tensorboard` 记录到 tensorboard，可用 `tensorboard --logdir` 查看 |
 
-> 注: 逐 position 的 acc_0~acc_6 由 `record_metrcs()` 打印，但被 tqdm 覆盖。下次训练已改为 `--report-to tensorboard` 解决此问题。本次通过 eval job 单独获取逐 position 数据。
-
-### Eval 阶段 (最优 checkpoint)
-
-| 指标 | 含义 |
-|------|------|
-| `acc_0` ~ `acc_6` | **逐 token 接受率** — draft model 在第 1~7 个 position 的预测准确率 |
-| `ploss_0` ~ `ploss_6` | 逐 token 的 prediction loss |
-
-通过 `eval_per_token_acc.py` 对最优 checkpoint 在全量数据上做 forward 获取（~30 分钟）。
+> 注: 本次训练用了 `--report-to none`，逐 position acc_0~acc_6 被 tqdm 覆盖未能记录。下次训练已改为 `--report-to tensorboard` 解决此问题。
 
 ### Benchmark 阶段 (每个 checkpoint × 每个 config)
 
@@ -241,31 +217,17 @@ sbatch experiments/draft-demo1/bench_all.sh
 tail -f experiments/draft-demo1/logs/bench_<jobid>.log
 ```
 
-### Step 3: Eval 逐 token 接受率 (benchmark 完成后提交)
+### Step 3: 查看结果
 
 ```bash
-sbatch experiments/draft-demo1/eval_acc.sh
-tail -f experiments/draft-demo1/logs/eval_acc_<jobid>.log
-```
-
-### Step 4: 查看已有结果 (训练 + benchmark)
-
-```bash
-# 训练曲线 (平均 acc 和 loss 随步数变化)
+# 训练曲线
 python scripts/parse_train_acc.py experiments/draft-demo1/logs/train_<jobid>.log
 
-# Benchmark 对比表 (多 config accept length + throughput + speedup)
+# Benchmark 对比表
 python scripts/compare_results.py experiments/draft-demo1/results/
 
 # Benchmark 可视化
 python scripts/visualize_results.py experiments/draft-demo1/results/
-```
-
-### Step 5: 查看 eval 结果 (eval job 完成后)
-
-```bash
-# 逐 token 接受率可视化
-python scripts/plot_per_token_acc.py experiments/draft-demo1/results/per_token_acc.json
 
 # 查看所有图表
 ls experiments/draft-demo1/figures/
@@ -276,7 +238,6 @@ ls experiments/draft-demo1/figures/
 | 文件 | 来源 | 内容 |
 |------|------|------|
 | `training_curves.png` | 训练日志 | 平均 acc 和 loss 随训练步数的变化 |
-| `per_token_acceptance_rate.png` | eval job | acc_0~acc_6 柱状图 + 逐 position loss (核心指标) |
 | `accept_length.png` | benchmark | 各 config (draft=4/6/8) 的 accept length vs training step |
 | `speedup.png` | benchmark | 各 config 的 speedup vs training step |
 | `draft_tokens_tradeoff.png` | benchmark | 最优 checkpoint 上 draft tokens vs accept length / speedup |
@@ -286,8 +247,8 @@ ls experiments/draft-demo1/figures/
 
 ## 9. 期望结果
 
-1. 获得 draft model 逐 token 接受率曲线 (`train/acc_0` ~ `train/acc_6`)，观察不同 position 上的衰减趋势
-2. 通过 benchmark 的 accept length 曲线定位最优 checkpoint
-3. Accept length >= 2.4 (至少达到旧实验 flash-v2 最佳水平 2.46)
-4. 获得 draft_tokens=4/6/8 的 accept length 和 throughput tradeoff 曲线，展示投机解码的核心特性
-5. 获得 target-only baseline throughput，计算不同配置下 draft model 的实际 speedup ratio
+1. 通过 benchmark 的 accept length 曲线定位最优 checkpoint
+2. Accept length >= 2.4 (至少达到旧实验 flash-v2 最佳水平 2.46)
+3. 获得 draft_tokens=4/6/8 的 accept length 和 throughput tradeoff 曲线，展示投机解码的核心特性
+4. 获得 target-only baseline throughput，计算不同配置下 draft model 的实际 speedup ratio
+5. (下次训练) 通过 tensorboard 获取逐 token 接受率 acc_0~acc_6 的衰减曲线
