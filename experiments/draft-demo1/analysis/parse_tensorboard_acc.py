@@ -37,7 +37,9 @@ def load_tensorboard_data(log_dir):
         print(f"No tensorboard event files found in {log_dir}")
         return None
 
-    ea = EventAccumulator(str(log_dir))
+    # Use the directory containing the event file
+    event_dir = str(event_files[0].parent)
+    ea = EventAccumulator(event_dir)
     ea.Reload()
 
     tags = ea.Tags().get("scalars", [])
