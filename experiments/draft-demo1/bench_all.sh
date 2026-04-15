@@ -31,7 +31,7 @@ export HF_DATASETS_OFFLINE=1
 
 cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
 
-OUTPUT_DIR="./outputs/qwen3-4b-eagle3-draft-demo1"
+OUTPUT_DIR="./outputs/qwen3-4b-eagle3-draft-demo1-v2"
 RESULTS_DIR="./experiments/draft-demo1/results"
 TARGET_MODEL="Qwen/Qwen3-4B"
 EXP_NAME="draft-demo1"

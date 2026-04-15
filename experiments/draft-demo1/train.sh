@@ -44,7 +44,7 @@ torchrun --standalone --nproc_per_node 8 scripts/train_eagle3.py \
     --target-model-path Qwen/Qwen3-4B \
     --draft-model-config ./configs/qwen3-4b-eagle3.json \
     --train-data-path ./cache/dataset/sharegpt_train.jsonl \
-    --output-dir ./outputs/qwen3-4b-eagle3-draft-demo1 \
+    --output-dir ./outputs/qwen3-4b-eagle3-draft-demo1-v2 \
     --num-epochs 6 --batch-size 2 --learning-rate 1e-4 \
     --weight-decay 0.01 \
     --max-length 4096 --warmup-ratio 0.03 --max-grad-norm 0.5 \
