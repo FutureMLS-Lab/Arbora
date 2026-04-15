@@ -19,7 +19,7 @@
 #   1,5,1,6  = 6 draft tokens
 #   1,7,1,8  = 8 draft tokens
 #
-# ~9 checkpoints, 4 GPU parallel
+# ~9 checkpoints, 8 GPU parallel
 # ============================================================================
 
 eval "$(/data/home/chuyi2024/miniconda3/bin/conda shell.bash hook)"
@@ -103,7 +103,7 @@ python ${ROOT_DIR}/benchmarks/bench_eagle3.py \
 
 echo "── Baseline done ──"
 
-# ── Step 2: Run speculative configs on all checkpoints (4 GPU parallel) ──
+# ── Step 2: Run speculative configs on all checkpoints (8 GPU parallel) ──
 bench_one() {
     local GPU_ID=$1
     local CKPT_DIR=$2
