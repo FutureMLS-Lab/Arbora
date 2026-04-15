@@ -169,6 +169,43 @@ def plot_speedup(fig_dir, baseline, checkpoints, config_labels, exp_name):
     print(f"  Saved: {path}")
 
 
+def plot_throughput(fig_dir, baseline, checkpoints, config_labels, exp_name):
+    """Raw throughput (tok/s) per benchmark per config."""
+    fig, axes = plt.subplots(1, 3, figsize=(20, 6))
+    fig.suptitle(f"{exp_name}: Throughput vs Training Step (tok/s)",
+                 fontsize=15, fontweight="bold", y=1.03)
+
+    for i, bench in enumerate(BENCHMARKS):
+        ax = axes[i]
+        baseline_tp = baseline.get(bench, {}).get("throughput", 0)
+
+        for j, label in enumerate(config_labels):
+            key = f"{bench}_{label}_tp"
+            steps = [r["step"] for r in checkpoints if r.get(key, 0) > 0]
+            vals = [r[key] for r in checkpoints if r.get(key, 0) > 0]
+            if steps:
+                color = COLORS[j % len(COLORS)]
+                marker = MARKERS[j % len(MARKERS)]
+                ax.plot(steps, vals, color=color, marker=marker, markersize=4,
+                        linewidth=1.8, label=label, alpha=0.9)
+
+        if baseline_tp > 0:
+            ax.axhline(y=baseline_tp, color="gray", linestyle="--", alpha=0.5,
+                       label=f"baseline ({baseline_tp:.0f} tok/s)")
+
+        ax.set_xlabel("Training Step")
+        ax.set_ylabel("Throughput (tok/s)")
+        ax.set_title(BENCH_LABELS[bench], fontweight="bold")
+        ax.xaxis.set_major_formatter(ticker.FuncFormatter(lambda x, _: f"{x/1000:.0f}k"))
+        ax.legend(loc="best", framealpha=0.9)
+
+    plt.tight_layout()
+    path = os.path.join(fig_dir, "throughput.png")
+    fig.savefig(path, bbox_inches="tight")
+    plt.close(fig)
+    print(f"  Saved: {path}")
+
+
 def plot_draft_tokens_tradeoff(fig_dir, baseline, checkpoints, config_labels, exp_name):
     """For the best checkpoint, show accept_length and speedup vs draft_tokens."""
     if not config_labels or not checkpoints:
@@ -308,6 +345,7 @@ def main():
 
         print(f"\nGenerating figures in: {fig_dir}")
         plot_accept_length(fig_dir, baseline, checkpoints, config_labels, exp_name)
+        plot_throughput(fig_dir, baseline, checkpoints, config_labels, exp_name)
         plot_speedup(fig_dir, baseline, checkpoints, config_labels, exp_name)
         plot_draft_tokens_tradeoff(fig_dir, baseline, checkpoints, config_labels, exp_name)
         save_summary_table(fig_dir, baseline, checkpoints, config_labels, exp_name)
