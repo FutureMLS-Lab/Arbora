@@ -116,8 +116,8 @@ sbatch experiments/draft-demo1/bench_all.sh
 tail -f experiments/draft-demo1/logs/bench_<jobid>.log
 
 # 分析结果
-python scripts/compare_results.py experiments/draft-demo1/results/
-python scripts/visualize_results.py experiments/draft-demo1/results/
+python experiments/draft-demo1/analysis/compare_results.py experiments/draft-demo1/results/
+python experiments/draft-demo1/analysis/visualize_results.py experiments/draft-demo1/results/
 ```
 
 **核心公式**: `总步数 = (数据集样本数 / (GPU数 × BS)) × epochs`
