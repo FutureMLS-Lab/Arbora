@@ -5,8 +5,8 @@ by tqdm progress bar in the SLURM log. To get per-position data, use --report-to
 tensorboard/wandb. This script extracts the averaged metrics from tqdm output.
 
 Usage:
-    python scripts/parse_train_acc.py experiments/draft-demo1/logs/train_68314.log
-    python scripts/parse_train_acc.py experiments/draft-demo1/logs/train_68314.log -o experiments/draft-demo1/figures/
+    python experiments/draft-demo1/analysis/parse_train_acc.py experiments/draft-demo1/logs/train_68314.log
+    python experiments/draft-demo1/analysis/parse_train_acc.py experiments/draft-demo1/logs/train_68314.log -o experiments/draft-demo1/figures/
 """
 
 import argparse

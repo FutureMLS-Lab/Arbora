@@ -3,8 +3,7 @@
 Shows per-config accept length, throughput, speedup vs baseline.
 
 Usage:
-    python scripts/compare_results.py experiments/draft-demo1/results/
-    python scripts/compare_results.py experiments/flash-v2/results/ experiments/draft-demo1/results/
+    python experiments/draft-demo1/analysis/compare_results.py experiments/draft-demo1/results/
 """
 
 import json

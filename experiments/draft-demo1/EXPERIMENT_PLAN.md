@@ -221,13 +221,13 @@ tail -f experiments/draft-demo1/logs/bench_<jobid>.log
 
 ```bash
 # 训练曲线
-python scripts/parse_train_acc.py experiments/draft-demo1/logs/train_<jobid>.log
+python experiments/draft-demo1/analysis/parse_train_acc.py experiments/draft-demo1/logs/train_<jobid>.log
 
 # Benchmark 对比表
-python scripts/compare_results.py experiments/draft-demo1/results/
+python experiments/draft-demo1/analysis/compare_results.py experiments/draft-demo1/results/
 
-# Benchmark 可视化
-python scripts/visualize_results.py experiments/draft-demo1/results/
+# Benchmark 可视化 (accept_length, throughput, speedup, draft_tokens_tradeoff)
+python experiments/draft-demo1/analysis/visualize_results.py experiments/draft-demo1/results/
 
 # 查看所有图表
 ls experiments/draft-demo1/figures/

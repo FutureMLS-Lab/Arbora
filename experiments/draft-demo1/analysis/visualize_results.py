@@ -1,8 +1,8 @@
 """Visualize benchmark results: accept length, throughput, speedup across configs.
 
 Usage:
-    python scripts/visualize_results.py experiments/draft-demo1/results/
-    python scripts/visualize_results.py experiments/draft-demo1/results/ -o experiments/draft-demo1/figures/
+    python experiments/draft-demo1/analysis/visualize_results.py experiments/draft-demo1/results/
+    python experiments/draft-demo1/analysis/visualize_results.py experiments/draft-demo1/results/ -o experiments/draft-demo1/figures/
 """
 
 import argparse
