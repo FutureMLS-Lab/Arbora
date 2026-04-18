@@ -143,6 +143,12 @@ def parse_args() -> Tuple[ArgumentParser, Namespace]:
     )
     training_group.add_argument("--max-grad-norm", type=float, default=0.5)
     training_group.add_argument(
+        "--weight-decay",
+        type=float,
+        default=0.0,
+        help="Weight decay for AdamW optimizer (default: 0.0)",
+    )
+    training_group.add_argument(
         "--ttt-length",
         type=int,
         default=7,
@@ -823,6 +829,7 @@ def main():
     optimizer = BF16Optimizer(
         draft_model,
         lr=args.learning_rate,
+        weight_decay=args.weight_decay,
         max_grad_norm=args.max_grad_norm,
         warmup_ratio=args.warmup_ratio,
         total_steps=args.total_steps,

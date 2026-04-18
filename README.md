@@ -88,25 +88,37 @@ GPU 节点（gpuh2001/gpuh2002）**没有互联网**。所有下载在 login 节
 - 这表明 **6 个 epoch（~90000 步）已足够**，继续训练反而导致轻微过拟合
 - GSM8K accuracy 在所有 checkpoint 上保持稳定（~86%），不受 speculative decoding 影响
 
-### Phase 3: Ablation (baseline = flash v2)
+### Phase 3: Draft Demo1 (流程验证)
 
-每组仅改变一个变量，验证关键超参数的独立影响。
+修复之前实验的问题（过拟合、无正则化、benchmark 无 baseline），快速验证完整流程。
 
-| 实验 | 控制变量 | Baseline | 实验值 | 状态 |
-|------|---------|----------|--------|------|
-| flash-v2-maxlen2048 | max_length | 4096 | **2048** | ⏳ training (epoch 9/15) |
-| flash-v2-lr1e4 | LR | 5e-5 | **1e-4** | 🕐 排队 |
+详细实验计划: [`experiments/draft-demo1/EXPERIMENT_PLAN.md`](experiments/draft-demo1/EXPERIMENT_PLAN.md)
 
-**固定参数**: 8 GPU, BS=1 (eff=8), 15 epochs, warmup=0.015, grad_clip=0.5, save_interval=15000
+| 参数 | 值 | vs flash-v2 |
+|------|-----|-------------|
+| GPU | 8 × H200 (gpuh2001) | 同 |
+| BS / effective BS | 2 / **16** | 1 / 8 |
+| LR | **1e-4** | 5e-5 |
+| Epochs | **6** | 15 |
+| Weight decay | **0.01** | 0.0 |
+| Save interval | **5000** | 15000 |
+| Bench configs | **`1,0,0,0` + `1,3,1,4`** | `4,3,1,4` only |
+| 预计耗时 | **~5-6h** | ~21h |
 
-### 超参数影响
+```bash
+# 训练
+sbatch experiments/draft-demo1/train.sh
+squeue -u chuyi2024
+tail -f experiments/draft-demo1/logs/train_<jobid>.log
 
-| 参数 | 对时间 | 对效果 | 建议 |
-|------|-------|-------|------|
-| `--batch-size` | BS 大 → 快 | BS 大 → 更新少 → 可能欠拟合 | 1-2 |
-| `--num-epochs` | 线性增加 | 过多会过拟合 | 10-15 |
-| `--learning-rate` | 无 | 过大不稳定，过小收敛慢 | BS=8 用 5e-5，BS=14-16 用 1e-4 |
-| `--max-length` | 越长越慢 | 越长学长上下文能力越好 | 4096 |
+# 训练完成后 benchmark
+sbatch experiments/draft-demo1/bench_all.sh
+tail -f experiments/draft-demo1/logs/bench_<jobid>.log
+
+# 分析结果
+python experiments/draft-demo1/analysis/compare_results.py experiments/draft-demo1/results/
+python experiments/draft-demo1/analysis/visualize_results.py experiments/draft-demo1/results/
+```
 
 **核心公式**: `总步数 = (数据集样本数 / (GPU数 × BS)) × epochs`
 
@@ -171,7 +183,7 @@ tail -f experiments/<name>/logs/bench_<jobid>.log
 
 4 张 GPU 同时 bench 不同 checkpoint，分波次处理。已 bench 的自动跳过（断点续跑）。Bench 在训练同节点上运行。
 
-**资源分配**：训练 8 GPU + 176 CPU + 1800G mem（锁定节点资源防止被挤占），bench 4 GPU + 64 CPU + 512G mem。
+**资源分配**：训练 8 GPU + 192 CPU + 1900G mem（锁定全部节点资源防止被挤占），bench 4 GPU + 64 CPU + 512G mem。
 
 ### 查看结果
 

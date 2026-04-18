@@ -1,8 +1,10 @@
-"""Compare benchmark results across checkpoints.
+"""Compare benchmark results across checkpoints with multi-config support.
+
+Shows per-config accept length, throughput, speedup vs baseline.
 
 Usage:
-    python scripts/compare_results.py experiments/flash-v2/results/
-    python scripts/compare_results.py experiments/flex-v1/results/ experiments/flash-v2/results/
+    python scripts/compare_results.py experiments/draft-demo1/results/
+    python scripts/compare_results.py experiments/flash-v2/results/ experiments/draft-demo1/results/
 """
 
 import json
@@ -12,80 +14,130 @@ import sys
 from pathlib import Path
 
 
+BENCHMARKS = ["mtbench", "gsm8k", "math500"]
+BENCH_LABELS = {"mtbench": "MT-Bench", "gsm8k": "GSM8K", "math500": "MATH-500"}
+
+
 def parse_checkpoint_name(filename):
     """Extract epoch and step from filename like 'epoch_9_step_150000_results_xxx.jsonl'."""
-    match = re.match(r"epoch_(\d+)_step_(\d+)", filename)
+    match = re.search(r"epoch_(\d+)_step_(\d+)", filename)
     if match:
         return int(match.group(1)), int(match.group(2))
     return 999, 999
 
 
+def config_label(cfg):
+    """Create a short label for a config entry."""
+    steps = cfg.get("steps") or 0
+    if steps == 0:
+        return "baseline"
+    topk = cfg.get("topk", 1)
+    ndt = cfg.get("num_draft_tokens", 0)
+    return f"draft={ndt}"
+
+
 def load_results(results_dir):
-    """Load all jsonl results from a directory."""
-    results = []
+    """Load all jsonl results from a directory.
+    Returns (baseline_data, checkpoint_results, config_labels_seen).
+    """
+    baseline = {}  # {bench: {throughput, accept_length}}
+    checkpoints = []  # list of {epoch, step, bench_config_metrics}
+    config_labels = set()
+
     for f in sorted(Path(results_dir).glob("*.jsonl")):
         with open(f) as fp:
             data = json.load(fp)
         epoch, step = parse_checkpoint_name(f.name)
-        entry = {"file": f.name, "epoch": epoch, "step": step}
 
-        for bench_name in ["mtbench", "gsm8k", "math500"]:
-            if bench_name in data and len(data[bench_name]) > 0:
-                metrics = data[bench_name][0]["metrics"][0]
-                entry[f"{bench_name}_accept_len"] = metrics.get("accept_length", 0)
-                entry[f"{bench_name}_throughput"] = metrics.get("output_throughput", 0)
-                entry[f"{bench_name}_accuracy"] = metrics.get("accuracy")
+        entry = {"epoch": epoch, "step": step}
 
-        results.append(entry)
+        for bench in BENCHMARKS:
+            if bench not in data or len(data[bench]) == 0:
+                continue
+            for cfg in data[bench]:
+                steps = cfg.get("steps") or 0
+                label = config_label(cfg)
+                m = cfg["metrics"][0]
 
-    results.sort(key=lambda x: (x["epoch"], x["step"]))
-    return results
+                if steps == 0:
+                    # baseline
+                    baseline[bench] = {
+                        "throughput": m.get("output_throughput", 0),
+                        "accept_length": m.get("accept_length", 1.0),
+                    }
+                else:
+                    config_labels.add(label)
+                    entry[f"{bench}_{label}_al"] = m.get("accept_length", 0)
+                    entry[f"{bench}_{label}_tp"] = m.get("output_throughput", 0)
+
+        # Only add if it has speculative results (skip baseline-only files)
+        if any(k for k in entry if k.endswith("_al")):
+            checkpoints.append(entry)
+
+    checkpoints.sort(key=lambda x: (x["epoch"], x["step"]))
+    config_labels = sorted(config_labels, key=lambda x: int(re.search(r"\d+", x).group()) if re.search(r"\d+", x) else 0)
+    return baseline, checkpoints, config_labels
 
 
-def print_table(results, experiment_name):
+def print_table(baseline, checkpoints, config_labels, experiment_name):
     """Print a formatted comparison table."""
-    print(f"\n{'='*100}")
+    print(f"\n{'='*120}")
     print(f"  {experiment_name}")
-    print(f"{'='*100}")
-    print(
-        f"  {'Checkpoint':<28} | {'MT-Bench':^20} | {'GSM8K':^26} | {'MATH-500':^26}"
-    )
-    print(
-        f"  {'':28} | {'Accept Len':^10} {'tok/s':^9} | {'Accept Len':^10} {'Acc':^7} {'tok/s':^7} | {'Accept Len':^10} {'Acc':^7} {'tok/s':^7}"
-    )
-    print(f"  {'-'*28}-+-{'-'*20}-+-{'-'*26}-+-{'-'*26}")
+    print(f"{'='*120}")
 
-    best_accept = 0
-    best_ckpt = ""
+    if not config_labels:
+        print("  No speculative decoding results found.")
+        return
 
-    for r in results:
-        mt_al = r.get("mtbench_accept_len", 0)
-        mt_tp = r.get("mtbench_throughput", 0)
-        gs_al = r.get("gsm8k_accept_len", 0)
-        gs_acc = r.get("gsm8k_accuracy")
-        gs_tp = r.get("gsm8k_throughput", 0)
-        ma_al = r.get("math500_accept_len", 0)
-        ma_acc = r.get("math500_accuracy")
-        ma_tp = r.get("math500_throughput", 0)
+    # Print baseline
+    if baseline:
+        print(f"\n  Target-only Baseline (no draft model):")
+        for bench in BENCHMARKS:
+            if bench in baseline:
+                tp = baseline[bench]["throughput"]
+                print(f"    {BENCH_LABELS[bench]}: {tp:.0f} tok/s")
+        print()
 
-        gs_acc_str = f"{gs_acc*100:.1f}%" if gs_acc is not None else "N/A"
-        ma_acc_str = f"{ma_acc*100:.1f}%" if ma_acc is not None else "N/A"
+    # Print per-config tables
+    for bench in BENCHMARKS:
+        baseline_tp = baseline.get(bench, {}).get("throughput", 0)
 
-        ckpt = f"epoch_{r['epoch']}_step_{r['step']}"
+        header_parts = [f"{'Checkpoint':<28}"]
+        for label in config_labels:
+            header_parts.append(f"{'Accept Len':^10} {'tok/s':^7} {'Speedup':^7}")
+        print(f"  {BENCH_LABELS[bench]}:")
+        print(f"  {' | '.join(header_parts)}")
 
-        avg_al = (mt_al + gs_al + ma_al) / 3 if (mt_al and gs_al and ma_al) else 0
-        if avg_al > best_accept:
-            best_accept = avg_al
-            best_ckpt = ckpt
+        sub_parts = [f"{'':28}"]
+        for label in config_labels:
+            sub_parts.append(f"{'(' + label + ')':^26}")
+        print(f"  {' | '.join(sub_parts)}")
+        print(f"  {'-'*28}-+-{('-'*26 + '-+-') * len(config_labels)}")
 
-        print(
-            f"  {ckpt:<28} | {mt_al:^10.3f} {mt_tp:^9.0f} | {gs_al:^10.3f} {gs_acc_str:^7} {gs_tp:^7.0f} | {ma_al:^10.3f} {ma_acc_str:^7} {ma_tp:^7.0f}"
-        )
+        best_al = 0
+        best_ckpt = ""
 
-    print(f"  {'-'*28}-+-{'-'*20}-+-{'-'*26}-+-{'-'*26}")
-    if best_ckpt:
-        print(f"  Best checkpoint (avg accept length): {best_ckpt} ({best_accept:.3f})")
-    print()
+        for r in checkpoints:
+            ckpt = f"epoch_{r['epoch']}_step_{r['step']}"
+            parts = [f"{ckpt:<28}"]
+            first_al = 0
+            for label in config_labels:
+                al = r.get(f"{bench}_{label}_al", 0)
+                tp = r.get(f"{bench}_{label}_tp", 0)
+                speedup = tp / baseline_tp if baseline_tp > 0 else 0
+                parts.append(f"{al:^10.3f} {tp:^7.0f} {speedup:^7.2f}x")
+                if first_al == 0:
+                    first_al = al
+            print(f"  {' | '.join(parts)}")
+
+            if first_al > best_al:
+                best_al = first_al
+                best_ckpt = ckpt
+
+        print(f"  {'-'*28}-+-{('-'*26 + '-+-') * len(config_labels)}")
+        if best_ckpt:
+            print(f"  Best: {best_ckpt} (accept_length={best_al:.3f})")
+        print()
 
 
 def main():
@@ -98,9 +150,9 @@ def main():
             print(f"Directory not found: {results_dir}")
             continue
         experiment_name = Path(results_dir).parent.name
-        results = load_results(results_dir)
-        if results:
-            print_table(results, experiment_name)
+        baseline, checkpoints, config_labels = load_results(results_dir)
+        if checkpoints:
+            print_table(baseline, checkpoints, config_labels, experiment_name)
         else:
             print(f"No results found in {results_dir}")
 
