@@ -23,7 +23,7 @@ for d in "${TRAIN_DS[@]}"; do
     f="$CACHE_DS/onlinesd_${d}_50k.jsonl"
     if [[ -s "$f" ]]; then
         n=$(wc -l < "$f")
-        [[ $n -ge 40000 ]] && ok "train $f (N=$n)" || fail "train $f only N=$n"
+        [[ $n -ge 49000 ]] && ok "train $f (N=$n)" || fail "train $f only N=$n — expected ~50K, normalize() maybe dropped too many rows"
     else
         fail "missing $f — run prepare_data.py"
     fi

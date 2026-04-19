@@ -482,7 +482,11 @@ Tensorboard 的 `train/acc_0..6` 保留（作 training diagnostic），但本文
 
 ## 13. 实验执行 Runbook（从零到出图）
 
-> **前置**：你已在 `gpuh2002` 上有 SpecForge 的 conda 环境 `specforge`（demo1 已验证），仓库 checkout 在 `/data/home/chuyi2024/rw/speculative-decoding/SpecForge`。下面**全部命令**都假定从该目录开始。
+> **前置**：你已在 `gpuh2001` / `gpuh2002` 上有 SpecForge 的 conda 环境 `specforge`（demo1 已验证），仓库 checkout 在 `/data/home/chuyi2024/rw/speculative-decoding/SpecForge`。
+>
+> **⚠️ 所有命令都从 `SpecForge/` 仓库根目录执行**——不要在其父目录 `speculative-decoding/` 里跑，否则 `experiments/draft-demo2/checkpoints/...` 相对路径会解析错（看起来所有 ckpt 都 MISSING，其实是 pwd 错了）。
+>
+> **节点分配**：训练在 `gpuh2001`（`train.sh` 里写死），bench / α_k 在 `gpuh2002`（`bench_matrix.sh` / `eval_alpha.sh` 里写死）。想分流或换节点直接 `sbatch -w <node>` 覆盖。
 
 ### Step 0 — 数据准备（登录节点，10 分钟，一次性）
 
@@ -500,7 +504,7 @@ bash experiments/draft-demo2/preflight.sh    # ~10 秒，无 GPU
 
 必须打印 `green — submit training`。否则修完再往下。
 
-### Step 1 — 提交 6 个训练 run（gpuh2002 排队，每 run ~2.3h）
+### Step 1 — 提交 6 个训练 run（gpuh2001，~2.3h/run）
 
 ```bash
 for d in chat code commonsense finance math mixed; do
@@ -510,9 +514,28 @@ squeue -u $USER                              # 看排队
 tail -f experiments/draft-demo2/logs/train_*.log
 ```
 
-每 run 产出 `experiments/draft-demo2/checkpoints/${d}/epoch_{0..5}_step_{3125,...,18750}/`（6 ckpt，bench 只用 step=18750 的）。
+每 run 产出 `experiments/draft-demo2/checkpoints/${d}/epoch_*_step_*/`，一共 6 个 ckpt（每 epoch 末保存一次），bench 只取最新的。
 
-### Step 2 — Bench 6×5 accept_length matrix（~2.5h）
+> **final step 数 ≈ 18750**。实际值取决于 jsonl 经 `normalize_conversations` + `max_length=4096` 截断后剩多少行，每 epoch = `floor(valid_rows / BS=16)`。例如 chat 丢了 9 行剩 49991 → 3124 步/epoch → final=`epoch_5_step_18744`。bench / α_k 脚本都用 `ls epoch_*_step_* | sort -V | tail -1` 自动挑最新，step 数差异无需关心。
+>
+> **想加速**：6 个 job 串行排在 gpuh2001 要 ~14h。用 `sbatch -w gpuh2002 experiments/draft-demo2/train.sh <d>` 把一半分流到 gpuh2002，wall time 砍半。
+
+### Step 1.5 — 训练完成后核验 6 个 final ckpt 都在
+
+```bash
+for d in chat code commonsense finance math mixed; do
+    last=$(ls -d experiments/draft-demo2/checkpoints/$d/epoch_*_step_* 2>/dev/null | sort -V | tail -1)
+    if [[ -f "$last/config.json" ]]; then
+        echo "$d OK  ($last)"
+    else
+        echo "$d MISSING — sbatch experiments/draft-demo2/train.sh $d"
+    fi
+done
+```
+
+全 OK 才 sbatch bench。**不要**写成硬编码路径如 `ls .../epoch_5_step_18750/config.json`——某域 step 数可能略小就会误报 MISSING。
+
+### Step 2 — Bench 6×5 accept_length matrix（gpuh2002，~2.5h）
 
 **所有**训练 job 都 COMPLETED 后：
 
@@ -597,3 +620,5 @@ GPU 类的验证（α_k 是否对）放到 **Step 3 完成后** 的 Step 5 —�
 | finance 单源 | 对角线优势可能虚高（过拟合 Finance Alpaca 风格），解读时标注 |
 | Math 分布 | demo2 math (Math Dataset 68% + DeepScaleR 27% + GSM8K 5%) ≠ demo1 MATH-500/GSM8K bench |
 | 单 seed | bootstrap CI 抵消；扩到 3 seed 需额外 12×2.3h ≈ 28h |
+| 实际 step 数 | build_eagle3_dataset 会 drop > max_length=4096 / schema 不符的样本，导致实际 steps/epoch 略小于 3125（如 chat=3124）。不影响结果，`find_final_ckpt` 自动适配 |
+| 节点写死 | `train.sh` → gpuh2001，`bench_matrix.sh` / `eval_alpha.sh` → gpuh2002。想改用 `sbatch -w <node>` 覆盖，或编辑脚本 `#SBATCH --nodelist=` 行 |
