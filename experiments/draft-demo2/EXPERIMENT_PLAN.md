@@ -4,29 +4,34 @@
 
 | 类别 | 项目 | 值 |
 |------|------|-----|
-| **目标** | 本次核心实验问题 | 在 domain 层面建立 draft model 的 **distribution shift matrix**：训练 domain × 评估 domain 的 accept length 网格 |
+| **目标** | 核心实验问题 | 在 domain 层面建立 draft model 的 **distribution shift matrix**：训练 domain × 评估 domain 的 accept length 网格，并通过离线 α_k 测量修复 demo1 的 per-token accept rate 指标问题 |
 | **模型** | Target model | Qwen/Qwen3-4B (36 层, thinking model, ~8GB BF16), **frozen** |
 | | Draft model | 1 层 LlamaForCausalLMEagle3 (hidden=2560, heads=32, kv_heads=8) |
 | | 架构 | 在线 forward target，提取 layer 1/17/32 hidden states，拼接投影后输入 draft (同 demo1) |
 | **数据** | 数据集 | **`zelc/onlinesd`** (Hugging Face Hub)，原生 5 domain 的 train + test/eval |
-| | 训练 domain | `chat` / `code` / `commonsense` / `finance` / `math` / `mixed` = **6 个 specialist + 1 个 mixed = 6 runs** |
+| | 训练规模 | **N=50K per specialist**（从 merged 文件子采样），seed=42 固定 |
+| | 训练 domain | `chat` / `code` / `commonsense` / `finance` / `math` / `mixed` = **6 runs** |
 | | 评估 domain | 5 个 domain 的 test/eval split（纯内部，无外部 benchmark） |
 | **训练参数** | GPU | 8 × H200 (gpuh2002, 192 CPU, 1900G mem), batch_size=2/卡, effective global BS = **16** |
-| | Epochs | **2** (跨 domain 统一，数据量差异由 "domain 自然大小" 吸收) |
+| | Epochs | **6**（50K × 6ep = 300K samples seen，约 demo1 的 42%，峰值附近收敛） |
+| | Steps per run | 50K × 6 / 16 = **18,750** |
 | | Optimizer | AdamW (betas=(0.9, 0.999), eps=1e-8, weight_decay=**0.01**) |
-| | Learning rate | **1e-4**, cosine annealing, warmup ratio 0.03 |
+| | Learning rate | **1e-4**, cosine annealing, warmup ratio 0.03 (~563 步) |
 | | 训练精度 | BF16 mixed precision (参数 FP32 master copy, 计算 BF16) |
 | | Loss | Soft cross-entropy: `-Σ(target_p · log_softmax(draft_logits))` |
 | | TTT length | 7 (展开 7 步，loss 按 0.8^i 衰减) |
 | | Max sequence length | 4096 |
 | | Gradient clipping | 0.5 |
-| | Save interval | 最终 checkpoint only（per domain 1 个，共 6 个 ckpt） |
+| | Seed | **42**（全局固定：init / data shuffle / sampling） |
+| | Save interval | **每 epoch 存 1 个 checkpoint**（6 个/run），bench 只用最后的，中间作 crash 保护 |
 | | 日志 | `--report-to tensorboard`（记录 acc_0~acc_6 per-position，修 demo1 缺陷） |
-| **推理参数** | Speculative 配置 | **单配置** `1,3,1,4` (= BS=1, steps=3, topk=1, draft_tokens=4)，控制 bench 规模 |
+| **推理参数** | Speculative 配置 | **单配置** `1,3,1,4` (= BS=1, steps=3, topk=1, draft_tokens=4) |
 | **矩阵** | 形状 | 6 行(train domain) × 5 列(eval domain) = **30 个 bench 点** |
-| **预计耗时** | 训练 | ~14h (见 §5) |
-| | Bench | ~2.5–3h (30 runs × ~5 min) |
-| | 合计 | **~17h** |
+| **预计耗时** | 训练 | ~14h |
+| | Bench accept_length | ~2.5h |
+| | α_k 离线测量 | ~2–3h |
+| | 分析 | ~15min |
+| | 合计 | **~19–20h** |
 
 ---
 
@@ -34,12 +39,14 @@
 
 **核心问题**：demo1 只在 ShareGPT 混合语料上训练一个 draft model，用 MT-Bench/GSM8K/MATH-500 evaluate。无法回答 "domain shift 对 EAGLE3 draft model 的影响有多大"。
 
-**Demo2 目标**：用 onlinesd 的 5 个**原生对齐** domain（chat/code/commonsense/finance/math）训练 5 个 specialist + 1 个 mixed，在每个 domain 的 test/eval split 上测 accept length，产出 6×5 矩阵。
+**Demo2 目标**：
+1. 用 onlinesd 的 5 个**原生对齐** domain（chat/code/commonsense/finance/math）训练 5 个 specialist + 1 个 mixed，在每个 domain 的 test/eval split 上测 accept length，产出 6×5 矩阵
+2. 通过离线 α_k 测量脚本，修复 demo1 的 per-token accept rate 指标错误，产出正确的逐 token 接受率
 
 **假设**：
 1. **对角线 >> 非对角线**：specialist 在 home domain 的 accept length 显著高于其他 domain
 2. **Mixed 行接近各列均值**：mixed run 在各 domain 都有不错 accept length，但不如对应 specialist
-3. **domain 间的 transferability 非对称**：例如 code specialist 可能在 math 上也好（都是 reasoning），但 math specialist 在 code 上未必好
+3. **Domain 间的 transferability 非对称**：例如 code specialist 可能在 math 上也好（都是 reasoning），但 math specialist 在 code 上未必好
 
 若假设 3 被验证，则 draft model 的"通用性"不能假设，domain-specialized draft 有实际部署价值。
 
@@ -49,59 +56,87 @@
 
 **数据集**: [`zelc/onlinesd`](https://huggingface.co/datasets/zelc/onlinesd)，统一 conversational 格式 (`{"id", "conversations": [{"role", "content"}...]}`)，与 SpecForge 的 `TextDataset` 兼容。
 
-### 2.1 Per-domain train 数据量（merged/shuffled 文件）
+### 2.1 原始 per-domain 数据量
 
-| Domain | Train samples | Size | Source |
-|--------|---------------|------|--------|
-| `chat` | 100,000 | 14 MB | Chatbot Instructions |
-| `code` | 200,764 | 82 MB | CodeSearchNet, MBPP, Tiny-Codes, HumanEval |
-| `commonsense` | 101,913 | 24 MB | WinoGrande, Social IQA, PIQA, CommonsenseQA, ARC |
-| `finance` | 68,712 | 9 MB | Finance Alpaca |
-| `math` | 147,788 | 27 MB | GSM8K, Math Dataset, DeepScaleR |
-| `mixed` | 300,000 | ~50 MB | 上述 5 domain 每个 shuffle 采样 60K → concat → shuffle (seed=42) |
+| Domain | Full train samples | Source |
+|--------|--------------------|--------|
+| `chat` | 100,000 | Chatbot Instructions |
+| `code` | 200,764 | CodeSearchNet, MBPP, Tiny-Codes, HumanEval |
+| `commonsense` | 101,913 | WinoGrande, Social IQA, PIQA, CommonsenseQA, ARC |
+| `finance` | 68,712 | Finance Alpaca (单源) |
+| `math` | 147,788 | GSM8K (5%), Math Dataset (67.66%), DeepScaleR (27.28%) |
 
-### 2.2 Per-domain eval split（矩阵列）
+### 2.2 子采样策略：N=50K per specialist
 
-| Domain 列 | Split 名 | Samples | HF 路径（`data_files=`） |
-|-----------|---------|---------|-------------------------|
+**动机**：使用全量数据会导致 domain 间 compute 严重不对称（code 3.1h vs finance 1.1h），对角线优势无法归因。子采样至 N=50K 使 6 runs 的 compute **严格对称**。
+
+| Run | 采样方式 | 实际样本数 | Steps (×6ep / BS16) | Est. time |
+|-----|---------|-----------|---------------------|-----------|
+| chat | `shuffle(seed=42).select(range(50000))` | 50,000 | 18,750 | ~2.3h |
+| code | `shuffle(seed=42).select(range(50000))` | 50,000 | 18,750 | ~2.3h |
+| commonsense | `shuffle(seed=42).select(range(50000))` | 50,000 | 18,750 | ~2.3h |
+| finance | **全量**（68,712 < 50K 不成立 → 实际 50K） | 50,000 | 18,750 | ~2.3h |
+| math | `shuffle(seed=42).select(range(50000))` | 50,000 | 18,750 | ~2.3h |
+| mixed | 5 domain 各 `shuffle(seed=42).select(range(10000))` → concat → `shuffle(seed=42)` | 50,000 | 18,750 | ~2.3h |
+| **总计** | | 300,000 | 112,500 | **~13.8h** |
+
+> **Supervision 量对比**：50K × 6 ep = 300K samples seen per run ≈ demo1 (120K × 6ep = 720K) 的 42%。demo1 实测 epoch 5-6 已开始过拟合，50K × 6ep 大概率能到峰值附近，欠训风险基本消除。
+
+> **Finance 注意**：finance 全量仅 68,712，50K 子采样仍可行。Finance 单源（Finance Alpaca 100%），其对角线优势可能因"过拟合到单源风格"而虚高，解读时需 caveat。
+
+> **采样确定性**：每 run 的 50K 采样写死 `ds.shuffle(seed=42).select(range(50000))`，产物 jsonl 落盘到 `cache/dataset/onlinesd_{domain}_50k.jsonl`，不重新采样。
+
+### 2.3 Per-domain eval split（矩阵列）
+
+| Domain 列 | Split 名 | Samples | HF 路径 |
+|-----------|---------|---------|---------|
 | `chat` | test | 200 | `chat/test/*.jsonl` |
 | `code` | test | 364 | `code/test/*.jsonl` |
 | `commonsense` | test | 400 | `commonsense/test/*.jsonl` |
 | `finance` | eval | 200 | `finance/eval/*.jsonl` |
 | `math` | test | 400 | `math/test/*.jsonl` |
 
-> 命名说明：finance 原生把 test-equivalent 集合叫 `eval/`（语义上就是 test，只是命名不同），不是"没有 test"。commonsense 的 `validation/` (800) 语义是 hyperparam 选集，本实验不用。code 的 `eval/` (200) 亦不用（用更大的 test 364）。
+> **脚注**：Test split 通常只有 user prompt，没有 assistant response。对 accept_length bench 无影响（bench 流程是 feed prompt → target 生成 → draft 同步投机 → 测 accept），但说明 test 样本不能用作 teacher 训练数据。
 
-### 2.3 加载代码片段
+> **Commonsense 特征**：确认是 MCQ 类型，回答极短（"A" / "yes" / 一句话），accept_length 天花板低。不是 bug，是特性——分析必须 per-column normalize。
 
-训练：
+> **Math 组成**：67.66% Math Dataset，27.28% DeepScaleR，GSM8K 仅 5%。与 demo1 bench 的 MATH-500/GSM8K 不是同一分布。本实验是 within-onlinesd 的 distribution shift，不受影响，但 demo2 的 math ≠ demo1 的 math benchmark。
+
+### 2.4 加载代码片段
+
 ```python
-# 5 个 specialist
-load_dataset("zelc/onlinesd",
-             data_files=f"merged/merged_{domain}_train_shuffled.jsonl",
-             split="train")
-# domain ∈ {chat, code, commonsense, finance, math}
-
-# mixed（代码在 data prep 阶段做一次，产出 mixed_train.jsonl 缓存）
+# === 数据准备（一次性） ===
 from datasets import load_dataset, concatenate_datasets
-parts = []
-for d in ["chat", "code", "commonsense", "finance", "math"]:
+
+SEED = 42
+N = 50000
+N_PER_DOMAIN_MIXED = 10000  # 50K / 5
+
+domains = ["chat", "code", "commonsense", "finance", "math"]
+
+# 5 个 specialist
+for d in domains:
     ds = load_dataset("zelc/onlinesd",
                       data_files=f"merged/merged_{d}_train_shuffled.jsonl",
                       split="train")
-    parts.append(ds.shuffle(seed=42).select(range(60000)))
-mixed = concatenate_datasets(parts).shuffle(seed=42)
-mixed.to_json("cache/dataset/onlinesd_mixed_train.jsonl")
-```
+    sub = ds.shuffle(seed=SEED).select(range(min(N, len(ds))))
+    sub.to_json(f"cache/dataset/onlinesd_{d}_50k.jsonl")
 
-评估（6×5 矩阵每一列的加载）：
-```python
-# chat/code/commonsense/math 直接走 config split
+# mixed：等比采样
+parts = []
+for d in domains:
+    ds = load_dataset("zelc/onlinesd",
+                      data_files=f"merged/merged_{d}_train_shuffled.jsonl",
+                      split="train")
+    parts.append(ds.shuffle(seed=SEED).select(range(N_PER_DOMAIN_MIXED)))
+mixed = concatenate_datasets(parts).shuffle(seed=SEED)
+mixed.to_json("cache/dataset/onlinesd_mixed_50k.jsonl")
+
+# === 评估数据 ===
+# chat/code/commonsense/math
 load_dataset("zelc/onlinesd", domain, split="test")
-
-# finance 特殊
+# finance
 load_dataset("zelc/onlinesd", "finance", split="eval")
-# 或 data_files="finance/eval/*.jsonl"
 ```
 
 ---
@@ -111,10 +146,21 @@ load_dataset("zelc/onlinesd", "finance", split="eval")
 | # | Demo1 问题 | Demo2 处理 |
 |---|----------|-----------|
 | 1 | ShareGPT 120K 是混合语料，无法分 domain | ✅ 改用 onlinesd，5 domain 原生对齐 |
-| 2 | `--report-to none` 导致 acc_0~acc_6 没写进 tensorboard，只能从 tqdm log 解析平均 acc | ✅ 所有 run 改 `--report-to tensorboard` |
+| 2 | `--report-to none` 导致 acc_0~acc_6 没写进 tensorboard | ✅ 所有 run 改 `--report-to tensorboard` |
 | 3 | Benchmark 用 MT-Bench/GSM8K/MATH-500，与训练语料无对应关系 | ✅ 改用 onlinesd test/eval split，训练-评估**同域** |
 | 4 | 只跑了 1 个 training config，无 domain 层面对照 | ✅ 6 runs (5 specialist + mixed) 形成矩阵 |
-| 5 | 9 个 checkpoint × 3 spec config × 3 bench = 81 bench runs，矩阵过密、分析散 | ✅ **final ckpt only × 单 spec config × 5 eval split = 30 runs**，干净 |
+| 5 | `train/acc_0~acc_6` 是训练时/训练集/teacher-forced 的指标，三重错位 | ✅ 新增离线 α_k 脚本，在 eval split 上用 free-run chain 测量正确的 per-token accept rate |
+| 6 | Domain 间 compute 不对称（全量数据规模差异大） | ✅ 子采样至 N=50K，6 runs compute 严格对称 |
+
+### Per-token accept rate 问题详解（demo1 bug 根因）
+
+Demo1 的 `train/acc_i` 存在**三重错位**：
+
+| 错位 | Demo1 做法 | 正确做法 |
+|------|-----------|---------|
+| 数据 | ❌ 训练数据 | ✅ eval split 的 prompt |
+| 时机 | ❌ 训练时（模型还在更新） | ✅ 训练后（加载 final ckpt，`eval()` 模式） |
+| 生成方式 | ❌ Teacher-forced TTT（每步 input 是 ground-truth hidden） | ✅ Free-run chain：每步 input 是上一步 draft 自己输出的 hidden（和推理时一致） |
 
 ---
 
@@ -138,42 +184,48 @@ load_dataset("zelc/onlinesd", "finance", split="eval")
 
 | 项 | Demo1 | Demo2 | 原因 |
 |----|-------|-------|------|
-| 数据集 | ShareGPT 120K 全量 | onlinesd × 6 domain runs | 核心变更——为矩阵实验提供原生 domain |
-| Epochs | 6 | **2** | demo2 有 6 runs，总 compute 预算不变；2 epoch 在 100K+ 规模上足以收敛（demo1 实测 epoch 5-6 已过峰） |
-| Save interval | 5000 步 (~9 ckpt) | 仅 final | 矩阵实验只关心收敛态 |
-| Bench 数量 | 9 ckpt × 3 cfg × 3 bench = 81 | 6 ckpt × 1 cfg × 5 eval = **30** | 聚焦矩阵，去掉 spec-config 扫描 |
+| 数据集 | ShareGPT 120K 全量 | onlinesd × 6 domain runs, N=50K/run | 核心变更——原生 domain + compute 对称 |
+| Epochs | 6 | **6** | 50K × 6ep = 300K seen ≈ demo1 42%，确保收敛 |
+| Save interval | 5000 步 (~9 ckpt) | **每 epoch 存 1 个**（6 ckpt/run） | Bench 只用 final，中间作 crash 保护；~80MB/ckpt × 6 × 6 = 3GB |
+| Bench 数量 | 9 ckpt × 3 cfg × 3 bench = 81 | 6 ckpt × 1 cfg × 5 eval = **30**（仅 final 参与） | 聚焦矩阵 |
 | `--report-to` | `none` | `tensorboard` | 修 demo1 acc_0~acc_6 丢失 |
+| Per-token accept rate | `train/acc_i`（错误） | **离线 α_k 脚本**（双指标 + sanity check） | 修正三重错位 |
+| Seed | 未固定 | **seed=42 全局固定** | isolate data-domain 影响，排除 init 随机性 |
 
 ---
 
 ## 5. 训练与 bench 时间估算
 
-### 5.1 训练（2 epochs，effective BS 16）
+### 5.1 训练（N=50K, 6 epochs, effective BS 16）
 
-| Run | Samples | Steps (samples × 2 / 16) | Est. time |
-|-----|---------|--------------------------|-----------|
-| chat | 100K | 12.5K | ~1.5h |
-| code | 200.7K | 25.1K | ~3.1h |
-| commonsense | 101.9K | 12.7K | ~1.6h |
-| finance | 68.7K | 8.6K | ~1.1h |
-| math | 147.8K | 18.5K | ~2.3h |
-| mixed | 300K | 37.5K | ~4.6h |
-| **总计** | 919K | 114.9K | **~14.2h** |
+| Run | Samples | Steps | Est. time |
+|-----|---------|-------|-----------|
+| chat | 50K | 18,750 | ~2.3h |
+| code | 50K | 18,750 | ~2.3h |
+| commonsense | 50K | 18,750 | ~2.3h |
+| finance | 50K | 18,750 | ~2.3h |
+| math | 50K | 18,750 | ~2.3h |
+| mixed | 50K | 18,750 | ~2.3h |
+| **总计** | 300K | 112,500 | **~13.8h** |
 
-> 吞吐基准：demo1 测 45K 步耗 5.5h → ~8.2K 步/小时。demo2 每 run 推算按此折算。实际会因 domain token 平均长度、tokenizer 速度略有浮动。
+> 吞吐基准：demo1 测 45K 步耗 5.5h → ~8.2K 步/小时。6 runs 完全对称，单 run 时长 ≈ demo1 / 2.4。
 
-### 5.2 Bench
+### 5.2 Bench accept_length
 
-6 ckpt × 5 eval domain × 1 spec config = **30 runs**，每 run ~5 min（sglang 启 target + load draft + 生成几百条 prompt），约 **2.5h**。
+6 ckpt × 5 eval domain × 1 spec config = **30 runs**，每 run ~5 min → **~2.5h**
 
-### 5.3 合计：~17h，贴近 15h 估算区间
+### 5.3 α_k 离线测量
+
+30 cells × 每 cell 200–400 prompts × 每 prompt ~512 forward pass × K=7 draft step → **单 GPU ~2–3h**
+
+### 5.4 合计：~19–20h
 
 ---
 
 ## 6. 评估矩阵
 
 |  | eval→ | `chat` | `code` | `commonsense` | `finance` | `math` |
-|--|-------|-------|-------|--------------|----------|-------|
+|--|-------|--------|--------|---------------|-----------|--------|
 | train↓ | size → | 200 | 364 | 400 | 200 | 400 |
 | `chat` | | **diag** | | | | |
 | `code` | | | **diag** | | | |
@@ -185,6 +237,9 @@ load_dataset("zelc/onlinesd", "finance", split="eval")
 每 cell 记录：
 - `accept_length = num_output_tokens / spec_verify_ct`
 - `throughput (tok/s)` (次要)
+- `alpha_k_uncond[0..6]`（离线 α_k 无条件）
+- `alpha_k_cond[0..6]`（离线 α_k 条件）
+- `bootstrap_95ci`（eval prompt 子采样 95% 置信区间）
 
 分析：
 - **对角线 vs 非对角线差**：specialist 的 in-domain 优势幅度
@@ -197,11 +252,13 @@ load_dataset("zelc/onlinesd", "finance", split="eval")
 
 ### 7.1 训练阶段（tensorboard）
 
-| 指标 | 含义 |
-|------|------|
-| `train/loss` | Soft CE loss |
-| `train/acc_0` ~ `train/acc_6` | 逐 position 接受率（7 个 TTT position），本次通过 `--report-to tensorboard` 完整记录 |
-| `train/acc` | 7 个 position 的均值（兼容 demo1 的 tqdm 输出） |
+| 指标 | 含义 | 备注 |
+|------|------|------|
+| `train/loss` | Soft CE loss | |
+| `train/acc_0` ~ `train/acc_6` | 逐 position 接受率 | 本次通过 `--report-to tensorboard` 完整记录 |
+| `train/acc` | 7 个 position 的均值 | 兼容 demo1 的 tqdm 输出 |
+
+> **重要**：`train/acc_i` 仅作为**训练 diagnostic**（观察收敛趋势），**不用于跨 domain 比较**。跨 domain 的 per-token accept rate 必须使用 §7.3 的离线 α_k。
 
 ### 7.2 Bench 阶段（每 cell）
 
@@ -210,7 +267,62 @@ load_dataset("zelc/onlinesd", "finance", split="eval")
 | Accept length | `output_tokens / spec_verify_ct` |
 | Throughput | `output_tokens / latency` |
 
-Baseline (target-only) 不在主矩阵中：若需要 speedup 比，额外跑 1 次 `1,0,0,0` on MT-Bench-like set，不放进矩阵。
+### 7.3 离线 α_k 测量（修复 demo1 per-token accept rate bug）
+
+**双指标**：
+
+#### ① 无条件 α_k (uncond) — "每个位置独立的准确率"
+
+- 公式：`P(draft[k] == target[k])`
+- 不管前面 0..k-1 对错，只数"位置 k 是否对"
+- **用途**：和 demo1 的 `train/acc_k` 口径一致（都是 per-position top-1 match），横向对比可量化 demo1 的"水分"
+
+#### ② 条件 α_k (cond) — "前面都对了，这一步还能对的概率"
+
+- 公式：`P(draft[k] == target[k] | draft[0..k-1] all correct)`
+- 只有前 k-1 位置全对的样本参与分母
+- **用途**：sglang 实际推理时链式接受的真实接受率
+- 与 accept_length 的关系：`E[accept_length] = 1 + cond_α_0 + cond_α_0·cond_α_1 + cond_α_0·cond_α_1·cond_α_2 + ...`
+
+#### ③ Sanity check（验证脚本正确性）
+
+- 把 ② 算出的 cond α_k 代入上面公式，算出理论 accept_length
+- 和 sglang bench 报的 accept_length 对比
+- 差 < 5% → 脚本正确
+- 差 > 10% → 实现有 bug，须修
+
+**严格实现（对齐 sglang 推理行为）**：
+
+```python
+for prompt in eval_split:
+    # Step A: target greedy decode 产生参考序列
+    target_out = target.greedy(prompt, max_new=512)  # [t_0, t_1, ..., t_511]
+
+    # Step B: 在每个位置 p 测 draft K-step chain
+    for p in range(512 - K):
+        prefix = prompt + target_out[:p]
+        target_hs = target.forward(prefix)  # 最后 token 的 hidden
+
+        # Free-run chain: 每步用上一步 draft 的输出，非 teacher force
+        draft_tokens = []
+        h = target_hs
+        for k in range(K):
+            tok, h = draft.step(h, embed(prev_tok))
+            draft_tokens.append(tok)
+
+        # 计数
+        for k in range(K):
+            uncond_match[k] += int(draft_tokens[k] == target_out[p+k])
+            uncond_total[k] += 1
+            if all(draft_tokens[j] == target_out[p+j] for j in range(k)):
+                cond_match[k] += 1
+                cond_total[k] += 1
+
+alpha_k_uncond = uncond_match[k] / uncond_total[k]
+alpha_k_cond   = cond_match[k]   / cond_total[k]
+```
+
+**实现位置**：`experiments/draft-demo2/analysis/eval_per_token_accept.py`，独立于 sglang bench，直接用 SpecForge 的 `get_eagle3_target_model` + draft `load_state_dict`（demo1 的 `eval_per_token_acc.py` 有参考，修复它而不是从零写）。
 
 ---
 
@@ -220,11 +332,12 @@ Baseline (target-only) 不在主矩阵中：若需要 speedup 比，额外跑 1 
 
 ```bash
 python experiments/draft-demo2/prepare_data.py
-# 下载 onlinesd，产出 cache/dataset/onlinesd_{chat,code,commonsense,finance,math,mixed}_train.jsonl
-# 以及 cache/dataset/onlinesd_{chat,code,commonsense,finance,math}_eval.jsonl
+# 下载 onlinesd，子采样 50K per domain (seed=42)
+# 产出：cache/dataset/onlinesd_{chat,code,commonsense,finance,math,mixed}_50k.jsonl
+# 以及：cache/dataset/onlinesd_{chat,code,commonsense,finance,math}_eval.jsonl
 ```
 
-### Step 1: 6 个训练 runs（串行提交，可并行若有多节点）
+### Step 1: 6 个训练 runs（串行提交）
 
 ```bash
 for d in chat code commonsense finance math mixed; do
@@ -232,16 +345,31 @@ for d in chat code commonsense finance math mixed; do
 done
 ```
 
-`train.sh` 接受 `$1=domain`，根据 domain 选对应 train jsonl，output 到 `experiments/draft-demo2/checkpoints/$d/`。
+`train.sh` 接受 `$1=domain`：
+- 训练数据：`cache/dataset/onlinesd_${d}_50k.jsonl`
+- Checkpoint 输出：`experiments/draft-demo2/checkpoints/${d}/`
+- 每 epoch 存 1 个 ckpt（step 3125, 6250, 9375, 12500, 15625, 18750）
+- `--seed 42`
+- `--report-to tensorboard`
 
 ### Step 2: Bench 6×5 矩阵
 
 ```bash
 sbatch experiments/draft-demo2/bench_matrix.sh
-# 内部 6 个 ckpt × 5 eval domain loop，写入 experiments/draft-demo2/results/matrix.jsonl
+# 内部 6 个 final ckpt × 5 eval domain loop
+# 写入 experiments/draft-demo2/results/matrix.jsonl
 ```
 
-### Step 3: 分析
+### Step 3: α_k 离线测量
+
+```bash
+sbatch experiments/draft-demo2/eval_alpha.sh
+# 内部 6 ckpt × 5 eval domain loop
+# 产出 experiments/draft-demo2/results/alpha_k.jsonl
+# 包含 uncond + cond 双指标 + sanity check vs bench accept_length
+```
+
+### Step 4: 分析
 
 ```bash
 python experiments/draft-demo2/analysis/build_matrix.py \
@@ -250,32 +378,95 @@ python experiments/draft-demo2/analysis/build_matrix.py \
 
 python experiments/draft-demo2/analysis/diag_vs_offdiag.py \
   experiments/draft-demo2/results/matrix.jsonl
+
+python experiments/draft-demo2/analysis/alpha_k_analysis.py \
+  experiments/draft-demo2/results/alpha_k.jsonl \
+  --bootstrap-ci 95
 ```
 
-产出：
-- `matrix.png`：6×5 heatmap
-- `matrix.csv`：原始数字表
-- `diag_vs_offdiag.png`：按行展开的对角线 vs 非对角线柱状图
-- `asymmetry.png`：`M[A→B] - M[B→A]` 下三角图
+### 产出文件
+
+| 文件 | 来源 | 内容 |
+|------|------|------|
+| `matrix.png` | bench | 6×5 accept_length heatmap |
+| `matrix.csv` | bench | 原始数字表 |
+| `diag_vs_offdiag.png` | bench | 按行展开的对角线 vs 非对角线柱状图 |
+| `asymmetry.png` | bench | `M[A→B] - M[B→A]` 下三角图 |
+| `alpha_k_uncond.png` | α_k | 无条件 α_k 衰减曲线 per (train, eval) |
+| `alpha_k_cond.png` | α_k | 条件 α_k 衰减曲线 per (train, eval) |
+| `alpha_k_sanity.csv` | α_k | 理论 vs bench accept_length 对比 |
+| `bootstrap_ci.png` | α_k | 每 cell 的 95% 置信区间 |
 
 ---
 
 ## 9. 期望结果
 
 1. **矩阵能打出来**（基础交付）
-2. **对角线 > 同行非对角线**（显著性不必严格，肉眼能看见差即可）——验证 specialist 效应
-3. **mixed 行各 cell 介于对应 specialist 对角线与该列其它非对角线之间**——验证混训权衡
+2. **对角线 > 同行非对角线**（肉眼能看见差即可）——验证 specialist 效应
+3. **Mixed 行各 cell 介于对应 specialist 对角线与该列其它非对角线之间**——验证混训权衡
 4. 对 demo1 的遗留问题 #2（acc_0~acc_6 丢失）通过 `--report-to tensorboard` 彻底修复
+5. **离线 α_k 产出正确的 per-token accept rate**，揭示 demo1 `train/acc_i` 的虚高幅度
+6. **Sanity check 通过**：α_k cond → 理论 accept_length 与 bench 报告差 < 5%
 
 ---
 
 ## 10. 最终决策记录
 
 | 决策点 | 选择 | 备注 |
-|-------|-----|------|
-| 训练 domain 数量 | **β：5 specialist + mixed = 6 runs** | 用足 onlinesd 原生 5 domain，保证矩阵每列都有 in-distribution 对角线 |
-| 外部 benchmark (MT-Bench/GSM8K/MATH-500) | **不加** | 本实验换的只是数据集、不是框架，无需跨 demo 对比；纯内部 onlinesd test 口径最干净 |
-| Bench checkpoint 粒度 | **X：最终 ckpt only** | 矩阵关心收敛态；training dynamics 靠 tensorboard |
-| Mixed 构造 | **等比采样 60K × 5 → concat → shuffle (seed=42)** | 5 domain 均权重，总 300K 控制在可接受训练时长 |
-| Epochs | **2** | 跨 6 runs 控 compute 预算在 ~14h |
-| 各列 eval split | test 为主，finance 用 eval | 尊重 onlinesd 原生命名，不强制统一 |
+|-------|------|------|
+| 训练规模 | **N=50K per specialist**（子采样） | 50K × 6ep = 300K seen ≈ demo1 42%，compute 对称 |
+| Mixed 构造 | **50K 等比采样 (10K × 5)**，compute 与 specialist 对称 | 不是 5×50K=250K |
+| Epochs | **6** | 匹配 demo1 epoch 设定，50K 下不会过拟合 |
+| Checkpoint 保存 | **每 epoch 存 1 个**（bench 只用 final，中间 crash 保护） | ~80MB/ckpt × 6 × 6 runs = 3GB |
+| Per-token accept rate | **离线 α_k 脚本，双指标 (uncond + cond) + sanity check** | Option B（中等开销），修复 demo1 bug |
+| Seed | **42 全局固定** | init + data shuffle + sampling，isolate domain 变量 |
+| Bootstrap CI | **在 eval prompt 上子采样算 95% CI** | 零额外训练成本，抵消单 seed 指控 |
+| 外部 benchmark | **不加** | 纯内部 onlinesd test 口径最干净 |
+
+---
+
+## 11. Limitations
+
+1. **单 seed (seed=42)**：单次实验结果可能受随机性影响。缓解措施：(a) 固定 seed 实际上增加严谨性——isolate data-domain 的影响、排除 init 随机性；(b) per-cell bootstrap CI 提供置信区间；(c) 扩展至 3 seed 只需 12 个额外 run × 2.3h = 28h，脚本已准备好随时扩展
+2. **Commonsense MCQ 特性**：回答极短，accept_length 天花板低，不是 bug，分析需 per-column normalize
+3. **Finance 单源**：对角线优势可能虚高（过拟合到 Finance Alpaca 单源风格），解读需 caveat
+4. **Math 分布差异**：demo2 math (Math Dataset 68% + DeepScaleR 27% + GSM8K 5%) ≠ demo1 math benchmark (MATH-500 / GSM8K)，within-onlinesd 实验不受影响但跨 demo 不可直接对比
+5. **System role 处理**：部分样本有 system role，SpecForge 的 qwen chat template 已支持（demo1 ShareGPT 里也有），不需要改代码
+
+---
+
+## 12. 补充技术细节
+
+### 12.1 train.sh 关键参数确认
+
+```bash
+# 需要确认 train_eagle3.py 是否暴露 --seed 参数
+# 如不暴露，需要小改以支持 seed=42
+
+python scripts/train_eagle3.py \
+  --target-model Qwen/Qwen3-4B \
+  --train-data cache/dataset/onlinesd_${DOMAIN}_50k.jsonl \
+  --output-dir experiments/draft-demo2/checkpoints/${DOMAIN} \
+  --batch-size 2 \
+  --num-epochs 6 \
+  --learning-rate 1e-4 \
+  --weight-decay 0.01 \
+  --warmup-ratio 0.03 \
+  --max-length 4096 \
+  --ttt-length 7 \
+  --max-grad-norm 0.5 \
+  --chat-template qwen \
+  --tp-size 1 \
+  --target-model-backend sglang \
+  --report-to tensorboard \
+  --save-interval 3125 \
+  --seed 42
+```
+
+### 12.2 bench 数据格式转换
+
+onlinesd 的 `{id, conversations}` → sglang bench 需要的格式。需要写一个小 adapter（在 `prepare_data.py` 中处理），参照 demo1 `bench_all.sh` 的喂数据方式。
+
+### 12.3 `train/acc` 日志标签
+
+Tensorboard 的 `train/acc_0..6` 保留（作 training diagnostic），但本文档明确：**不用于跨 domain 比较，跨 domain 用离线 α_k**。
