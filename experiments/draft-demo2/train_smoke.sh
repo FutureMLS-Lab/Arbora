@@ -3,7 +3,7 @@
 #SBATCH --account=hmt03
 #SBATCH --partition=h200
 #SBATCH --nodes=1
-#SBATCH --nodelist=gpuh2001
+#SBATCH --nodelist=gpuh2002
 #SBATCH --gres=gpu:8
 #SBATCH --cpus-per-task=92
 #SBATCH --mem=1000G
