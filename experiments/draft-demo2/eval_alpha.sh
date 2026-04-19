@@ -38,7 +38,11 @@ TRAIN_DOMAINS=(chat code commonsense finance math mixed)
 EVAL_DOMAINS=(chat code commonsense finance math)
 NUM_GPUS=$(nvidia-smi --query-gpu=name --format=csv,noheader | wc -l)
 
-# Per-domain prompt counts (matches eval split sizes in plan §2.3).
+# Per-domain α_k prompt counts — deliberately fixed to 200 per domain
+# (NOT the full eval-split sizes from plan §2.3 of 200/364/400/200/400) so
+# every α_k cell uses a comparable sample budget. When doing the sanity check
+# against bench accept_length, note that bench uses the full split sizes
+# (200/364/400/200/400) — the two metrics share the first 200 prompts only.
 declare -A NPROMPTS=(
     [chat]=200
     [code]=200

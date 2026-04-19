@@ -63,14 +63,26 @@ from specforge.modeling.target import get_eagle3_target_model
 
 
 def load_prompts(path: str, num_prompts: int):
+    """Extract first user turn per sample — matches benchmarks/benchmarker/
+    onlinesd.py semantics: prefer role='user', fall back to first non-system
+    turn if none. Keeps α_k prompts one-to-one with the bench prompt set."""
     prompts = []
     with open(path) as f:
         for line in f:
             row = json.loads(line)
-            for turn in row.get("conversations", []):
+            convs = row.get("conversations", [])
+            picked = None
+            for turn in convs:
                 if turn.get("role") == "user":
-                    prompts.append(turn.get("content", ""))
+                    picked = turn.get("content", "")
                     break
+            if picked is None:
+                for turn in convs:
+                    if turn.get("role") != "system":
+                        picked = turn.get("content", "")
+                        break
+            if picked:
+                prompts.append(picked)
             if len(prompts) >= num_prompts:
                 break
     return prompts

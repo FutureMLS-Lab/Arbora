@@ -334,7 +334,7 @@ alpha_k_cond   = cond_match[k]   / cond_total[k]
 python experiments/draft-demo2/prepare_data.py
 # 下载 onlinesd，子采样 50K per domain (seed=42)
 # 产出：cache/dataset/onlinesd_{chat,code,commonsense,finance,math,mixed}_50k.jsonl
-# 以及：cache/dataset/onlinesd_{chat,code,commonsense,finance,math}_eval.jsonl
+# 以及：cache/dataset/onlinesd_eval_{chat,code,commonsense,finance,math}.jsonl
 ```
 
 ### Step 1: 6 个训练 runs（串行提交）
@@ -357,7 +357,7 @@ done
 ```bash
 sbatch experiments/draft-demo2/bench_matrix.sh
 # 内部 6 个 final ckpt × 5 eval domain loop
-# 写入 experiments/draft-demo2/results/matrix.jsonl
+# 写入 experiments/draft-demo2/results/matrix/train_<row>_results_<ts>.jsonl
 ```
 
 ### Step 3: α_k 离线测量
@@ -365,7 +365,7 @@ sbatch experiments/draft-demo2/bench_matrix.sh
 ```bash
 sbatch experiments/draft-demo2/eval_alpha.sh
 # 内部 6 ckpt × 5 eval domain loop
-# 产出 experiments/draft-demo2/results/alpha_k.jsonl
+# 产出 experiments/draft-demo2/results/alpha_k/<train>__<eval>.json
 # 包含 uncond + cond 双指标 + sanity check vs bench accept_length
 ```
 
@@ -373,16 +373,21 @@ sbatch experiments/draft-demo2/eval_alpha.sh
 
 ```bash
 python experiments/draft-demo2/analysis/build_matrix.py \
-  experiments/draft-demo2/results/ \
-  --out experiments/draft-demo2/figures/matrix.png
+  experiments/draft-demo2/results/matrix \
+  --out experiments/draft-demo2/figures/matrix.png \
+  --csv experiments/draft-demo2/figures/matrix.csv
 
 python experiments/draft-demo2/analysis/diag_vs_offdiag.py \
-  experiments/draft-demo2/results/matrix.jsonl
+  experiments/draft-demo2/results/matrix \
+  --out-dir experiments/draft-demo2/figures
 
 python experiments/draft-demo2/analysis/alpha_k_analysis.py \
-  experiments/draft-demo2/results/alpha_k.jsonl \
-  --bootstrap-ci 95
+  experiments/draft-demo2/results/alpha_k \
+  --bench-dir experiments/draft-demo2/results/matrix \
+  --out-dir experiments/draft-demo2/figures
 ```
+
+> 注：§13 里是同一组命令（更完整、带时间估计）。以 §13 为准。
 
 ### 产出文件
 
