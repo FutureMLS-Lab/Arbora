@@ -1,0 +1,179 @@
+"""α_k analysis for draft-demo2 (plan §7.3).
+
+Loads ./experiments/draft-demo2/results/alpha_k/<train>__<eval>.json files,
+produces:
+  alpha_k_uncond.png  — unconditional α_k decay curves per (train, eval)
+  alpha_k_cond.png    — conditional α_k decay curves (same layout)
+  alpha_k_sanity.csv  — per-cell table comparing theoretical vs bench accept_length
+  bootstrap_ci.png    — per-cell 95% CI error bars on conditional α_k
+
+Usage:
+  python experiments/draft-demo2/analysis/alpha_k_analysis.py \\
+      experiments/draft-demo2/results/alpha_k \\
+      --bench-dir experiments/draft-demo2/results/matrix \\
+      --out-dir experiments/draft-demo2/figures
+"""
+
+import argparse
+import csv
+import json
+from pathlib import Path
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+
+TRAIN_ORDER = ["chat", "code", "commonsense", "finance", "math", "mixed"]
+EVAL_ORDER = ["chat", "code", "commonsense", "finance", "math"]
+
+
+def load_alpha_cells(alpha_dir: Path):
+    cells = {}  # {(train, eval): dict}
+    for p in sorted(alpha_dir.glob("*__*.json")):
+        with p.open() as f:
+            d = json.load(f)
+        cells[(d["train_domain"], d["eval_domain"])] = d
+    return cells
+
+
+def load_bench_accept_lengths(bench_dir: Path):
+    """Re-use build_matrix to read sglang-reported accept_length for each cell."""
+    from build_matrix import build_matrix, load_results  # type: ignore
+
+    m = build_matrix(load_results(bench_dir))
+    out = {}
+    for i, t in enumerate(TRAIN_ORDER):
+        for j, e in enumerate(EVAL_ORDER):
+            v = m[i, j]
+            if not np.isnan(v):
+                out[(t, e)] = v
+    return out
+
+
+def plot_alpha_curves(cells, key: str, out_path: Path, title: str):
+    """6 rows × 5 cols small-multiples of α_k decay."""
+    nrows, ncols = len(TRAIN_ORDER), len(EVAL_ORDER)
+    fig, axes = plt.subplots(nrows, ncols, figsize=(3 * ncols, 2.2 * nrows),
+                             sharex=True, sharey=True)
+    for i, t in enumerate(TRAIN_ORDER):
+        for j, e in enumerate(EVAL_ORDER):
+            ax = axes[i, j]
+            c = cells.get((t, e))
+            if c is not None:
+                ys = [v for v in c[key] if v is not None]
+                xs = list(range(len(ys)))
+                ax.plot(xs, ys, marker="o", color="#2563eb")
+                ax.set_ylim(0, 1)
+            if i == 0:
+                ax.set_title(e)
+            if j == 0:
+                ax.set_ylabel(t, rotation=0, ha="right", va="center")
+            ax.grid(True, linestyle="--", alpha=0.4)
+    fig.suptitle(title, y=1.0)
+    fig.supxlabel("k (position in draft chain)")
+    fig.tight_layout()
+    fig.savefig(out_path)
+    plt.close(fig)
+
+
+def write_sanity_csv(cells, bench_al, out_path: Path):
+    with out_path.open("w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow([
+            "train", "eval", "theoretical_AL", "bench_AL",
+            "abs_diff", "rel_diff_pct", "n_positions",
+        ])
+        for (t, e), c in sorted(cells.items()):
+            theo = c.get("theoretical_accept_length")
+            bench = bench_al.get((t, e))
+            if theo is None or bench is None:
+                w.writerow([t, e, theo, bench, "", "", c.get("n_positions")])
+                continue
+            diff = theo - bench
+            rel = 100 * diff / bench if bench else 0.0
+            w.writerow([t, e, f"{theo:.4f}", f"{bench:.4f}",
+                        f"{diff:+.4f}", f"{rel:+.2f}",
+                        c.get("n_positions")])
+
+
+def plot_bootstrap(cells, out_path: Path, K: int = 7):
+    """Show cond α_k mean + coarse CI (binomial) per cell as a small-multiples."""
+    nrows, ncols = len(TRAIN_ORDER), len(EVAL_ORDER)
+    fig, axes = plt.subplots(nrows, ncols, figsize=(3 * ncols, 2.2 * nrows),
+                             sharex=True, sharey=True)
+    for i, t in enumerate(TRAIN_ORDER):
+        for j, e in enumerate(EVAL_ORDER):
+            ax = axes[i, j]
+            c = cells.get((t, e))
+            if c is None:
+                pass
+            else:
+                alphas = c["alpha_k_cond"]
+                totals = c["alpha_k_cond_totals"]
+                xs, ys, lo, hi = [], [], [], []
+                for k in range(min(K, len(alphas))):
+                    a, n = alphas[k], totals[k]
+                    if a is None or n == 0:
+                        continue
+                    # Wilson-ish 95% CI for binomial proportion
+                    se = np.sqrt(max(a * (1 - a), 1e-8) / n)
+                    xs.append(k); ys.append(a)
+                    lo.append(max(0.0, a - 1.96 * se))
+                    hi.append(min(1.0, a + 1.96 * se))
+                if xs:
+                    ax.errorbar(xs, ys,
+                                yerr=[np.array(ys) - np.array(lo),
+                                      np.array(hi) - np.array(ys)],
+                                fmt="o-", color="#16a34a", capsize=3)
+                    ax.set_ylim(0, 1)
+            if i == 0:
+                ax.set_title(e)
+            if j == 0:
+                ax.set_ylabel(t, rotation=0, ha="right", va="center")
+            ax.grid(True, linestyle="--", alpha=0.4)
+    fig.suptitle("cond α_k with 95% CI (per cell)")
+    fig.supxlabel("k")
+    fig.tight_layout()
+    fig.savefig(out_path)
+    plt.close(fig)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("alpha_dir", help="dir containing <train>__<eval>.json files")
+    ap.add_argument("--bench-dir",
+                    default="experiments/draft-demo2/results/matrix",
+                    help="dir with bench_eagle3 JSONL results for sanity check")
+    ap.add_argument("--out-dir", default="experiments/draft-demo2/figures")
+    ap.add_argument("--bootstrap-ci", type=float, default=95,
+                    help="currently only 95 is used (binomial CI)")
+    args = ap.parse_args()
+
+    alpha_dir = Path(args.alpha_dir)
+    bench_dir = Path(args.bench_dir)
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    cells = load_alpha_cells(alpha_dir)
+    print(f"loaded {len(cells)} α_k cells from {alpha_dir}")
+
+    plot_alpha_curves(cells, "alpha_k_uncond",
+                      out_dir / "alpha_k_uncond.png",
+                      "Unconditional α_k decay per (train, eval)")
+    plot_alpha_curves(cells, "alpha_k_cond",
+                      out_dir / "alpha_k_cond.png",
+                      "Conditional α_k decay per (train, eval)")
+    plot_bootstrap(cells, out_dir / "bootstrap_ci.png")
+
+    bench_al = load_bench_accept_lengths(bench_dir) if bench_dir.exists() else {}
+    write_sanity_csv(cells, bench_al, out_dir / "alpha_k_sanity.csv")
+
+    print(f"wrote {out_dir / 'alpha_k_uncond.png'}")
+    print(f"wrote {out_dir / 'alpha_k_cond.png'}")
+    print(f"wrote {out_dir / 'bootstrap_ci.png'}")
+    print(f"wrote {out_dir / 'alpha_k_sanity.csv'}")
+
+
+if __name__ == "__main__":
+    main()
