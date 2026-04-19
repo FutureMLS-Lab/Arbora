@@ -2,11 +2,11 @@
 #SBATCH --job-name=check-cuda
 #SBATCH --account=hmt03
 #SBATCH --partition=h200
+#SBATCH --nodelist=gpuh2002
 #SBATCH --gres=gpu:1
 #SBATCH --time=00:05:00
-#SBATCH --cpus-per-task=4
-#SBATCH --output=check_cuda_%j.log
-#SBATCH --error=check_cuda_%j.log
+#SBATCH --output=jobs/check_cuda_%j.log
+#SBATCH --error=jobs/check_cuda_%j.log
 
 eval "$(/data/home/chuyi2024/miniconda3/bin/conda shell.bash hook)"
 conda activate specforge
