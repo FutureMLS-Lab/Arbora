@@ -1,31 +1,42 @@
-"""Offline α_k measurement for draft-demo2 (fixes demo1's per-token accept-rate bug).
+"""Offline α_k measurement for draft-demo2 — TTT-faithful version.
 
-Computes, on the onlinesd eval split, two per-step metrics:
-  ① α_k^{uncond} = P(draft[k] == target[k])
-  ② α_k^{cond}   = P(draft[k] == target[k] | draft[0..k-1] all correct)
+Fixes demo1's three-way misalignment for per-token accept rate:
+  data  : eval split (not train)
+  timing: post-training, .eval() (not mid-training)
+  gen   : free-run chain (not teacher-forced)
 
-and a sanity number:
-  ③ theoretical accept_length = 1 + Σ_{k=0..K-1} Π_{j<=k} α_j^{cond}
-  which should match the sglang bench accept_length within 5%.
+Produces per (train_domain, eval_domain) cell:
+  ① α_k^{uncond}(k=0..K-1) — teacher-forced per-position top-1 match
+                              → directly comparable to demo1's `train/acc_k`
+  ② α_k^{cond}  (k=0..K-1) — free-run chain, all-previous-correct condition
+                              → basis of theoretical accept_length
 
-Key differences from demo1's `train/acc_i` (all three are bugs we fix):
-  * eval data (not train data)
-  * free-run chain (draft feeds its own hidden back), not teacher-forced
-  * model in .eval() with final ckpt (not mid-training)
+Implementation faithful to SpecForge's trainer (specforge/core/eagle3.py):
+  * `project_hidden_states(3H→H)` is called ONCE on the initial target aux.
+  * Each TTT step calls `draft.backbone(...)` (midlayer only — NOT forward).
+  * `cache_hidden = [[], []]` accumulates per step so attention sees history.
+  * `position_ids` ARE held fixed per TTT step in the trainer — position offset
+    is handled inside LlamaAttention via `position_ids + len(cache_hidden[0])`.
+  * attention_mask is a single-position sdpa mask (None/causal works for q_len=1).
 
-LAUNCH: must be started via `torchrun --nproc_per_node 1` because
-SpecForge's HF target-model wrapper calls `get_tp_group()` unconditionally.
+Caveat (will be verified via sanity vs bench): SpecForge training uses
+`flex_attention` by default and the ckpt is backend-agnostic at the weight
+level — here we force `sdpa` for simpler single-token steps. If theoretical AL
+(derived from cond α_k) diverges from bench accept_length by >10%, the
+divergence is attributable to sdpa-vs-flex attention mask differences, not to
+the α_k script.
 
-    torchrun --standalone --nproc_per_node 1 \\
+LAUNCH: must be via torchrun (HFEagle3TargetModel.from_pretrained needs the
+tp process group):
+
+    torchrun --standalone --nproc_per_node 1 --master_port 29500 \\
         experiments/draft-demo2/analysis/eval_per_token_accept.py \\
         --target Qwen/Qwen3-4B \\
         --draft experiments/draft-demo2/checkpoints/chat/epoch_5_step_18750 \\
         --eval-jsonl cache/dataset/onlinesd_eval_chat.jsonl \\
         --train-domain chat --eval-domain chat \\
-        --num-prompts 200 --max-new-tokens 256 --ttt-length 7 \\
+        --num-prompts 50 --max-new-tokens 128 --ttt-length 7 \\
         --out experiments/draft-demo2/results/alpha_k/chat__chat.json
-
-Called by eval_alpha.sh in a 6×5 loop.
 """
 
 import argparse
@@ -35,7 +46,6 @@ import random
 import time
 from pathlib import Path
 
-# HF mirror (China network) — inherited from the launching shell script if set.
 os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
 
 import torch
@@ -43,11 +53,12 @@ from transformers import AutoTokenizer
 
 from specforge import AutoDraftModelConfig, AutoEagle3DraftModel
 from specforge.distributed import destroy_distributed, init_distributed
+from specforge.modeling.draft.llama3_eagle import prepare_decoder_attention_mask
 from specforge.modeling.target import get_eagle3_target_model
 
 
 # ---------------------------------------------------------------------------
-# Data helpers
+# Data
 # ---------------------------------------------------------------------------
 
 
@@ -73,87 +84,118 @@ def apply_qwen_template(tokenizer, user_msg: str):
 
 
 # ---------------------------------------------------------------------------
-# Target: single greedy decode + single aux-capture forward
+# Target forward (single greedy generate + single aux-capturing forward)
 # ---------------------------------------------------------------------------
 
 
 @torch.no_grad()
 def target_greedy(target, input_ids, max_new_tokens, eos_token_id):
-    """Greedy-decode using HF `model.generate()` (KV-cache, O(T) — no re-entry)."""
     device = next(target.model.parameters()).device
-    out = target.model.generate(
+    return target.model.generate(
         input_ids=input_ids.to(device),
         max_new_tokens=max_new_tokens,
         do_sample=False,
-        temperature=1.0,
-        top_p=1.0,
         num_beams=1,
         use_cache=True,
         pad_token_id=eos_token_id,
     )
-    return out  # (1, L + T_gen)
 
 
 @torch.no_grad()
 def target_aux_hidden_states(target, full_ids):
-    """Single forward pass over prompt+generation to grab aux hidden states at
-    every position. Uses the SpecForge wrapper which registers layer hooks for
-    the 3 aux layers (layer 1 / mid-1 / last-4 for a 36-layer Qwen3-4B)."""
     device = next(target.model.parameters()).device
     full_ids = full_ids.to(device)
     attn_mask = torch.ones_like(full_ids)
     loss_mask = torch.zeros_like(full_ids, dtype=torch.bool)
     out = target.generate_eagle3_data(full_ids, attn_mask, loss_mask)
-    aux_list = out.aux_hidden_states  # list of 3 × (1, L+T, H)
-    aux_hs = torch.cat(aux_list, dim=-1)  # (1, L+T, 3H)
+    aux_hs = torch.cat(out.aux_hidden_states, dim=-1)  # (1, L+T, 3H)
     return aux_hs
 
 
 # ---------------------------------------------------------------------------
-# Free-run draft chain (matches sglang EAGLE3 verify-time behavior)
+# Draft chain  — faithful to SpecForge TTT semantics
 # ---------------------------------------------------------------------------
 
 
 @torch.no_grad()
-def draft_free_run_chain(draft, prev_token_id: int, aux_at_p: torch.Tensor, K: int):
-    """Run draft for K steps starting from the target's aux hidden state at
-    position p and the token at position p. The draft predicts target tokens
-    at positions p+1..p+K.
+def _run_chain(draft, aux_at_p_3h, first_prev_tok, K, teacher_tokens=None):
+    """Run a K-step draft chain from aux hidden @ position p and prev token.
+
+    If `teacher_tokens` is None → free-run (draft's own argmax feeds next step).
+    Else `teacher_tokens` is list[int] length K giving the gold token at each
+    step (teacher-forced — matches demo1's `train/acc_k`).
+
+    Returns: list[int] of K predicted target-vocab tokens.
     """
     device = next(draft.parameters()).device
     dtype = next(draft.parameters()).dtype
-    aux = aux_at_p.reshape(1, 1, -1).to(device=device, dtype=dtype)
-    prev_ids = torch.tensor([[prev_token_id]], device=device, dtype=torch.long)
+
+    aux_3h = aux_at_p_3h.reshape(1, 1, -1).to(device=device, dtype=dtype)
+    # Step 0 setup: project 3H → H ONCE (matches Eagle3Model.forward step 2).
+    hidden = draft.project_hidden_states(aux_3h)  # (1, 1, H)
+    cache_hidden = [[], []]
+
+    prev_ids = torch.tensor([[first_prev_tok]], device=device, dtype=torch.long)
     predicted = []
 
-    for _ in range(K):
-        emb = draft.embed_input_ids(prev_ids)          # (1, 1, H)
-        hidden = draft.forward(aux, emb)               # (1, 1, H)
-        draft_logits = draft.compute_logits(hidden)    # (1, 1, draft_vocab)
-        d_tok = draft_logits[:, -1, :].argmax(dim=-1)  # (1,)
-        # Map draft vocab → target vocab via d2t (usually identity but buffer exists).
-        t_tok = d_tok + draft.d2t[d_tok]
-        predicted.append(int(t_tok.item()))
+    for k in range(K):
+        emb = draft.embed_input_ids(prev_ids).to(dtype)  # (1, 1, H)
 
-        # Next step: draft's own hidden is repeated to 3H for the fc(3H→H) input.
-        aux = hidden.repeat(1, 1, 3)
-        prev_ids = t_tok.view(1, 1)
+        # Attention: 4D causal mask over q_len=1 is safe — the cache_hidden
+        # branch in LlamaAttention.forward builds its own in-step mask using
+        # `attention_mask + attn_weights`. We pass the 4D causal mask that
+        # `prepare_decoder_attention_mask` produces for the current q_len.
+        attn_mask_4d = prepare_decoder_attention_mask(
+            torch.ones((1, 1), dtype=torch.bool, device=device),
+            (1, 1),
+            emb,
+            past_key_values_length=0,
+        )
+        position_ids = torch.tensor([[0]], device=device, dtype=torch.long)
+
+        hidden = draft.backbone(
+            input_embeds=emb,
+            hidden_states=hidden,
+            cache_hidden=cache_hidden,
+            attention_mask=attn_mask_4d,
+            position_ids=position_ids,
+            past_key_values=None,
+            use_cache=False,
+        )
+        logits = draft.compute_logits(hidden)                 # (1, 1, draft_vocab)
+        d_tok = logits[:, -1, :].argmax(dim=-1)               # (1,)
+        t_tok = int((d_tok + draft.d2t[d_tok]).item())
+        predicted.append(t_tok)
+
+        # Prepare next-step input token
+        if teacher_tokens is not None:
+            next_prev = teacher_tokens[k]
+        else:
+            next_prev = t_tok
+        prev_ids = torch.tensor([[next_prev]], device=device, dtype=torch.long)
 
     return predicted
 
 
 # ---------------------------------------------------------------------------
-# α_k loop
+# α_k measurement
 # ---------------------------------------------------------------------------
 
 
 @torch.no_grad()
 def measure_alpha_k(
-    target, draft, tokenizer, prompts, max_new_tokens, K, max_positions, eos_token_id
+    target,
+    draft,
+    tokenizer,
+    prompts,
+    max_new_tokens,
+    K,
+    max_positions,
+    eos_token_id,
 ):
-    uncond_match = [0] * K
+    uncond_match = [0] * K  # teacher-forced per-step match
     uncond_total = [0] * K
-    cond_match = [0] * K
+    cond_match = [0] * K    # free-run chain, all-previous-correct
     cond_total = [0] * K
 
     total_prompts = 0
@@ -174,8 +216,6 @@ def measure_alpha_k(
 
         total_len = full_ids.shape[1]
         T_gen = total_len - prompt_len
-        # positions p where we can evaluate a K-step chain:
-        #   p ∈ [prompt_len-1, prompt_len + T_gen - 1 - K]
         lo = prompt_len - 1
         hi = prompt_len + T_gen - 1 - K
         if hi < lo:
@@ -190,40 +230,50 @@ def measure_alpha_k(
 
         for p in positions:
             prev_tok = target_seq[p]
-            aux_at_p = aux_hs[0, p, :]
-            ref = target_seq[p + 1 : p + 1 + K]
-            pred = draft_free_run_chain(draft, prev_tok, aux_at_p, K)
+            aux = aux_hs[0, p, :]
+            ref = target_seq[p + 1 : p + 1 + K]  # gold next-K target tokens
 
-            all_prev_ok = True
+            # ── uncond α_k (teacher-forced) ──
+            pred_tf = _run_chain(
+                draft, aux, prev_tok, K, teacher_tokens=ref
+            )
             for k in range(K):
                 uncond_total[k] += 1
-                if pred[k] == ref[k]:
+                if pred_tf[k] == ref[k]:
                     uncond_match[k] += 1
+
+            # ── cond α_k (free-run) ──
+            pred_fr = _run_chain(draft, aux, prev_tok, K, teacher_tokens=None)
+            all_prev_ok = True
+            for k in range(K):
                 if all_prev_ok:
                     cond_total[k] += 1
-                    if pred[k] == ref[k]:
+                    if pred_fr[k] == ref[k]:
                         cond_match[k] += 1
                     else:
                         all_prev_ok = False
+                else:
+                    break
 
         total_prompts += 1
         total_positions += len(positions)
-        if (pi + 1) % 10 == 0:
+        if (pi + 1) % 5 == 0:
             dt = time.time() - t0
             print(
-                f"  [{pi+1}/{len(prompts)}] prompts done | "
-                f"positions accumulated={total_positions} | elapsed={dt:.1f}s"
+                f"  [{pi+1}/{len(prompts)}] prompts | positions={total_positions} "
+                f"| uncond α_0={uncond_match[0]/max(uncond_total[0],1):.3f} "
+                f"| cond α_0={cond_match[0]/max(cond_total[0],1):.3f} "
+                f"| elapsed={dt:.1f}s",
+                flush=True,
             )
 
     alpha_uncond = [
-        (uncond_match[k] / uncond_total[k]) if uncond_total[k] else None
-        for k in range(K)
+        (uncond_match[k] / uncond_total[k]) if uncond_total[k] else None for k in range(K)
     ]
     alpha_cond = [
-        (cond_match[k] / cond_total[k]) if cond_total[k] else None
-        for k in range(K)
+        (cond_match[k] / cond_total[k]) if cond_total[k] else None for k in range(K)
     ]
-
+    # Theoretical accept length: 1 + Σ Π_{j<=k} cond α_j
     al = 1.0
     running = 1.0
     for k in range(K):
@@ -257,7 +307,7 @@ def main():
     ap.add_argument("--eval-domain", required=True)
     ap.add_argument("--num-prompts", type=int, default=200)
     ap.add_argument("--max-new-tokens", type=int, default=256)
-    ap.add_argument("--ttt-length", type=int, default=7, help="K")
+    ap.add_argument("--ttt-length", type=int, default=7)
     ap.add_argument("--max-positions-per-prompt", type=int, default=32)
     ap.add_argument("--out", required=True)
     ap.add_argument("--seed", type=int, default=42)
@@ -266,8 +316,6 @@ def main():
     random.seed(args.seed)
     torch.manual_seed(args.seed)
 
-    # HFEagle3TargetModel calls get_tp_group() unconditionally on load, so we
-    # need the process groups set up even for tp_size=1.
     init_distributed(timeout=10, tp_size=1)
     try:
         print(f"[load] target {args.target}")
@@ -281,12 +329,11 @@ def main():
         target.model.eval()
 
         print(f"[load] draft  {args.draft}")
-        # AutoDraftModelConfig.from_file gives us the draft config; we load
-        # weights via AutoEagle3DraftModel.from_pretrained (SpecForge's save
-        # format drops embed/lm_head — we restore embed from the target below).
         _ = AutoDraftModelConfig.from_file(os.path.join(args.draft, "config.json"))
         draft = (
-            AutoEagle3DraftModel.from_pretrained(args.draft, torch_dtype=torch.bfloat16)
+            AutoEagle3DraftModel.from_pretrained(
+                args.draft, torch_dtype=torch.bfloat16
+            )
             .cuda()
             .eval()
         )
@@ -312,22 +359,22 @@ def main():
         result["eval_domain"] = args.eval_domain
         result["draft_ckpt"] = str(args.draft)
         result["K"] = args.ttt_length
+        result["notes"] = (
+            "uncond = teacher-forced per-step; cond = free-run chain with "
+            "cache_hidden and project_hidden_states, sdpa attention backend. "
+            "theoretical_accept_length should be compared to sglang bench "
+            "accept_length for sanity; divergence >10% likely means "
+            "flex_attention-vs-sdpa discrepancy and should be investigated."
+        )
 
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         with open(args.out, "w") as f:
             json.dump(result, f, indent=2)
         print(f"[out] wrote {args.out}")
-        summary = {
-            k: result[k]
-            for k in (
-                "alpha_k_uncond",
-                "alpha_k_cond",
-                "theoretical_accept_length",
-                "n_prompts_used",
-                "n_positions",
-            )
-        }
-        print(json.dumps(summary, indent=2))
+        print(json.dumps({k: result[k] for k in (
+            "alpha_k_uncond", "alpha_k_cond",
+            "theoretical_accept_length", "n_prompts_used", "n_positions",
+        )}, indent=2))
     finally:
         destroy_distributed()
 

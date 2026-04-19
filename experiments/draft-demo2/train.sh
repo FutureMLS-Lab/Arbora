@@ -95,7 +95,6 @@ torchrun --standalone --nproc_per_node 8 scripts/train_eagle3.py \
     --ttt-length 7 \
     --chat-template qwen \
     --cache-dir ./cache \
-    --cache-key "onlinesd_${DOMAIN}_50k" \
     --embedding-key model.embed_tokens.weight \
     --tp-size 1 \
     --target-model-backend sglang \

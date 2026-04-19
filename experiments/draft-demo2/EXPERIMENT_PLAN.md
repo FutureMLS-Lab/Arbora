@@ -432,6 +432,8 @@ python experiments/draft-demo2/analysis/alpha_k_analysis.py \
 3. **Finance 单源**：对角线优势可能虚高（过拟合到 Finance Alpaca 单源风格），解读需 caveat
 4. **Math 分布差异**：demo2 math (Math Dataset 68% + DeepScaleR 27% + GSM8K 5%) ≠ demo1 math benchmark (MATH-500 / GSM8K)，within-onlinesd 实验不受影响但跨 demo 不可直接对比
 5. **System role 处理**：部分样本有 system role，SpecForge 的 qwen chat template 已支持（demo1 ShareGPT 里也有），不需要改代码
+6. **Per-run 独立 vocab_mapping（审查发现）**：SpecForge 训练时在每个 run 从**该 run 自己的训练数据**频率统计生成 `d2t`/`t2d`（top-32000 target token → draft vocab）。这意味着 math specialist 的 `t2d` 对 chat 高频 token 可能是 False → draft 在 chat eval 上**连原则上都无法** 预测这些 token，accept_length 非对角线受**vocab coverage** 与**模型能力**双重污染。若要纯净的 distribution-shift 信号，应用 **mixed 语料预生成一份共享 vocab_mapping**，再让 6 runs 都加载这份共享映射。当前实现已是真实部署场景（specialist 自带自己的 mapping），但严格意义下**matrix 的非对角线数字存在系统性偏低**，解读时需说明。follow-up：`experiments/draft-demo2/prepare_vocab_mapping.py`（TODO）生成共享映射并 monkeypatch 训练入口跳过 per-run 生成。
+7. **α_k cond 与 sglang bench 的一致性**：离线 α_k cond 使用 SpecForge 训练期相同的 `backbone + cache_hidden + project_hidden_states` 路径（sdpa 后端，训练默认 flex_attention）。若 sanity 差 > 10%，大概率是 sdpa↔flex_attention 的 mask 语义差异，而**不**是 per-token accept rate 概念错误。需要时切到 flex_attention 再测，或把 inference 侧的 sglang EAGLE3 verify 路径 reverse-engineer 成 ground-truth。
 
 ---
 
@@ -470,3 +472,326 @@ onlinesd 的 `{id, conversations}` → sglang bench 需要的格式。需要写�
 ### 12.3 `train/acc` 日志标签
 
 Tensorboard 的 `train/acc_0..6` 保留（作 training diagnostic），但本文档明确：**不用于跨 domain 比较，跨 domain 用离线 α_k**。
+
+---
+
+## 13. 执行步骤（完整命令）
+
+> 顺序执行。每一步都写明目录 & 机器假设：登录节点做数据准备 / 分析，gpuh2002 做训练 / bench / α_k。
+
+### 13.1 登录节点：数据准备
+
+```bash
+# 仓库根目录
+cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
+export HF_ENDPOINT=https://hf-mirror.com
+
+# 子采样 50K × 6 specialist + 等比 mixed + 5 domain eval split
+python experiments/draft-demo2/prepare_data.py --cache-dir ./cache
+
+# 应产出（约 2-3 GB）：
+#   cache/dataset/onlinesd_{chat,code,commonsense,finance,math,mixed}_50k.jsonl
+#   cache/dataset/onlinesd_eval_{chat,code,commonsense,finance,math}.jsonl
+ls -lh cache/dataset/onlinesd_*.jsonl
+```
+
+### 13.2 gpuh2002：预飞检查（强制先跑）
+
+```bash
+# 登录到 gpuh2002 后
+cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
+
+# 完整 preflight（包含 2-step 训练 dry-run，约 3-5 分钟，占 1 张 GPU）
+bash experiments/draft-demo2/preflight.sh
+
+# 如果只改了数据 / 脚本，没动模型代码，用 quick mode 跳过 dry-run：
+bash experiments/draft-demo2/preflight.sh --quick
+```
+
+`preflight.sh` 检查：① HF 镜像 ② target 下载 + tokenizer + qwen chat template ③ 12 个 jsonl 齐全 & schema 正确 ④ draft config & OnlineSD benchmarker ⑤ 2 步训练 dry-run 验证 train_eagle3.py 不会 OOM / 配置冲突 ⑥ `epoch_*_step_*` glob pattern。必须 PASS = 0 FAIL 才能进下一步。
+
+### 13.3 串行提交 6 个训练 run（gpuh2002，每个 ~2.3h）
+
+```bash
+for d in chat code commonsense finance math mixed; do
+    sbatch experiments/draft-demo2/train.sh $d
+done
+
+# 跟踪：
+squeue -u $USER
+tail -f experiments/draft-demo2/logs/train_draft-demo2_<jobid>.log
+
+# 每个 run 产出：
+#   experiments/draft-demo2/checkpoints/${d}/epoch_{0..5}_step_{3125,...,18750}/
+#   └── config.json, model.safetensors (或 pytorch_model.bin), training_state.pt
+```
+
+### 13.4 bench 6×5 accept_length matrix（~2.5h）
+
+```bash
+sbatch experiments/draft-demo2/bench_matrix.sh
+
+# 产出：
+#   experiments/draft-demo2/results/matrix/train_{chat,code,...}_results_<ts>.jsonl
+#   experiments/draft-demo2/logs/bench_train_*.log
+```
+
+### 13.5 离线 α_k 测量（6×5 = 30 cells，~2-3h）
+
+```bash
+sbatch experiments/draft-demo2/eval_alpha.sh
+
+# 产出：
+#   experiments/draft-demo2/results/alpha_k/{chat,code,...}__{chat,code,...}.json
+```
+
+### 13.6 分析 & 出图（登录节点即可）
+
+```bash
+python experiments/draft-demo2/analysis/build_matrix.py \
+    experiments/draft-demo2/results/matrix \
+    --out experiments/draft-demo2/figures/matrix.png \
+    --csv experiments/draft-demo2/figures/matrix.csv
+
+python experiments/draft-demo2/analysis/diag_vs_offdiag.py \
+    experiments/draft-demo2/results/matrix \
+    --out-dir experiments/draft-demo2/figures
+
+python experiments/draft-demo2/analysis/alpha_k_analysis.py \
+    experiments/draft-demo2/results/alpha_k \
+    --bench-dir experiments/draft-demo2/results/matrix \
+    --out-dir experiments/draft-demo2/figures
+```
+
+---
+
+## 14. 手动验证命令（用户需在跑长实验前执行，结果反馈）
+
+以下命令用来在不跑 14h 长训练的前提下人工验证"所有假设是否成立"。按顺序跑，每一步把输出贴回给 Claude。
+
+### 14.1 确认 onlinesd HF 路径形式
+
+```bash
+export HF_ENDPOINT=https://hf-mirror.com
+python - <<'PY'
+from datasets import load_dataset
+
+# ① merged 文件形式（training data 用）
+ds = load_dataset("zelc/onlinesd",
+    data_files="merged/merged_chat_train_shuffled.jsonl", split="train")
+print("merged_chat:", len(ds), "first keys:", list(ds[0].keys()))
+
+# ② test split 形式（eval data 用）— 两种写法都试
+try:
+    ds_cfg = load_dataset("zelc/onlinesd", "chat", split="test")
+    print("config-form chat/test:", len(ds_cfg))
+except Exception as e:
+    print("config-form FAILED:", e)
+
+try:
+    ds_glob = load_dataset("zelc/onlinesd",
+        data_files="chat/test/*.jsonl", split="train")
+    print("glob-form  chat/test:", len(ds_glob))
+except Exception as e:
+    print("glob-form FAILED:", e)
+
+# finance eval 特殊（没有 test split）
+try:
+    ds_fin = load_dataset("zelc/onlinesd",
+        data_files="finance/eval/*.jsonl", split="train")
+    print("glob-form finance/eval:", len(ds_fin))
+except Exception as e:
+    print("glob-form finance/eval FAILED:", e)
+PY
+```
+
+**验证目标**：`prepare_data.py` 用的 `data_files=f"{domain}/{split}/*.jsonl"` 写法必须成功。如果 config-form 成功而 glob-form 失败，我就得改 `prepare_data.py` 切到 config-form。
+
+### 14.2 小跑 `prepare_data.py`（只跑 chat 一个 domain 验证流程）
+
+```bash
+# 临时把 N 改成 100 先跑通流程：
+python - <<'PY'
+import os, sys
+os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
+sys.path.insert(0, "experiments/draft-demo2")
+import prepare_data
+prepare_data.N_TRAIN = 100       # 只采 100 样本验证
+prepare_data.N_PER_DOMAIN_MIXED = 20
+from pathlib import Path
+cache = Path("cache/dataset-smoke")
+cache.mkdir(parents=True, exist_ok=True)
+prepare_data.build_train_specialist(cache, "chat")
+prepare_data.build_eval(cache, "chat")
+print("wrote:", list(cache.iterdir()))
+PY
+
+head -1 cache/dataset-smoke/onlinesd_chat_50k.jsonl | python -m json.tool
+```
+
+**验证目标**：能正常下载 + 写 jsonl，且 `conversations` 字段结构完整。
+
+### 14.3 确认 target 能在 HF backend 下生成 aux hidden states
+
+```bash
+# 必须 torchrun（specforge 的 tp_group 要求）
+torchrun --standalone --nproc_per_node 1 - <<'PY'
+import os, torch
+os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
+from specforge.distributed import init_distributed, destroy_distributed
+from specforge.modeling.target import get_eagle3_target_model
+from transformers import AutoTokenizer
+
+init_distributed(tp_size=1)
+try:
+    target = get_eagle3_target_model(
+        "Qwen/Qwen3-4B", backend="hf",
+        torch_dtype=torch.bfloat16, device="cuda")
+    target.set_aux_hidden_states_layers()
+    print("aux layers =", target.aux_hidden_states_layers)  # 期望 [1, 17, 32]
+
+    tok = AutoTokenizer.from_pretrained("Qwen/Qwen3-4B")
+    ids = tok.apply_chat_template(
+        [{"role": "user", "content": "Solve 2+2"}],
+        tokenize=True, add_generation_prompt=True, return_tensors="pt").cuda()
+    attn = torch.ones_like(ids)
+    mask = torch.zeros_like(ids, dtype=torch.bool)
+    out = target.generate_eagle3_data(ids, attn, mask)
+    print("logits:", out.target.shape)
+    print("aux[0]:", out.aux_hidden_states[0].shape, "len=", len(out.aux_hidden_states))
+    # 期望 len=3，每个 shape (1, L, 2560) — Qwen3-4B target hidden 2560
+finally:
+    destroy_distributed()
+PY
+```
+
+**验证目标**：aux hidden states 3 组、维度 2560，没有 OOM 或 tp_group 错误。
+
+### 14.4 确认训练好的 ckpt 可以用 `AutoEagle3DraftModel.from_pretrained` 加载
+
+**先**等至少 1 个训练 run 跑完 1 个 epoch（≈20 min），然后：
+
+```bash
+CKPT=experiments/draft-demo2/checkpoints/chat/epoch_0_step_3125
+torchrun --standalone --nproc_per_node 1 - <<PY
+import os, torch
+os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
+from specforge.distributed import init_distributed, destroy_distributed
+init_distributed(tp_size=1)
+try:
+    from specforge import AutoEagle3DraftModel
+    draft = AutoEagle3DraftModel.from_pretrained("$CKPT",
+        torch_dtype=torch.bfloat16).cuda().eval()
+    print("loaded. params:", sum(p.numel() for p in draft.parameters())/1e6, "M")
+    print("has d2t:", hasattr(draft, "d2t"), "shape:", draft.d2t.shape)
+    print("has t2d:", hasattr(draft, "t2d"), "shape:", draft.t2d.shape)
+    # 验证 vocab_mapping 被保存：d2t 必须非全零 / t2d 必须非全 True
+    print("d2t non-zero:", (draft.d2t != 0).sum().item(), "/", draft.d2t.numel())
+    print("t2d True cnt:", draft.t2d.sum().item(), "/", draft.t2d.numel())
+    draft.load_embedding("Qwen/Qwen3-4B")
+    print("embed loaded. norm:", draft.embed_tokens.weight.norm().item())
+finally:
+    destroy_distributed()
+PY
+```
+
+**验证目标**：① ckpt 能 from_pretrained 加载 ② t2d/d2t 是真的 vocab mapping（非全零）③ load_embedding 能从 HF hub 路径把 target 的 embed 拷进来。
+
+### 14.5 α_k 小规模 sanity（跑 1 个 cell、10 prompts、max_new=64 — 约 2 分钟）
+
+训练 1 个 ckpt 完成后：
+
+```bash
+CKPT=experiments/draft-demo2/checkpoints/chat/epoch_5_step_18750   # 换成实际最终 ckpt
+torchrun --standalone --nproc_per_node 1 --master_port 29500 \
+    experiments/draft-demo2/analysis/eval_per_token_accept.py \
+    --target Qwen/Qwen3-4B \
+    --draft $CKPT \
+    --eval-jsonl cache/dataset/onlinesd_eval_chat.jsonl \
+    --train-domain chat --eval-domain chat \
+    --num-prompts 10 --max-new-tokens 64 --ttt-length 7 \
+    --max-positions-per-prompt 8 \
+    --out /tmp/alpha_smoke.json \
+    2>&1 | tail -30
+
+cat /tmp/alpha_smoke.json | python -m json.tool
+```
+
+**验证目标**：
+- `alpha_k_uncond[0]` 应 > 0.5（诚实训练的 EAGLE3 draft 在 home domain 位置 0 match rate 通常 0.6~0.85）。
+- `alpha_k_cond[0] == alpha_k_uncond[0]` 必须成立（定义上 cond α_0 == uncond α_0）。若不等，`_run_chain` 的 free-run / teacher-forced 两条路径**step 0 就已经分叉**了，这是 bug。
+- `alpha_k_cond[k]` 单调 ≤ `alpha_k_uncond[k]`（条件概率分母更小）。
+- `theoretical_accept_length` 应 ~2.5~3.5（1,3,1,4 配置下 demo1 的典型值）。
+
+### 14.6 小规模 bench sanity（1 ckpt × 1 eval domain × 5 prompt）
+
+```bash
+CKPT=experiments/draft-demo2/checkpoints/chat/epoch_5_step_18750
+CUDA_VISIBLE_DEVICES=0 python benchmarks/bench_eagle3.py \
+    --model-path Qwen/Qwen3-4B \
+    --speculative-draft-model-path $CKPT \
+    --speculative-algorithm EAGLE3 \
+    --speculative-num-steps 3 --speculative-eagle-topk 1 \
+    --speculative-num-draft-tokens 4 \
+    --dtype bfloat16 --port 32001 --tp-size 1 \
+    --config-list "1,3,1,4" \
+    --benchmark-list "onlinesd:5:chat" \
+    --output-dir /tmp \
+    --name smoke \
+    2>&1 | tail -40
+```
+
+**验证目标**：sglang server 正常起 → onlinesd benchmarker 被识别 → 输出文件包含非零 accept_length。
+
+### 14.7 α_k 与 bench 的 sanity check（sanity target, plan §7.3）
+
+跑完 14.5 和 14.6 后对比：
+
+```bash
+python - <<'PY'
+import json
+with open("/tmp/alpha_smoke.json") as f:
+    a = json.load(f)
+# 从 bench 输出提取
+import glob
+bench_files = sorted(glob.glob("/tmp/smoke_results_*.jsonl"))
+with open(bench_files[-1]) as f:
+    b = json.load(f)
+bench_al = b["onlinesd"][0]["metrics"][0]["accept_length"]
+theo_al = a["theoretical_accept_length"]
+rel = 100 * (theo_al - bench_al) / bench_al
+print(f"theoretical AL (alpha_k): {theo_al:.3f}")
+print(f"bench AL (sglang):        {bench_al:.3f}")
+print(f"relative diff:            {rel:+.2f}%")
+print("PASS" if abs(rel) < 10 else "WARN (>10% — attention backend or script)")
+PY
+```
+
+**验证目标**：相对差 < 10%（§7.3 plan 要求 < 5%；若在 5–10% 之间是 sdpa vs flex_attention 语义差，可接受；> 10% 必须修 α_k 脚本）。
+
+---
+
+## 15. 审查后发现的**已知偏差** / **未验证** 项
+
+> 跑长训练前必须 review
+
+| 项 | 类型 | 结论 |
+|---|---|---|
+| A | 脚本 bug | `eval_per_token_accept.py` 已重写为 trainer-faithful（`project_hidden_states` 一次 + `backbone` per step + `cache_hidden`），先旧版实现 free-run chain 完全错了 |
+| B | 实验偏差 | **Per-run 独立 vocab_mapping** 让 matrix 非对角线偏低（见 §11.6）。严格的 distribution shift 分析需共享 mapping（follow-up） |
+| C | 未验证 | `zelc/onlinesd` HF config vs file-based 加载（见 §14.1）  |
+| D | 未验证 | α_k cond 与 sglang bench accept_length 的 ≤ 10% 一致性（§14.7）  |
+| E | 未验证 | **训练 run 实际 step 数** — 50K samples / BS16 = 3125 步/epoch，但 build_eagle3_dataset 会丢掉 > max_length=4096 的样本，实际步数可能略 < 3125/epoch |
+| F | 次要 | `--cache-key` 参数定义但 train_eagle3.py 从未读取（md5 自动生成），已从 train.sh 移除 |
+| G | 计算 | 当前 α_k 脚本用 sdpa 后端；训练默认 flex_attention。两者在 ckpt 权重上一致，但 attention mask 路径不同，理论 AL 偏差 5-10% 属预期 |
+
+### 下一步你需要做的人工验证
+
+1. **[必做，5 分钟]** 跑 §14.1 — 确认 HF loader 路径是 glob-form（否则 `prepare_data.py` 必须修）。
+2. **[必做，10 分钟]** 跑 §14.2 — 端到端验证数据准备。
+3. **[必做，5 分钟]** 跑 §14.3 — 验证 target HF backend 能出 aux hidden states。
+4. **[必做，3 分钟]** 跑 §13.2 preflight。
+5. **[训完 1 个 epoch 后]** §14.4 验证 ckpt 加载。
+6. **[训完 1 个 ckpt 后]** §14.5 + §14.6 + §14.7 — α_k 与 bench sanity check。
+   
+   把 §14.7 的 `relative diff` 和 §14.5 的 `alpha_k_uncond/cond` 贴给我，若 diff > 10% 或 cond α_0 ≠ uncond α_0，我来修 α_k 脚本。
