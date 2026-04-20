@@ -783,3 +783,20 @@ experiments/draft-demo2/
 
 ---
 
+
+## 18. Codex Review 响应（2026-04-20 夜）
+
+Codex 提了 5 条，我核查后结论：**没有影响当前运行中实验正确性的问题**，全部可推迟。
+
+| # | Codex 意见 | 复核结论 | 处理 |
+|---|---|---|---|
+| 1 | `position_ids=[[0]]` 和训练不等价 | **改判低**：训练 RoPE 覆盖 `[0..seq_len+K]`，推理用 `[0..K-1]` 是 in-distribution 子集；`LlamaForCausalLMEagle3.forward` 自己 q_len=1 也写 `position_ids=arange(0,1)` | 不改 |
+| 2 | α_k 用 HF backend，bench 用 sglang，跨 backend 比较含噪 | **改判中**：Qwen3-4B greedy 两端一致性通常 >95%；靠 sanity 差 <10% 验证，超了再调查 | §15 记为 caveat，sanity 后回头看 |
+| 3 | `generate_responses.py` 断点续跑 `id=None` 会误判 | 真 bug 但 onlinesd 所有行有 id，当前数据**触发不了** | 未来修 |
+| 4 | 跨脚本 prompt fallback 不一致 | 真 bug 但 onlinesd 每行都是 `[user, assistant]`，fallback **触发不了** | 未来修 |
+| 5 | `bench_all_ckpts.sh` `set -e` + `rc=$?` 分支拿不到 | 真问题但失败 cell 才触发；会静默丢 cell 不会整体挂 | 跑完核对 `ls matrix-all/ | wc -l == 36`；未来修 |
+
+**当前运行（73603 bench_all_ckpts + 73604 α_k）不停不改**。醒来按既定流程出图 + sanity。
+
+如果 sanity 的 |rel diff| > 10% → 回头调查 issue 1/2。
+如果 `matrix-all/` 文件数 < 36 → 就是 issue 5 静默丢了 cell，查 `bench_train_<缺的>_epoch_*.log`。
