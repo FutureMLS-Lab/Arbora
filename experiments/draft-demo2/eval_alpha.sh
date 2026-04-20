@@ -23,7 +23,11 @@ conda activate specforge
 export CUDA_HOME=/usr/local/cuda-12.8
 export PATH=$CUDA_HOME/bin:$PATH
 export HF_ENDPOINT=https://hf-mirror.com
-export HF_HUB_OFFLINE=${HF_HUB_OFFLINE:-0}
+# gpuh2002 can't resolve external DNS (blocks hf-mirror.com). Force offline —
+# all models already in local HF cache from training.
+export HF_HUB_OFFLINE=1
+export HF_DATASETS_OFFLINE=1
+export TRANSFORMERS_OFFLINE=1
 
 cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
 ROOT_DIR=$(pwd)
