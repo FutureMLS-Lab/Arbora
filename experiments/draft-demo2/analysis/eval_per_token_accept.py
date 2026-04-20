@@ -120,7 +120,12 @@ def target_aux_hidden_states(target, full_ids):
     attn_mask = torch.ones_like(full_ids)
     loss_mask = torch.zeros_like(full_ids, dtype=torch.bool)
     out = target.generate_eagle3_data(full_ids, attn_mask, loss_mask)
-    aux_hs = torch.cat(out.aux_hidden_states, dim=-1)  # (1, L+T, 3H)
+    # HF backend already concatenates the 3 aux layers into a single tensor
+    # and stores it on Eagle3TargetOutput.hidden_states (shape (1, L, 3H)).
+    # See specforge/modeling/target/eagle3_target_model.py
+    # HFEagle3TargetModel.generate_eagle3_data line 238-240 (torch.cat
+    # across last dim) and dataclass Eagle3TargetOutput at line 43-49.
+    aux_hs = out.hidden_states  # (1, L, 3H)
     return aux_hs
 
 
