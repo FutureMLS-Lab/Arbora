@@ -5,8 +5,8 @@
 #SBATCH --nodes=1
 #SBATCH --nodelist=gpuh2001
 #SBATCH --gres=gpu:8
-#SBATCH --cpus-per-task=192
-#SBATCH --mem=1900G
+#SBATCH --cpus-per-task=92
+#SBATCH --mem=1000G
 #SBATCH --time=12:00:00
 #SBATCH --output=experiments/draft-demo2/logs/train_%x_%j.log
 #SBATCH --error=experiments/draft-demo2/logs/train_%x_%j.log
