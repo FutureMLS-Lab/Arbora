@@ -622,3 +622,164 @@ GPU 类的验证（α_k 是否对）放到 **Step 3 完成后** 的 Step 5 —�
 | 单 seed | bootstrap CI 抵消；扩到 3 seed 需额外 12×2.3h ≈ 28h |
 | 实际 step 数 | build_eagle3_dataset 会 drop > max_length=4096 / schema 不符的样本，导致实际 steps/epoch 略小于 3125（如 chat=3124）。不影响结果，`find_final_ckpt` 自动适配 |
 | 节点写死 | `train.sh` → gpuh2001，`bench_matrix.sh` / `eval_alpha.sh` → gpuh2002。想改用 `sbatch -w <node>` 覆盖，或编辑脚本 `#SBATCH --nodelist=` 行 |
+
+---
+
+## 16. 重大事故 & 修复记录（2026-04-19/20）
+
+### 16.1 根因：onlinesd/aurora 训练数据**没有 assistant turn**
+
+- **症状**：第一轮 6 run 训练 6 epoch 下来 tqdm 全程 `loss=0.00 acc=0.00`；bench 30 cells 全部 accept_length ≈ **1.002**（等同 baseline，draft 完全没在 accept）。
+- **定位**：`grep -E "acc=" train_*.log` 显示 loss 从 epoch 0 开始就是 0；核查 `cache/dataset/onlinesd_*_50k.jsonl` 发现**所有 6 域每行 conversations 只有 `role=user`**。进一步用 HF `load_dataset("togethercomputer/aurora", data_files="math/train/gsm8k_train.jsonl")` 验证：**原数据集所有 train split 子源**（GSM8K、MBPP 等本来应有 solution 的）**都被作者系统性剥离了 assistant response**。aurora / zelc/onlinesd 是同一数据集，设计目标是 **online speculative decoding**（run time 在线生成 response），故 merged/ 和 sub-source 全是 prompt-only。
+- **SpecForge 训练链 `qwen` chat template**（`specforge/data/template.py:113` + `parse.py:143-148, 234-268`）：`assistant_pattern = <|im_start|>assistant\n(...)<|im_end|>\n`，**只有 assistant span 内 `loss_mask=1`**；conversations 无 assistant → apply_chat_template 不输出 `<|im_start|>assistant` → 正则零匹配 → loss_mask 全 0 → loss=0 / 无梯度。
+
+### 16.2 修复：Qwen3-4B 离线预生成 assistant response
+
+新增两个脚本（已在 `experiments/draft-demo2/` 下）：
+
+- **`generate_responses.py`**：单 GPU 工人，sglang offline Engine，读 prompt jsonl，greedy decode，写 user+assistant jsonl。Resume-safe（跳过 already-written ids）。
+- **`generate_responses.sh`**：sbatch driver (`gpuh2002 × 8 GPU`)。mode 参数 `smoke`（6×5K，max_new=512）或 `full`（6×50K，max_new=1024）。每个 domain 串行，domain 内 8 shard 并行。
+
+实测 sglang 聚合吞吐 ~80K tok/s，**6×50K / ~500 token avg = 150M token 约 56 分钟跑完**。
+
+### 16.3 Smoke 验证通过
+
+`experiments/draft-demo2/train_smoke.sh`（`gpuh2002 × 8 GPU，3 epoch × 5K）6 runs 串行 ~2h`：
+
+| domain | final `acc` (3-epoch smoke) |
+|---|---|
+| chat | 0.47 |
+| code | 0.61 |
+| commonsense | 0.52 |
+| finance | 0.48 |
+| math | 0.72 |
+| mixed | 0.65 |
+
+所有 >0.3 阈值（之前全 0.00）→ pipeline 修好。
+
+### 16.4 Full 重训 + bench 重跑
+
+- `train.sh` 已改 **优先读 `_with_resp.jsonl`** fallback 到老 jsonl；训练 6 runs 全部 COMPLETED，ckpt 都在 `experiments/draft-demo2/checkpoints/<d>/epoch_*_step_*/`。
+- 新增 **`bench_all_ckpts.sh`**：bench 每个 (domain, epoch) × 5 eval，共 **6×6×5 = 180 cells**，结果写 `results/matrix-all/`，跟原 30-cell `results/matrix/` 分开不冲突。断点续跑。8 GPU 波次 ~3-3.5h 总时长。
+- `bench_matrix.sh` / `eval_alpha.sh` 新增 `HF_HUB_OFFLINE=1 + HF_DATASETS_OFFLINE=1 + TRANSFORMERS_OFFLINE=1`：gpuh2002 计算节点**无外网 DNS**，否则 HF 会每次模型加载都 retry `hf-mirror.com` 5×（~30s × 多个文件 × 6 domain，能卡死 bench 数小时）。
+- bench 实测 `accept_len ~2.0-2.6`，healthy。
+
+### 16.5 全流程耗时实测（参考后续类似实验）
+
+| 阶段 | 计划估 | 实测 | 备注 |
+|---|---|---|---|
+| 数据准备（HF 下载+子采样） | 10 min | ~5 min | 50K × 6 + eval split |
+| Smoke 响应生成（6 × 5K） | 45 min | ~10 min | sglang 8 GPU aggregate 80K tok/s |
+| Smoke 训练（6 × 3 epoch × 5K） | — | ~2h 串行 | 每 run ~20 min, 验收 acc>0.3 |
+| Full 响应生成（6 × 50K） | ~6h（保守） | ~56 min | 同上吞吐 |
+| Full 训练（6 × 6 epoch × 50K, 单节点） | 14h | ~12.5h | loss 0 那批跑了 2:06-2:09 × 6 |
+| Bench 30-cell matrix | 2.5h | ~1.5h | 6 GPU 并行 |
+| Bench 180-cell all-ckpts | 4h | ~3-3.5h | 8 GPU 5 波 |
+| Offline α_k 30 cells | 3h | 待测 | single-GPU HF backend |
+
+### 16.6 产出目录最终布局
+
+```
+experiments/draft-demo2/
+├── EXPERIMENT_PLAN.md          # 本文件
+├── prepare_data.py             # HF → jsonl 子采样
+├── generate_responses.py       # 单 GPU worker
+├── generate_responses.sh       # 8 GPU driver (smoke/full)
+├── train_smoke.sh              # 冒烟训练（3 epoch × 5K）
+├── train.sh                    # 全量训练（优先 _with_resp.jsonl）
+├── preflight.sh                # 训练前数据 / benchmarker 检查
+├── bench_matrix.sh             # 6×5 = 30 cell，只 final ckpt
+├── bench_all_ckpts.sh          # 6×6×5 = 180 cell，所有 ckpt
+├── eval_alpha.sh               # 30 cell offline α_k
+├── analysis/
+│   ├── eval_per_token_accept.py    # 单 cell α_k 计算
+│   ├── build_matrix.py             # accept_length 6×5 热力图
+│   ├── diag_vs_offdiag.py          # specialist 对角线 vs 非对角线
+│   └── alpha_k_analysis.py         # α_k 衰减曲线 + sanity CSV
+├── checkpoints/<domain>/epoch_*_step_*/    # 6 domain × 6 epoch ckpt
+├── checkpoints.broken-promptonly/          # ⚠️ 第一次失败产物（loss=0）
+├── results.broken-promptonly/              # ⚠️ 第一次失败 bench（~1.002）
+├── results/
+│   ├── matrix/                      # 30 cell final ckpt bench 结果
+│   ├── matrix-all/                  # 180 cell all-ckpt bench 结果
+│   └── alpha_k/                     # 30 cell α_k json
+├── figures/                         # 分析出图
+└── logs/                            # SLURM + per-job logs
+```
+
+### 16.7 教训（future experiment checklist）
+
+1. **训练启动 30 min 后必看 `train/acc` 非零**（loss=0 = 数据没 assistant）。
+2. **用任何 HF 数据集前**，先 `load_dataset(...)` 看第一行 `conversations` 字段，**亲眼确认** user+assistant 对都在。不要只看 README。
+3. **compute 节点无外网** 要显式设 `HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 TRANSFORMERS_OFFLINE=1` 三件套，不然 `hf-mirror.com` DNS fail 会 retry 吞时间。
+4. **sbatch 脚本写新 job 占坑** 再 scancel 旧 job，避免节点被别人抢占。
+5. 预留 **preflight 脚本**，10 秒纯数据检查（无 GPU），快速过筛掉 N 太少、jsonl schema、benchmarker 注册问题。
+
+---
+
+## 17. Codex Code Review Prompt（复制给 codex）
+
+```
+你正在 review SpecForge demo2 实验的代码实现。仓库 /data/home/chuyi2024/rw/speculative-decoding/SpecForge
+分支 claude/create-experiment-script-rJK3w (或 main 合并后)。
+
+## 实验背景
+- EAGLE3 draft model 训练 + 评估，用 Qwen3-4B 作 target（36 层 thinking model）。
+- 数据：togethercomputer/aurora 镜像 zelc/onlinesd，5 个 domain + 1 mixed = 6 training runs，每个 50K 样本。
+- ⚠️ **重要**：原数据集只有 user prompt，已用 Qwen3-4B 离线 greedy 预生成 assistant response，训练数据在
+  `cache/dataset/onlinesd_<d>_50k_with_resp.jsonl`。
+- 交付：6×5 accept_length matrix + 30 cell offline α_k（per-token accept rate）。
+
+## 重点 review 以下文件（按优先级）
+
+1. **`experiments/draft-demo2/analysis/eval_per_token_accept.py`**（最重要）
+   - 离线 α_k 测量脚本，替代 demo1 的错误 `train/acc_k` 指标
+   - 必须验证：`_run_chain` 函数语义是否跟 `specforge/core/eagle3.py:132-272` 的训练 TTT loop 完全一致
+     - Step A: `project_hidden_states(aux_3h)` 只调用一次（参考训练 line 171）
+     - Step B: 每步 `draft.backbone(input_embeds, hidden, cache_hidden, ...)` 调用 midlayer 不再过 fc
+     - Step C: `cache_hidden = [[], []]` 在步间累积（参考训练 line 211）
+     - Step D: teacher-forced 路径 (uncond α_k) 跟 free-run 路径 (cond α_k) 在 step 0 必须**完全一致**
+   - 检查 `attention_mask_4d` 对 q_len=1 的单 token 前向是否正确（q_len>1 的训练路径 `prepare_decoder_attention_mask`
+     返回因果 mask，我们这里 q_len=1 走的分支需独立验证）
+   - 检查 `position_ids` 在链步间是否正确：训练里实际是 `position_ids + len(cache_hidden[0])`
+     在 attention 层内部处理（参考 `specforge/modeling/draft/llama3_eagle.py:682-698`），
+     我在 `_run_chain` 里 position_ids 固定传 0 是否 OK？还是应该显式递增？
+
+2. **`experiments/draft-demo2/generate_responses.py`**
+   - sglang offline Engine 调 `engine.generate(prompts, sampling)` 是否正确使用 API
+   - sampling_params 里 `temperature=0` + `max_new_tokens=1024` 是否达到 greedy decoding
+   - resume 逻辑 `already_done_ids` 用 id 集合去重是否会漏
+
+3. **`experiments/draft-demo2/bench_all_ckpts.sh`**
+   - wave 调度 (port 31000-31007) 是否会在波间残留 sglang 进程
+   - skip 逻辑 `ls ${RESULTS_DIR}/${NAME}_results_*.jsonl` 的 glob 是否跟 bench_eagle3.py
+     写的文件名 `{name}_results_{timestamp}.jsonl` 匹配
+
+4. **`benchmarks/benchmarker/onlinesd.py`**（新增的 benchmarker）
+   - `load_data()` 从本地 jsonl 读取、只取第一个 user turn 作 question
+   - `get_max_new_tokens() = 512` 对 math/code 长推理够不够？（generate_responses 用的是 1024）
+
+5. **`experiments/draft-demo2/train.sh`**
+   - 优先读 `_with_resp.jsonl` fallback 到老 `_50k.jsonl` 的逻辑
+   - FSDP + 8 GPU 配置无需动
+
+## 已知 caveat（不是 bug，review 时不用修）
+- Per-run vocab_mapping（d2t/t2d）从该 run 自己的训练数据生成 → 跨 domain eval 可能低估
+- sdpa (α_k) vs flex_attention (训练默认) 会有 5-10% AL 差
+- commonsense 答案短，accept_length 上限低
+- Qwen3-4B 输出 `<think>...</think>`，draft 学的也是 thinking 格式
+
+## 不需要 review（已验证无 bug）
+- `experiments/draft-demo2/prepare_data.py`（数据下载+子采样，已有 unit-check）
+- `experiments/draft-demo2/preflight.sh`（纯数据检查）
+- `specforge/**`（demo1 已证明 trainer 正常工作）
+- `benchmarks/bench_eagle3.py`（demo1 同款）
+
+## 重点关注
+① 有没有导致 α_k cond vs bench AL 差 >10% 的实现 bug；② 有没有脚本健壮性问题（路径假设、环境依赖、断点续跑）；③ 与其它 demo（draft-demo1）风格一致性。
+
+请给出按严重程度排序的问题清单 + 每个问题的具体行号 + 建议修改方向。
+```
+
+---
+
