@@ -91,7 +91,7 @@ def main():
                     help="subsample each domain for speed (default: use all)")
     args = ap.parse_args()
 
-    print(f"loading tokenizer {args.tokenizer} (offline from local HF cache) ...")
+    print(f"loading tokenizer {args.tokenizer} (HF_ENDPOINT={os.environ.get('HF_ENDPOINT','default')}) ...")
     tok = AutoTokenizer.from_pretrained(args.tokenizer, use_fast=True)
 
     # Tokenize each domain's assistant turns -> token freq Counter
