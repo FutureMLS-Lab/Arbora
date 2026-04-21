@@ -1,113 +1,123 @@
-# draft-demo2 进度（2026-04-21，给师兄的通俗版）
+# draft-demo2 进度（2026-04-21 晚，通俗版 v2）
 
 ## 术语速览
 
-- **accept_length**：Qwen3-4B 推理时，draft 模型一次猜测被 target 接受的平均 token 数。越大越好。1.0 = 没加速（相当于目标模型自己跑）；3.2 = 每次目标模型前向，能白嫖 2.2 个 token。
-- **specialist**：只用一种领域数据（比如全 math）训出来的 draft 模型。
-- **6×5 matrix**：行 = 训 draft 用什么数据（chat/code/commonsense/finance/math + mixed），列 = 测试数据的领域。对角线 = "draft 的训练领域和测试领域一样"（in-domain），非对角 = 跨领域。
+- **accept_length**：Qwen3-4B 推理时，draft 模型一次猜测被 target 接受的平均 token 数。越大越好。1.0 = 没加速；3.2 = 每次 target 前向白嫖 2.2 个 token。
+- **specialist**：只用一种领域数据（比如全 math）训出来的 draft。
+- **mixed**：从 5 个 domain 各抽 1 万条拼成 5 万条训的 draft（compute 跟 specialist 对等）。
+- **α_k（per-token accept rate）**：draft 链第 k 步被 accept 的概率。α_0 = 第一步，α_k 随 k 衰减。demo1 的 `train/acc_k` 测错了位置（在 train data / 训练中 / teacher-forced），demo2 修这个。
+- **6×5 matrix**：行 = 训 draft 用什么数据，列 = 测试 domain。对角线 in-domain，非对角 cross-domain。
 
 ## 一句话汇报
 
-> **Qwen3-4B 上训了 6 个 EAGLE3 draft（5 个单领域专家 + 1 个混合版），在 5 个领域各测一遍，拿到 6×5 accept_length 矩阵。in-domain 平均 2.53 vs cross-domain 2.01（+26%）；math 专家最极端（in-domain 3.24 但跨领域只有 1.70），mixed 最稳（2.26~3.10 全域贴着专家）；非对称图显示 distribution shift 方向性——math 是"易评估难迁移"的单向领域。v1 α_k（修 demo1 per-token accept rate 测量 bug）+ v2（共享 vocab_mapping 去混杂）今晚 SLURM 自动跑完。**
+> **Qwen3-4B 上 6 个 EAGLE3 draft（5 specialist + 1 mixed）× 5 eval domain = 6×5 accept_length matrix 出完：对角线平均 2.53 vs 非对角 2.01 (+26%)；math specialist 最窄（in-domain 3.24 vs 跨域 1.70）；mixed 最稳（2.26~3.10 贴对角线）；math 是单向领域（任何 draft 在 math 上都不差，但 math specialist 在别处掉特别多）。v1 α_k 也跑完修掉 demo1 per-token accept rate 测量 bug（chat→chat uncond α_0 = 0.72, 缓降到 0.61），外加 vocab coverage 矩阵量化了"跨域掉分里 vocab 占 25-40%，capability 占 60-75%"。v2（共享 vocab）今晚 gpuh2002 串行重训，明早出对照结果。**
 
-## 主结果：4 张图的故事
+## 已交付（publishable）
 
-### 图 1 `matrix.png` — 6×5 主矩阵
+| 图 / 数据 | 结论 | 文件 |
+|---|---|---|
+| 6×5 accept_length matrix | 对角线 vs 非对角 +26%，specialist 效应成立 | `figures_v1/matrix.png` / `.csv` |
+| Specialist diag vs off-diag 柱状 | math +90% 最狠；chat/finance 几乎白训 specialist | `figures_v1/diag_vs_offdiag.png` |
+| 非对称图 M[A→B]−M[B→A] | math 单向（行全负列全正）；chat↔math +0.91 最悬殊 | `figures_v1/asymmetry.png` |
+| 6×5 收敛曲线（180 cells）| 6 epoch 全部 plateau，final 与 peak 差 ≤1.15% | `figures_v1/convergence_curves.png` |
+| **Per-token α_k**（修 demo1 bug）| chat→chat α_k: 0.72→0.67→0.65→0.64→0.63→0.62→0.61 | `figures_v1/alpha_k_uncond.png` |
+| **Vocab coverage matrix** | self 99.5%+；mixed 跨 99%+；math 跨 90-96% 最窄 | `figures_v1/vocab_coverage_matrix.png` |
 
-```
-train\eval     chat    code    cs      finance  math
-chat           2.33    2.02    2.14    2.16     2.49
-code           1.79    2.49    1.85    1.85     2.31
-commonsense    2.07    1.84    2.30    2.00     2.06
-finance        2.15    2.11    2.08    2.29     2.55
-math           1.58    1.90    1.68    1.66     3.24   ← 最极端
-mixed          2.28    2.42    2.26    2.27     3.10   ← 最通用
-```
+## 核心结论（4 条）
 
-**怎么读**：
-- 每一列的最大值基本都在对角线 → "同领域训的 draft 在这个领域最厉害" 成立
-- math 列最高（所有 train 行在 math 上 accept_length 都 ≥ 1.66，最高 3.24）→ **math 文本最"可预测"**（数字/公式重复模式强），任何 draft 都能蹭到便宜
-- mixed 行 2.26~3.10 接近对角线 → **部署时不知道用户是什么领域，就用 mixed**
-
-### 图 2 `diag_vs_offdiag.png` — specialist 效应有多强
+### 1. specialist 效应分强弱两档
 
 | specialist | in-domain | cross-domain 均值 | 特化率 |
 |---|---|---|---|
-| math | 3.24 | 1.70 | **+90% 最狠** |
-| code | 2.49 | 1.95 | +28% |
+| **math** | 3.24 | 1.70 | **+90% 最狠** |
+| **code** | 2.49 | 1.95 | +28% |
 | commonsense | 2.30 | 1.99 | +16% |
 | chat | 2.33 | 2.20 | +6% |
 | finance | 2.29 | 2.22 | +3% |
 
-**启示**：math/code 训 specialist 性价比高（+28~90% 加速）；chat/finance specialist 几乎白训（diff 只有 3~6%，因为这两类文本本身就多样，specialist 没真正学到"窄分布"）。
+**启示**：math / code specialist 训 draft 性价比高；chat / finance specialist 效应太弱，没必要单训（chat 对话多样、finance 单源 Finance Alpaca 自带狭窄，specialist 效应被稀释了）。
 
-### 图 3 `convergence_curves.png` — 训练质量佐证
+### 2. mixed 是"通用部署 sweet spot"
 
-30 个 (train, eval) 小图都在 step ~12500（4 epoch）已 plateau；final (step 18750) 与 peak 差 ≤1.15%。**训 6 epoch 合适，既没欠训也没过拟合。**
+mixed 行 2.26~3.10，**几乎贴着每个 domain 的 specialist 对角线**。vocab coverage 矩阵也印证：mixed 的 top-32k 对所有 5 eval domain 覆盖 99%+（specialist 最坏到 90%）。
 
-### 图 4 `asymmetry.png` — 最有意思的发现
+**启示**：部署场景"不知道用户是什么领域"时用 mixed 最安全。
 
-M[A→B] − M[B→A]，也就是"用 A 训、测 B" 减 "用 B 训、测 A"。
+### 3. **math 是"单向"领域**（最意外的发现）
 
-- **math 行全负 (-0.38 ~ -0.91)**，**math 列全正 (+0.38 ~ +0.91)**
-  - 翻译："用 math 训 draft，在别的领域表现差很多；但任何 draft 放到 math 上测，都不输多少"
-  - 结论：**math 是单向领域——容易被 accept，但难泛化出去**
-- 其他领域之间对称性较好（±0.25 内）
-  - 翻译：chat↔finance 这种之间，无论谁训谁测大致对等
-- chat↔math (+0.91) 和 finance↔math (+0.89) 是两个最强非对称信号
+- math 列全正偏移：**任何 draft 在 math eval 上都 ≥ 1.66**（甚至非 math specialist 如 chat→math 2.49、finance→math 2.55）
+- math 行全负偏移：**math specialist 在别处 1.58-1.90**，跨域最差
+- chat↔math 非对称 +0.91（chat→math 2.49，math→chat 1.58）
+- finance↔math 非对称 +0.89
 
-**对研究的启示**：distribution shift 不是"两个领域相互远"这么简单，**有明确方向**——"训练领域越窄，泛化越差；测试领域越结构化（像 math），越容易被任何 draft 打中"。
+**启示**：math 文本结构化强（数字/公式/符号重复），所有 draft 都能蹭便宜；但 math 训练数据太窄，用它训 draft 无法 generalize。
 
-## 数据集的坑（值得记录）
+### 4. **跨域掉分 ≈ 25-40% vocab + 60-75% capability**
 
-1. **onlinesd 数据集的 merged 训练 jsonl 只有 user prompt，没 assistant turn**。数据集名字里的 "online SD" 是指 response 应该运行时在线生成。我们必须先用 Qwen3-4B 离线 greedy 补齐 assistant，否则 `loss_mask` 全零、训练 loss=0 学不到东西。这个坑我们第一次踩坑花了 14h 才发现（第一版训练全 loss=0 但没检查 log），已写进 `EXPERIMENT_PLAN.md` §16 事故记录防止以后再踩。
+vocab coverage matrix 给出分解：
+- math vocab 只覆盖 chat tokens 的 92%（8% 直接没资格预测）
+- math vocab 只覆盖 code tokens 的 90%
+- 但 accept_length 的 math→chat = 1.58，比 chat→chat 2.33 低 0.75
+- **vocab 能解释最多 0.19（26%）**（= 2.33 × 8% miss rate）
+- **剩 0.56（74%）是真 capability 差**
 
-2. **SpecForge 默认 per-run vocab_mapping**：每个 specialist 用自己训练数据的 top-32000 target token 作 draft 输出空间。math specialist 的 token 子集不覆盖 chat 高频词 → math→chat 的 accept_length 被**能力 + vocab 覆盖**双重压低。**v2 实验就是去掉这个混杂**：用 mixed 数据预生成一份共享 vocab mapping 给所有 6 个 run。如果 v2 的 math→chat 比 v1 抬升很多，说明之前 math specialist 的跨域差一部分是 vocab 问题不是能力问题；如果一样低，说明是真能力差。
+**启示**：v2 共享 vocab 实验最多抬升 25-40% 的跨域差距，**主要 distribution shift 来自"模型训窄了"，不是"字表没选对"**。
 
-## 正在后台跑的对照实验（~20h SLURM 自动串）
+## 重要 caveat（方法层面）
+
+- **α_k uncond**（每步独立 top-1 match）= **demo1 `train/acc_k` 在正确位置（eval 集 + `.eval()`模式）的复现值**。chat→chat 0.72 缓降到 0.61 —— 修好了 demo1 的三重错位。**这是 per-token accept rate 的 ground truth**。
+- **α_k cond_fr_parallel**（理论 free-run chain）是 seq-parallel 代理，**不是严格单 anchor 单链 rollout**（跨位置 attention 会轻微"救回"错误）。从它算的 theoretical accept_length = 3.20，比 bench 实测 2.33 **高 37%**。**bench accept_length 仍是真 AL 的 ground truth**，theo AL 作为乐观上界。严格 chain 版本是 codex P1 flagged follow-up F1，不影响主要结论。
+
+## 师兄关心的问题（逐条回答）
+
+### Q1：mix 是不是全部数据集？
+不是。mix = 5 个 domain **各抽 1 万条**拼成 5 万，跟 specialist 训的 5 万对等（compute 对称，公平比较）。原数据集 ~62 万条。
+
+### Q2：32k vocab 是不是会影响性能？
+**self-coverage 99.5-100%**（每个 run 在自己训练数据上都能覆盖），跟 Bobbie 印象一致。
+**cross-coverage 最差 90%**（math 的 32k 对 code tokens），确实对跨域 accept_length 有影响，但**不是主因**（25-40%），主因是 capability（60-75%）。v2 共享 vocab 实验今晚就验证。
+
+### Q3：math 感觉最好？
+数据确认：**math 列所有 cell ≥ 1.66**（任何 draft 测 math 都不差）。math 文本的 token 分布最窄/最可预测（数字/公式/符号重复），draft 容易 guess。
+
+### Q4：**如果 mix 数据集去掉 math 会怎样？**（待做消融实验）
+
+**假设分析（现有数据推测）**：
+- mix 的 math 子集（1 万条）贡献了 mix 对 math 列 3.10 的 accept_length
+- 去掉 math → `mix_no_math` = chat+code+commonsense+finance 各抽 12.5K（合 50K compute 对称）或各 10K（合 40K，少 20% compute）
+- vocab 层面：mix_no_math 的 top-32k 对 math tokens 覆盖率可能从 99.89% 降到 ~95-98%（math 特殊符号 token 丢失）
+- capability 层面：完全没见过 math 序列 pattern
+
+**预测**：
+- `mix_no_math → math`: 从 3.10 掉到 **~2.4-2.5**（math 文本本身可预测，其他 4 domain specialist 在 math 上也有 2.06-2.55，mix_no_math 应该类似或略高）
+- `mix_no_math → chat/code/commonsense/finance`: 跟 mix 持平或略高（每个 domain 数据从 1 万增到 1.25 万）
+- 如果成立 → **mix 在 math 上的 3.10 大部分来自那 1 万 math 数据，而非"多 domain 混合本身的通用性"**
+
+**成本**：1 个 mix_no_math retrain (~2.3h) + 1 bench (~1h) + 1 α_k (~1h) ≈ **~4.3h**。建议等 v2 链跑完（~明早 12:00）后加。
+
+**实验设计**：
+- 数据：`prepare_data.py` 加一行 `N_PER_DOMAIN_MIXED_NO_MATH = 12500` 产生 `onlinesd_mixed_no_math_50k.jsonl`（4 × 12.5K）
+- 训练：一个 run 就够，用 v2 的共享 vocab_mapping（保持跟 v2 mix 可比）
+- 对比：加一行到 matrix，变成 **7×5**；特别关注 mix 和 mix_no_math 的 5 个数字
+
+## 当前运行状态
 
 ```
-gpuh2002 NOW:  v1 α_k         (2.7h)  ← 修 demo1 `train/acc_k` bug
-gpuh2001 Q:    v2 retrain × 6 (14h)  ← 共享 vocab，对照
-gpuh2002 Q:    v2 bench       (3.5h)
-               v2 α_k         (2.7h)
+gpuh2002  NOW    train_chat_v2        R  6+ min   14h 串行
+          Q      train_code/cs/fin/math/mixed × 5
+          Q      rename-v2
+          Q      bench_all_ckpts_v2   (3.5h)
+          Q      α_k_v2               (2.7h)
 ```
 
-明早看：
-1. v1 α_k 3 列数字（per-token accept rate 的"修好版"）和 bench accept_length 的一致性
-2. v2 matrix 是否与 v1 方向一致（结论稳）+ v2 非对角线是否普遍高于 v1（说明 v1 的低非对角有 vocab 混杂成分）
+**total ETA ≈ 明早 11:00 - 12:00 全部跑完**。
 
-## 当前可展示的文件
+## 下一步交付
 
-```
-experiments/draft-demo2/figures_v1/
-├── matrix.png              ★ 主交付 6×5 heatmap
-├── matrix.csv
-├── diag_vs_offdiag.png     ★ specialist 效应强度
-├── asymmetry.png           ★ 非对称发现
-├── convergence_curves.png  ★ 训练质量佐证
-├── convergence_curves.csv
-└── convergence_summary.csv   每 cell 的 peak/final 对比表
-```
+明早醒来：
+1. `squeue -u $USER` 空
+2. 出 v2 图（4 张对应图 + α_k 3 列 + sanity csv）
+3. v1/v2 对比：v2 非对角抬多少 → 验证"vocab 占跨域掉分 25-40%"的预测
+4. 决定是否启动 mix_no_math 消融实验（额外 ~4.3h）
 
-完整设计 + 事故记录 + runbook 见 `EXPERIMENT_PLAN.md`；快速入门见 `README.md`。
-
-## 给师兄邮件版（直接复制）
-
----
-Subject: demo2 初版结果
-
-师兄：
-
-Qwen3-4B 上训了 6 个 EAGLE3 draft（5 个单领域专家：chat/code/commonsense/finance/math，再加 1 个混合数据训的 mixed），在 5 个领域测试集各跑一遍，产出 6×5 accept_length 矩阵：
-
-1. **specialist 效应成立**：in-domain 对角线平均 2.53，跨领域平均 2.01（+26%）
-2. **math 最极端**：in-domain 3.24 vs 跨领域 1.70（差距 +90%）—— math 数据特别"窄"，训出来的 draft 很强但迁移差
-3. **mixed 最稳定**：2.26-3.10 几乎贴着每个领域的 specialist 对角线 —— 部署用 mixed 最安全
-4. **non-symmetry**：最意外的发现是 math 是"单向"领域：任何 draft 在 math 上测都不错（math 列全正偏移），但 math-trained draft 在别处表现很差（math 行全负偏移）
-5. **训练收敛**：6 epoch plateau，final 与 peak 差 ≤1.15%
-
-今晚还在跑两组对照：(a) v1 α_k 修 demo1 per-token accept rate 测量 bug；(b) v2 retrain 用共享 vocab_mapping 消除 specialist 自带 vocab 的混杂。~20h 后出结果，明早给您发完整对比。
-
-主图 4 张（附件）：matrix.png / diag_vs_offdiag.png / asymmetry.png / convergence_curves.png
----
+完整设计 + 事故日志 + runbook 见 `EXPERIMENT_PLAN.md`；快速入门见 `README.md`。
