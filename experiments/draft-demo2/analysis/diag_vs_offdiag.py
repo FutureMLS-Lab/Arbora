@@ -19,18 +19,21 @@ import numpy as np
 
 from build_matrix import (  # type: ignore
     EVAL_ORDER,
-    TRAIN_ORDER,
     build_matrix,
+    effective_train_order,
     load_results,
 )
 
 
-def plot_diag_vs_offdiag(m, out_path: Path):
-    specialists = ["chat", "code", "commonsense", "finance", "math"]
+SPECIALISTS = ["chat", "code", "commonsense", "finance", "math"]
+
+
+def plot_diag_vs_offdiag(m, train_order, out_path: Path):
+    specialists = [s for s in SPECIALISTS if s in train_order]
     diag_vals = []
     offdiag_vals = []
     for t in specialists:
-        i = TRAIN_ORDER.index(t)
+        i = train_order.index(t)
         j = EVAL_ORDER.index(t)
         diag = m[i, j]
         row = np.delete(m[i, :], j)
@@ -59,18 +62,18 @@ def plot_diag_vs_offdiag(m, out_path: Path):
     plt.close(fig)
 
 
-def plot_asymmetry(m, out_path: Path):
+def plot_asymmetry(m, train_order, out_path: Path):
     """Heatmap of M[A→B] - M[B→A] for A,B ∈ specialists (5×5)."""
-    specialists = ["chat", "code", "commonsense", "finance", "math"]
+    specialists = [s for s in SPECIALISTS if s in train_order]
     n = len(specialists)
     a = np.full((n, n), np.nan)
     for i, ta in enumerate(specialists):
         for j, tb in enumerate(specialists):
             if i == j:
                 continue
-            ia = TRAIN_ORDER.index(ta)
+            ia = train_order.index(ta)
             je = EVAL_ORDER.index(tb)
-            ib = TRAIN_ORDER.index(tb)
+            ib = train_order.index(tb)
             jea = EVAL_ORDER.index(ta)
             ab = m[ia, je]
             ba = m[ib, jea]
@@ -107,12 +110,13 @@ def main():
     args = ap.parse_args()
 
     results = load_results(Path(args.results_dir))
-    m = build_matrix(results)
+    train_order = effective_train_order(results)
+    m = build_matrix(results, train_order)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    plot_diag_vs_offdiag(m, out_dir / "diag_vs_offdiag.png")
-    plot_asymmetry(m, out_dir / "asymmetry.png")
+    plot_diag_vs_offdiag(m, train_order, out_dir / "diag_vs_offdiag.png")
+    plot_asymmetry(m, train_order, out_dir / "asymmetry.png")
     print(f"wrote {out_dir / 'diag_vs_offdiag.png'}")
     print(f"wrote {out_dir / 'asymmetry.png'}")
 

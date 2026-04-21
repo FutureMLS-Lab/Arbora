@@ -24,8 +24,16 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-TRAIN_ORDER = ["chat", "code", "commonsense", "finance", "math", "mixed"]
+TRAIN_ORDER = [
+    "chat", "code", "commonsense", "finance", "math",
+    "mixed", "mix_no_math",
+]
 EVAL_ORDER = ["chat", "code", "commonsense", "finance", "math"]
+
+
+def effective_train_order(cells):
+    present = {t for (t, _e) in cells}
+    return [t for t in TRAIN_ORDER if t in present]
 
 
 def load_alpha_cells(alpha_dir: Path):
@@ -39,11 +47,15 @@ def load_alpha_cells(alpha_dir: Path):
 
 def load_bench_accept_lengths(bench_dir: Path):
     """Re-use build_matrix to read sglang-reported accept_length for each cell."""
-    from build_matrix import build_matrix, load_results  # type: ignore
+    from build_matrix import (  # type: ignore
+        build_matrix, effective_train_order as bench_order, load_results,
+    )
 
-    m = build_matrix(load_results(bench_dir))
+    results = load_results(bench_dir)
+    train_order = bench_order(results)
+    m = build_matrix(results, train_order)
     out = {}
-    for i, t in enumerate(TRAIN_ORDER):
+    for i, t in enumerate(train_order):
         for j, e in enumerate(EVAL_ORDER):
             v = m[i, j]
             if not np.isnan(v):
@@ -51,12 +63,13 @@ def load_bench_accept_lengths(bench_dir: Path):
     return out
 
 
-def plot_alpha_curves(cells, key: str, out_path: Path, title: str):
-    """6 rows × 5 cols small-multiples of α_k decay."""
-    nrows, ncols = len(TRAIN_ORDER), len(EVAL_ORDER)
+def plot_alpha_curves(cells, key: str, out_path: Path, title: str, train_order=None):
+    """N rows × 5 cols small-multiples of α_k decay."""
+    train_order = train_order or effective_train_order(cells)
+    nrows, ncols = len(train_order), len(EVAL_ORDER)
     fig, axes = plt.subplots(nrows, ncols, figsize=(3 * ncols, 2.2 * nrows),
-                             sharex=True, sharey=True)
-    for i, t in enumerate(TRAIN_ORDER):
+                             sharex=True, sharey=True, squeeze=False)
+    for i, t in enumerate(train_order):
         for j, e in enumerate(EVAL_ORDER):
             ax = axes[i, j]
             c = cells.get((t, e))
@@ -97,12 +110,13 @@ def write_sanity_csv(cells, bench_al, out_path: Path):
                         c.get("n_positions")])
 
 
-def plot_bootstrap(cells, out_path: Path, K: int = 7):
+def plot_bootstrap(cells, out_path: Path, K: int = 7, train_order=None):
     """Show cond α_k mean + coarse CI (binomial) per cell as a small-multiples."""
-    nrows, ncols = len(TRAIN_ORDER), len(EVAL_ORDER)
+    train_order = train_order or effective_train_order(cells)
+    nrows, ncols = len(train_order), len(EVAL_ORDER)
     fig, axes = plt.subplots(nrows, ncols, figsize=(3 * ncols, 2.2 * nrows),
-                             sharex=True, sharey=True)
-    for i, t in enumerate(TRAIN_ORDER):
+                             sharex=True, sharey=True, squeeze=False)
+    for i, t in enumerate(train_order):
         for j, e in enumerate(EVAL_ORDER):
             ax = axes[i, j]
             c = cells.get((t, e))
@@ -165,7 +179,8 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
 
     cells = load_alpha_cells(alpha_dir)
-    print(f"loaded {len(cells)} α_k cells from {alpha_dir}")
+    train_order = effective_train_order(cells)
+    print(f"loaded {len(cells)} α_k cells from {alpha_dir}; rows = {train_order}")
 
     # --- Renamed outputs for readability (the old names are kept as aliases
     # via symlink so anything downstream still works). Intuitive names are
@@ -192,13 +207,16 @@ def main():
         "Per-token accept rate α_k (demo1 bug fix)\n"
         "top-1 match between draft.argmax and target.argmax per TTT step, "
         "measured on eval split in .eval() mode",
+        train_order=train_order,
     )
     plot_alpha_curves(
         cells, "alpha_k_cond",
         out_dir / "per_token_accept_rate_conditional.png",
         "Conditional α_k (probability chain still correct at step k)",
+        train_order=train_order,
     )
-    plot_bootstrap(cells, out_dir / "per_token_accept_rate_95CI.png")
+    plot_bootstrap(cells, out_dir / "per_token_accept_rate_95CI.png",
+                   train_order=train_order)
 
     bench_al = load_bench_accept_lengths(bench_dir) if bench_dir.exists() else {}
     write_sanity_csv(cells, bench_al, out_dir / "accept_length_theo_vs_bench.csv")

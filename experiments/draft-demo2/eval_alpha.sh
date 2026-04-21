@@ -38,7 +38,7 @@ OUT_ROOT="./experiments/draft-demo2/results/alpha_k"
 LOG_DIR="./experiments/draft-demo2/logs"
 mkdir -p "$OUT_ROOT" "$LOG_DIR"
 
-TRAIN_DOMAINS=(chat code commonsense finance math mixed)
+TRAIN_DOMAINS=(chat code commonsense finance math mixed mix_no_math)
 EVAL_DOMAINS=(chat code commonsense finance math)
 NUM_GPUS=$(nvidia-smi --query-gpu=name --format=csv,noheader | wc -l)
 

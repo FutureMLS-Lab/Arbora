@@ -40,7 +40,7 @@ mkdir -p "$RESULTS_DIR" "$LOG_DIR"
 # previous runs accumulate and pollute this-run statistics.
 : > "${LOG_DIR}/bench_all_ckpts_failures.log"
 
-TRAIN_DOMAINS=(chat code commonsense finance math mixed)
+TRAIN_DOMAINS=(chat code commonsense finance math mixed mix_no_math)
 BENCH_LIST=(
     "onlinesd:200:chat"
     "onlinesd:364:code"

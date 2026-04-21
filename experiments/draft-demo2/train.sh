@@ -35,12 +35,13 @@ set -euo pipefail
 DOMAIN="${1:-}"
 if [[ -z "$DOMAIN" ]]; then
     echo "Usage: sbatch $0 <domain>"
-    echo "  <domain> ∈ {chat, code, commonsense, finance, math, mixed}"
+    echo "  <domain> ∈ {chat, code, commonsense, finance, math, mixed, mix_no_math}"
+    echo "  (mix_no_math is the ablation — see README §ablation)"
     exit 1
 fi
 
 case "$DOMAIN" in
-    chat|code|commonsense|finance|math|mixed) ;;
+    chat|code|commonsense|finance|math|mixed|mix_no_math) ;;
     *) echo "ERROR: unknown domain '$DOMAIN'"; exit 1 ;;
 esac
 

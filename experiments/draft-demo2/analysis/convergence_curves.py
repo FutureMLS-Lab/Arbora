@@ -25,12 +25,16 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-TRAIN_ORDER = ["chat", "code", "commonsense", "finance", "math", "mixed"]
+TRAIN_ORDER = [
+    "chat", "code", "commonsense", "finance", "math",
+    "mixed", "mix_no_math",
+]
 # bench_all_ckpts.sh BENCH_LIST order:
 EVAL_ORDER = ["chat", "code", "commonsense", "finance", "math"]
 
+# Non-greedy train domain capture so `mix_no_math` (underscore) still matches.
 FNAME_RE = re.compile(
-    r"train_(?P<train>[a-z]+)_epoch_(?P<epoch>\d+)_step_(?P<step>\d+)_results_\d+_\d+\.jsonl$"
+    r"train_(?P<train>[a-z_]+?)_epoch_(?P<epoch>\d+)_step_(?P<step>\d+)_results_\d+_\d+\.jsonl$"
 )
 
 
@@ -64,10 +68,16 @@ def load_all(results_dir: Path):
     return data
 
 
-def plot_curves(data, out_path: Path):
-    nrows, ncols = len(TRAIN_ORDER), len(EVAL_ORDER)
+def effective_train_order(data):
+    present = {t for (t, _e) in data}
+    return [t for t in TRAIN_ORDER if t in present]
+
+
+def plot_curves(data, out_path: Path, train_order=None):
+    train_order = train_order or effective_train_order(data)
+    nrows, ncols = len(train_order), len(EVAL_ORDER)
     fig, axes = plt.subplots(nrows, ncols, figsize=(3 * ncols, 2.2 * nrows),
-                             sharex=True, sharey=True)
+                             sharex=True, sharey=True, squeeze=False)
     # Fixed y-range over all cells for apples-to-apples comparison
     all_als = [al for series in data.values() for _, al in series]
     if all_als:
@@ -76,7 +86,7 @@ def plot_curves(data, out_path: Path):
     else:
         y_min, y_max = 1.0, 3.0
 
-    for i, t in enumerate(TRAIN_ORDER):
+    for i, t in enumerate(train_order):
         for j, e in enumerate(EVAL_ORDER):
             ax = axes[i, j]
             series = data.get((t, e), [])
@@ -115,13 +125,14 @@ def dump_csv(data, out_path: Path):
             w.writerow(r)
 
 
-def dump_summary(data, out_path: Path):
+def dump_summary(data, out_path: Path, train_order=None):
     """Peak accept_length per cell + step at peak (useful for picking best ckpt)."""
+    train_order = train_order or effective_train_order(data)
     with out_path.open("w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["train", "eval", "n_ckpts", "final_AL", "peak_AL", "peak_step",
                     "final_vs_peak_pct"])
-        for t in TRAIN_ORDER:
+        for t in train_order:
             for e in EVAL_ORDER:
                 series = data.get((t, e), [])
                 if not series:
@@ -148,9 +159,11 @@ def main():
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    plot_curves(data, out_dir / "convergence_curves.png")
+    train_order = effective_train_order(data)
+    print(f"rows present: {train_order}")
+    plot_curves(data, out_dir / "convergence_curves.png", train_order)
     dump_csv(data, out_dir / "convergence_curves.csv")
-    dump_summary(data, out_dir / "convergence_summary.csv")
+    dump_summary(data, out_dir / "convergence_summary.csv", train_order)
     print(f"wrote {out_dir/'convergence_curves.png'}")
     print(f"wrote {out_dir/'convergence_curves.csv'}")
     print(f"wrote {out_dir/'convergence_summary.csv'}")

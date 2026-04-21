@@ -40,7 +40,10 @@ import numpy as np
 from transformers import AutoTokenizer
 
 
-TRAIN_DOMAINS = ["chat", "code", "commonsense", "finance", "math", "mixed"]
+TRAIN_DOMAINS = [
+    "chat", "code", "commonsense", "finance", "math",
+    "mixed", "mix_no_math",
+]
 EVAL_DOMAINS  = ["chat", "code", "commonsense", "finance", "math"]
 DRAFT_VOCAB_SIZE = 32000
 TARGET = "Qwen/Qwen3-4B"
@@ -111,11 +114,13 @@ def main():
         for d, cnt in domain_counter.items()
     }
 
+    # Only render rows that actually loaded (handles mix_no_math being absent
+    # until the ablation is run)
+    train_domains = [d for d in TRAIN_DOMAINS if d in domain_vocab]
+
     # Coverage matrix[A, B] = sum freq_B(t) for t in A.top32k / sum freq_B(t)
-    m = np.full((len(TRAIN_DOMAINS), len(EVAL_DOMAINS)), np.nan)
-    for i, A in enumerate(TRAIN_DOMAINS):
-        if A not in domain_vocab:
-            continue
+    m = np.full((len(train_domains), len(EVAL_DOMAINS)), np.nan)
+    for i, A in enumerate(train_domains):
         vA = domain_vocab[A]
         for j, B in enumerate(EVAL_DOMAINS):
             if B not in domain_counter:
@@ -132,21 +137,21 @@ def main():
     with csv_path.open("w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["train\\eval"] + EVAL_DOMAINS)
-        for i, A in enumerate(TRAIN_DOMAINS):
+        for i, A in enumerate(train_domains):
             row = [A] + [f"{m[i,j]:.6f}" if not np.isnan(m[i, j]) else "" for j in range(len(EVAL_DOMAINS))]
             w.writerow(row)
     print(f"\nwrote {csv_path}")
 
     # Figure
-    fig, ax = plt.subplots(figsize=(9, 7))
+    fig, ax = plt.subplots(figsize=(9, max(7, 1.1 * len(train_domains))))
     # Clip color range to [0.9, 1.0] to emphasize cross-domain deltas
     vmin = max(0.9, float(np.nanmin(m)) - 0.005)
     vmax = 1.0
     im = ax.imshow(m, cmap="viridis", vmin=vmin, vmax=vmax, aspect="auto")
     ax.set_xticks(range(len(EVAL_DOMAINS)))
-    ax.set_yticks(range(len(TRAIN_DOMAINS)))
+    ax.set_yticks(range(len(train_domains)))
     ax.set_xticklabels(EVAL_DOMAINS, rotation=30, ha="right")
-    ax.set_yticklabels(TRAIN_DOMAINS)
+    ax.set_yticklabels(train_domains)
     ax.set_xlabel("eval domain (whose token distribution is being covered)")
     ax.set_ylabel("train domain (whose top-32k vocab is the coverer)")
     ax.set_title(
@@ -175,7 +180,7 @@ def main():
     print("\n=== vocab coverage matrix (diag = self, off-diag = cross-domain) ===")
     header = f"{'':<14s}" + "".join(f"{e:>12s}" for e in EVAL_DOMAINS)
     print(header)
-    for i, A in enumerate(TRAIN_DOMAINS):
+    for i, A in enumerate(train_domains):
         line = f"{A:<14s}"
         for j in range(len(EVAL_DOMAINS)):
             v = m[i, j]
