@@ -109,8 +109,17 @@ def plot_bootstrap(cells, out_path: Path, K: int = 7):
             if c is None:
                 pass
             else:
-                alphas = c["alpha_k_cond"]
-                totals = c["alpha_k_cond_totals"]
+                # Prefer explicit fr_parallel fields (new schema); fall back
+                # to legacy `alpha_k_cond_totals` for backward-compat with
+                # pre-P0/P1 json files (they won't be around anymore in the
+                # current pipeline, but don't crash if encountered).
+                alphas = c.get("alpha_k_cond_fr_parallel") or c.get("alpha_k_cond")
+                totals = (
+                    c.get("alpha_k_cond_fr_parallel_totals")
+                    or c.get("alpha_k_cond_totals")
+                )
+                if alphas is None or totals is None:
+                    alphas, totals = [], []
                 xs, ys, lo, hi = [], [], [], []
                 for k in range(min(K, len(alphas))):
                     a, n = alphas[k], totals[k]
