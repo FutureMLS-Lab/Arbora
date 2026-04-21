@@ -29,16 +29,21 @@
 | theoretical AL vs bench AL sanity | `accept_length_theo_vs_bench.csv` | ✅ |
 | 训练数据 vocab 覆盖矩阵 | `vocab_coverage_matrix.{png,csv}` | ✅ |
 
-### v2（controlled, shared vocab, F5 retrain） — **运行中**
+### v2（controlled, shared vocab, F5 retrain） — **训练完成，bench + α_k 运行中**
 
 - F5 共享 vocab mapping 已准备 ✅
-- 训练依赖链：4/6 已完成（chat/code/commonsense/finance），math 正跑、mixed 排队
-- 后续节点：`mv-v2 → bench_all_ckpts_v2 → α_k_v2`
-- 预计今早 ~07:15 全部跑完
+- **6 个 domain 训练全部 COMPLETED**（2026-04-21 17:02 ~ 04-22 01:18，每个 ~1.5h，比估计快 35%）
+- ckpt 全部在 `checkpoints_v2/`；`checkpoints/` 软链到它，bench/α_k 脚本透过软链访问
+- 上游 `mv-v2` job 因依赖链僵死（见 §11.b），已手工执行其 wrap 内容并重新 sbatch 无依赖的 bench/α_k
+- 当前（05:27 起）：
+    - `bench_all_ckpts_v2` (jobid 76114) **RUNNING** on gpuh2002
+    - `α_k_v2` (jobid 76115) PD，`--dependency=afterok:76114`
+- 预计 **~10:30-12:00 今早完成**
 
-### mix_no_math — 计划中
+### mix_no_math — **vocab 预验证 ✅，等 v2 完成后训练**
 
-- v2 全部完成后追加一个消融 run（~4.5h 全链路），用来回答 H1/H2（见 §5）
+- §5.5 Pre-training vocab coverage 已确认：`mix_no_math → math = 99.51%`，vocab 上限贡献 ≤ 0.015
+- 训练 + bench + α_k 全流程 ~4.5h，v2 完成后就可以上（见 §13 next action）
 
 ---
 
@@ -583,26 +588,160 @@ v2 / mix_no_math 产物都用同样清楚命名，不会再有旧 alias 冗余�
 | 训练 loss=0 / acc=0 | `grep "acc=" logs/train_*.log`；若全程为 0，多半是没先跑 `generate_responses.sh` |
 | bench accept_length ≈ 1.0 | ckpt 可能未训好或加载失败，`grep WARN logs/bench_train_*.log` |
 | α_k cell 秒挂 | `tail -80 logs/alpha_*__*.log`，常见是 HF DNS / backend 问题 |
-| 某个 ckpt 少了 | 不要硬编码 step；用 `ls epoch_*_step_* | sort -V | tail -1` |
+| 某个 ckpt 少了 | 不要硬编码 step；用 `ls epoch_*_step_* \| sort -V \| tail -1` |
 | 结果数对不上 | 优先检查 vocab mapping 一致性与 `draft.t2d` 对齐逻辑 |
+| analysis 脚本 retry HF HEAD 请求 | login 节点 DNS 临时抽风时发生。等 ~30s retry 完会 fallback 读 cache；或者一次性 `HF_HUB_OFFLINE=1 python ...` 跳过 HEAD |
+| `mv-v2` / wrap job 卡 `Reason=None Dependency=(null) Command=(null)` | **§11.b 僵尸 job**：依赖链上游被 CANCELLED，此 job 的 batch script 已失效但占着 jobid。`scancel` + 手工执行 wrap 动作（mv + ln）+ 重新 sbatch 无依赖的后续 job |
+
+### 11.b SLURM 僵尸 job 的典型修法
+
+当你用 `sbatch --wrap "mv ... && ln ..."` 排依赖链，其中某个上游 job（比如 `unlink-v1`）被用户或 admin `scancel`，后续 `--dependency=afterok:xxx` 的 wrap job 会进入**不可达**的永久 PENDING 状态：`scontrol show job` 里会看到 `Command=(null)`, `Dependency=(null)`, `Reason=None`。
+
+**修法**：
+
+```bash
+# 1) 找出僵尸 job + 它的下游
+squeue -u $USER                                   # 看谁 PD
+sacct -j <id>,<id+1>,<id+2> --format=JobID,JobName,State,ExitCode
+
+# 2) scancel 整条断链
+scancel <zombie_id> <downstream_id_1> <downstream_id_2>
+
+# 3) 手工执行 wrap 里原本要做的事
+#    （从提交那次的 sbatch 命令里 copy 那段 --wrap 内容）
+
+# 4) 重新 sbatch 下游（无 --dependency）
+sbatch experiments/draft-demo2/bench_all_ckpts.sh
+sbatch --dependency=afterok:$NEW_BENCH experiments/draft-demo2/eval_alpha.sh
+```
+
+2026-04-22 实战：`unlink-v1` 昨天被 CANCELLED，导致 `mv-v2`（75003）+ `bench-dr`（75004）+ `alpha-dr`（75005）整条链全僵死；scancel 三个后手工 `mv checkpoints → checkpoints_v2` + 两个 symlink + 重新 sbatch bench + α_k（76114 + 76115）解决。
 
 ---
 
 ## 12) 关键事故根因备忘（精简）
 
 1. onlinesd 原始 merged jsonl 不含 assistant turn；必须先 `generate_responses.sh full`。  
-2. compute 节点无外网，常用离线三件套：`HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 TRANSFORMERS_OFFLINE=1`。  
+2. compute 节点无外网，sbatch 脚本里写 `HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 TRANSFORMERS_OFFLINE=1`。login 节点能访问 `hf-mirror.com`，分析脚本只要在 import transformers 之前 `os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")` 即可，不要强制 offline。  
 3. ckpt step 不能硬编码，统一通过目录排序取最后一个。  
 4. vocab mapping 会影响非对角项；v2 用 shared mapping 去混杂。  
 5. draft 预测对齐必须走 `target logits` 在 `draft.t2d` 子空间的 argmax。  
-6. 训练开跑后前 30 分钟必须人工确认 acc 非零，尽早发现 prompt-only 数据问题。
+6. 训练开跑后前 30 分钟必须人工确认 acc 非零，尽早发现 prompt-only 数据问题。  
+7. SLURM `--wrap` job 在依赖上游被 CANCELLED 后会僵死（§11.b）；不要等它，scancel + 手工 + 重 sbatch。
 
 ---
 
-## 验收标准（本 README 对齐版）
+## 13) v2 跑完后的 Next Actions（2026-04-22）
+
+当前状态（05:27）：bench_v2 (76114) R / α_k_v2 (76115) PD。预计 **10:30-12:00 全部完成**。
+
+### 13.1 验收 v2（等 squeue 空后）
+
+```bash
+cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
+
+squeue -u $USER                                                      # 应为空
+ls experiments/draft-demo2/results_v2/alpha_k/*.json | wc -l         # = 30
+ls experiments/draft-demo2/results_v2/matrix-all/*.jsonl | wc -l     # = 36
+cat experiments/draft-demo2/logs/bench_all_ckpts_failures.log        # 应空
+sacct -j 76114,76115 --format=JobID,JobName,State,Elapsed,ExitCode
+```
+
+任一条不对 → 贴给我再看。
+
+### 13.2 出 v2 图（登录节点，5 min）
+
+```bash
+# 准备 final bench 索引（results_v2/matrix/）
+mkdir -p experiments/draft-demo2/results_v2/matrix
+for d in chat code commonsense finance math mixed; do
+    last=$(ls experiments/draft-demo2/results_v2/matrix-all/train_${d}_epoch_*_results_*.jsonl 2>/dev/null | sort -V | tail -1)
+    [[ -n "$last" ]] && cp "$last" "experiments/draft-demo2/results_v2/matrix/train_${d}_results_final.jsonl"
+done
+
+# 4 条出图命令（把上面 §7 的 _v1 换成 _v2）
+python experiments/draft-demo2/analysis/build_matrix.py \
+    experiments/draft-demo2/results_v2/matrix \
+    --out experiments/draft-demo2/figures_v2/matrix.png \
+    --csv experiments/draft-demo2/figures_v2/matrix.csv
+python experiments/draft-demo2/analysis/diag_vs_offdiag.py \
+    experiments/draft-demo2/results_v2/matrix \
+    --out-dir experiments/draft-demo2/figures_v2
+python experiments/draft-demo2/analysis/convergence_curves.py \
+    experiments/draft-demo2/results_v2/matrix-all \
+    --out-dir experiments/draft-demo2/figures_v2
+python experiments/draft-demo2/analysis/alpha_k_analysis.py \
+    experiments/draft-demo2/results_v2/alpha_k \
+    --bench-dir experiments/draft-demo2/results_v2/matrix \
+    --out-dir experiments/draft-demo2/figures_v2
+# vocab_coverage 复用 v1（训练数据一样），不用重跑
+```
+
+跑完 `ls figures_v2/` 应该有跟 figures_v1 一模一样的 12 个清楚命名文件（除 vocab_coverage）。
+
+### 13.3 填 §3.8 TBD，对比 v1 vs v2
+
+把 `figures_v2/matrix.csv` 数字抄进 §3.8 那张 6×5 对比表，然后关注两件事：
+
+**预测 1：非对角普遍抬升 0.1-0.3**（F5 消除 vocab-coverage 惩罚 → 非对角 AL 应升）
+- 特别看 math 行 4 个非对角（v1: 1.58 / 1.90 / 1.68 / 1.66），v2 应 ≥ v1 且抬升 ≤ vocab 上限（0.09-0.24）
+- 全落上限内 → §3.5 vocab 25-40% claim **成立**
+- 超出上限 → shared mapping 改了别的东西，需要回查
+
+**预测 2：对角线基本稳定**（shared mapping 不该改 in-domain 能力）
+- `|v2 diag - v1 diag| < 0.1` 应该 5 个都满足
+
+### 13.4 启动 mix_no_math 消融（v2 完成后立即可做）
+
+**前提已就绪**：§5.5 vocab 预验证 ✅，shared mapping 已 copy 到 mix_no_math 的 cache_key 路径（`prepare_shared_vocab_mapping.py` 已包含 mix_no_math）。
+
+**预算 ~4.5h**：
+
+```bash
+# 0. 生成 mix_no_math jsonl (prompt-only)，登录节点 ~30s
+python experiments/draft-demo2/prepare_data.py
+# 产出 cache/dataset/onlinesd_mix_no_math_50k.jsonl
+
+# 1. 补 assistant response（单 GPU, 需要 srun 一张 GPU 进节点）
+srun -p h200 --gres=gpu:1 --time=0:20:00 --pty bash -c '
+python experiments/draft-demo2/generate_responses.py \
+    --input  cache/dataset/onlinesd_mix_no_math_50k.jsonl \
+    --output cache/dataset/onlinesd_mix_no_math_50k_with_resp.training.jsonl \
+    --num-shards 1 --shard-id 0 --target Qwen/Qwen3-4B --max-new-tokens 1024
+'
+# 注：§5.5 里 shortcut 生成的 *_with_resp.jsonl 是给 vocab 分析用的（同名冲突！
+# 要么把 shortcut 的那份先重命名保留，要么直接覆盖——覆盖后 vocab 分析文件丢
+# 失，但 coverage 已出图，损失可接受）。
+# 如果想保留 shortcut 版本以后还能复现：
+# mv cache/dataset/onlinesd_mix_no_math_50k_with_resp.jsonl \
+#    cache/dataset/onlinesd_mix_no_math_50k_with_resp.shortcut.jsonl
+# 再跑上面的 generate_responses 时输出名用 _with_resp.jsonl（默认训练读这个）
+
+# 2. 训练（gpuh2001 或 gpuh2002 空闲的一个，~1.5h）
+sbatch experiments/draft-demo2/train.sh mix_no_math
+# 输出到 checkpoints/mix_no_math/  → 因 symlink 实际落 checkpoints_v2/mix_no_math/
+
+# 3. bench + α_k（train 完后发）
+sbatch experiments/draft-demo2/bench_all_ckpts.sh      # 新增 1×6×5 = 30 cell（但 skip 已存 30 个 v2 cell，只跑新的）
+# bench 完：
+sbatch --dependency=afterok:<bench_id> experiments/draft-demo2/eval_alpha.sh    # 新增 5 cell
+```
+
+### 13.5 填 §5.9 TBD，判 H1 vs H2
+
+跑完 `sbatch` 后一切自动。拿到 `results_v2/matrix/train_mix_no_math_results_final.jsonl` 和 `results_v2/alpha_k/mix_no_math__*.json` 后重跑 §13.2 出图（matrix 会自动变 7×5）。
+
+然后读 §5.9 的判决表：`mixed→math − mix_no_math→math ≥ 0.5 → H1`；`≤ 0.2 → H2`；中间 → 混合。
+
+由于 §5.5 已预排除 vocab 污染，读出的 Δ 就是 capability Δ，不用再分解。
+
+---
+
+## 附录 A) 验收标准（本 README 对齐版）
 
 1. `experiments/draft-demo2/` 仅保留一个文档：`README.md`。  
 2. README 结构统一、去重、无历史脚手架残留。  
-3. mix_no_math 已在设计 / 目录 / runbook / follow-up 中作为一等公民描述。  
-4. runbook 明确说明：`build_matrix.py` 在 v1（6×5）与 mix_no_math 后（7×5）都可直接工作。  
-5. 不修改 `.py/.sh` 代码，不触发训练/bench 抢占当前资源。
+3. mix_no_math 已在设计 / 目录 / runbook / follow-up / §5.5 预验证 / §13 next action 中作为一等公民描述。  
+4. runbook 明确说明：`build_matrix.py` 在 6 行（v1/v2）与 7 行（加 mix_no_math）都可直接工作。  
+5. 每个 figure 文件名自描述，无 legacy `alpha_k_*` / `bootstrap_ci` 冗余命名。
+6. §3 核心发现里每个数字都能在 `figures_v1/matrix.csv` / `vocab_coverage_matrix.csv` 里找到对应。
