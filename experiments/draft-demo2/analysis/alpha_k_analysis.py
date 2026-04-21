@@ -1,11 +1,23 @@
-"""α_k analysis for draft-demo2 (plan §7.3).
+"""Per-token accept-rate analysis for draft-demo2.
 
-Loads ./experiments/draft-demo2/results/alpha_k/<train>__<eval>.json files,
-produces:
-  alpha_k_uncond.png  — unconditional α_k decay curves per (train, eval)
-  alpha_k_cond.png    — conditional α_k decay curves (same layout)
-  alpha_k_sanity.csv  — per-cell table comparing theoretical vs bench accept_length
-  bootstrap_ci.png    — per-cell 95% CI error bars on conditional α_k
+Inputs: ./experiments/draft-demo2/results/alpha_k/<train>__<eval>.json
+        (one file per (train, eval) cell, produced by eval_per_token_accept.py)
+
+Outputs (all names are self-describing — no cryptic α_k abbreviations):
+  per_token_accept_rate.png             — MAIN. Per-step top-1 match rate between
+                                           draft.argmax and target.argmax, measured
+                                           on the eval split in .eval() mode.
+                                           This is demo1's `train/acc_k` computed
+                                           correctly (on eval data, post-training,
+                                           seq-parallel TTT).
+  per_token_accept_rate_conditional.png  — Probability the chain is still correct
+                                           at step k given steps 0..k-1 were all
+                                           correct. Used to derive theoretical AL.
+  per_token_accept_rate_95CI.png         — Same conditional curves with 95%
+                                           binomial CI per cell.
+  accept_length_theo_vs_bench.csv        — Per-cell comparison of theoretical AL
+                                           (from conditional curves) vs sglang
+                                           bench accept_length (sanity check).
 
 Usage:
   python experiments/draft-demo2/analysis/alpha_k_analysis.py \\
@@ -182,37 +194,19 @@ def main():
     train_order = effective_train_order(cells)
     print(f"loaded {len(cells)} α_k cells from {alpha_dir}; rows = {train_order}")
 
-    # --- Renamed outputs for readability (the old names are kept as aliases
-    # via symlink so anything downstream still works). Intuitive names are
-    # what we advertise in README / ADVISOR_REPORT; the old alpha_k_* names
-    # stay for back-compat.
-    #
-    #   per_token_accept_rate.png            — MAIN. per-step top-1 match rate
-    #                                          (= demo1 train/acc_k measured
-    #                                          correctly on eval split). 6×5
-    #                                          grid, each subplot is α_k vs k.
-    #   per_token_accept_rate_conditional.png — probability the chain is still
-    #                                          right at step k (given all
-    #                                          previous steps were right).
-    #                                          Used for theoretical AL derivation.
-    #   per_token_accept_rate_95CI.png       — same conditional curves with
-    #                                          95% binomial CI per cell.
-    #   accept_length_theo_vs_bench.csv      — per-cell table comparing
-    #                                          theoretical AL (from cond α_k)
-    #                                          with sglang bench accept_length.
-
     plot_alpha_curves(
         cells, "alpha_k_uncond",
         out_dir / "per_token_accept_rate.png",
-        "Per-token accept rate α_k (demo1 bug fix)\n"
-        "top-1 match between draft.argmax and target.argmax per TTT step, "
+        "Per-token accept rate (demo1 bug fix)\n"
+        "top-1 match between draft.argmax and target.argmax at TTT step k, "
         "measured on eval split in .eval() mode",
         train_order=train_order,
     )
     plot_alpha_curves(
         cells, "alpha_k_cond",
         out_dir / "per_token_accept_rate_conditional.png",
-        "Conditional α_k (probability chain still correct at step k)",
+        "Conditional per-token accept rate\n"
+        "probability draft is still correct at step k, given steps 0..k-1 were all correct",
         train_order=train_order,
     )
     plot_bootstrap(cells, out_dir / "per_token_accept_rate_95CI.png",
@@ -220,19 +214,6 @@ def main():
 
     bench_al = load_bench_accept_lengths(bench_dir) if bench_dir.exists() else {}
     write_sanity_csv(cells, bench_al, out_dir / "accept_length_theo_vs_bench.csv")
-
-    # Legacy aliases so existing callers (and plan §§) still work.
-    import shutil
-    for old_name, new_name in [
-        ("alpha_k_uncond.png",           "per_token_accept_rate.png"),
-        ("alpha_k_cond.png",             "per_token_accept_rate_conditional.png"),
-        ("bootstrap_ci.png",             "per_token_accept_rate_95CI.png"),
-        ("alpha_k_sanity.csv",           "accept_length_theo_vs_bench.csv"),
-    ]:
-        new_path = out_dir / new_name
-        old_path = out_dir / old_name
-        if new_path.exists():
-            shutil.copyfile(new_path, old_path)
 
     for name in [
         "per_token_accept_rate.png",

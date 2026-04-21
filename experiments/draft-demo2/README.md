@@ -77,50 +77,103 @@ mix_no_math 设计见下一节。
 
 ## 5) mix_no_math 消融设计（重点）
 
-### 动机（直白版）
+### 5.1 研究问题
 
-你要回答的问题就是：
+v1 matrix 里 `mixed → math = 3.10`，比 `chat/code/commonsense/finance → math` 都高。两种可能解释：
 
-> “math 看起来最好。那如果把 mixed 训练集里的 math 去掉，会怎么样？”
+- **H1：看过 math 数据就行**。mixed 里那 10K math 子集贡献了绝大多数 math 列提升。
+- **H2：多域混合本身更通用**。多域的表征抽象度提升了模型对 math 的泛化，与有没有 math 子集关系不大。
 
-对应到实验就是比较两行：
-- `mixed`（包含 math 子集）
-- `mix_no_math`（不含 math 子集）
+mix_no_math 就是 H1 vs H2 的 controlled comparison：**只把 mixed 里的 math 子集拿掉**，其它所有变量不变（总 compute、seed、shared vocab mapping、架构、hparams）。
 
-重点看它们在 **math 列** 的差值。
+### 5.2 实验对照关系
 
-### 数据与对称性
+**必须在 v2（shared vocab）协议下对比**，否则 per-run vocab 会混入 vocab-coverage 噪声。
 
-- 数据组成：`chat + code + commonsense + finance`，各 `12.5K`，合计 `50K`。
-- 与 specialist/mixed 在样本数与训练配置上保持 compute 对称。
+对比表（保留其它行作 baseline，关键只比两行）：
 
-### vocab mapping 策略
+| 对比对 | 关键变量 | 看哪个数 |
+|---|---|---|
+| `mixed → math` vs `mix_no_math → math`（**主要**） | 训练数据是否含 math | Δ accept_length on math 列 |
+| `mixed → {chat,code,commonsense,finance}` vs `mix_no_math → {同列}`（**对照**） | 去掉 math 后 4 个非 math 域各增加 2.5K 样本 | 应接近或略升（4 列） |
+| `mix_no_math → math` vs `chat/code/commonsense/finance specialist → math` | 多域混合无 math vs 单域无 math | 看多域混合本身是否对 math 有增益 |
 
-- 使用 v2 的 shared mapping（5 域 shared，包含 math 的那份），确保与 v2 `mixed` 可直接比较。
+### 5.3 假设 + 判据
 
-### 预算
+- 若 `mixed → math − mix_no_math → math ≥ 0.5`（即从 3.10 降到 ≤ 2.6），支持 H1：**mixed 对 math 的优势主要来自看过 math 数据**。
+- 若差 < 0.2（几乎无下降），支持 H2：**多域混合本身对 math 有帮助**。
+- 其它 4 列 `|Δ| < 0.1`（几乎不变）时，证明对照干净（非 math 列不被 math 子集影响）。
 
-- train 一次：约 `2.3h`
-- bench：约 `1h`
-- α_k：约 `1h`
-- 总计：约 `4.3h`
+### 5.4 数据 & 训练配置
 
-### 先验预测
+| 项 | 值 | 说明 |
+|---|---|---|
+| 数据组成 | chat + code + commonsense + finance 各 12.5K | 4 × 12.5K = 50K，compute 跟其它 specialist / mixed 严格对称 |
+| 训练 hparams | 跟其它 v2 run 完全一致 | 6 epoch, BS=16, lr=1e-4, ttt=7, seed=42 |
+| vocab mapping | **复用 v2 的 shared mapping**（F5 mixed-derived） | **不**为 mix_no_math 重新派生 — 那会引入新混杂。`prepare_shared_vocab_mapping.py` 已把 shared mapping copy 到 mix_no_math 的 cache_key 路径 |
+| 产物放到 | `checkpoints_v2/mix_no_math/`，`results_v2/{matrix,matrix-all,alpha_k}/` | 归 v2，不另起 v3 |
 
-- `mix_no_math → math` 预计从 `3.10` 降至约 `2.4~2.5`。
-- 其它列预计与 `mixed` 接近。
+### 5.5 执行流程（7 步，v2 跑完后执行）
 
-若该预测成立，可支持结论：mixed 对 math 的额外优势主要来自“看过 math 数据”，而非“多域混合的通用神效应”。
+```bash
+cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
 
-### 读图方式（避免歧义）
+# --- 1) 验证 v2 已完成（6 train + mv + bench + α_k 全 COMPLETED） ---
+squeue -u $USER                                          # 应为空
+ls experiments/draft-demo2/checkpoints_v2/ | sort        # 应列 6 个 domain
+ls experiments/draft-demo2/results_v2/alpha_k/ | wc -l   # 应 = 30
 
-- 列数一直是 5（chat/code/commonsense/finance/math 这 5 个 eval 域）。
-- 行数代表“训练出来的 draft 模型个数”：
-  - 先跑完 v1/v2 常规模型时是 6 行；
-  - 再补跑 `mix_no_math` 后就变 7 行。
-- 这个消融最关键只看一件事：
-  - `mixed → math` 和 `mix_no_math → math` 谁高、差多少。
-- 其它列用于验证“去掉 math 后，非 math 领域是否基本不受影响”。
+# --- 2) 生成 mix_no_math 训练数据（登录节点，~30 s） ---
+python experiments/draft-demo2/prepare_data.py
+# 产出 cache/dataset/onlinesd_mix_no_math_50k.jsonl (4 × 12.5K = 50K)
+
+# --- 3) 补 assistant response（gpuh2002，~6 min，只跑这一个 domain） ---
+# generate_responses.sh 会遍历 DOMAINS 列表里所有 jsonl；为省时只补 mix_no_math:
+python experiments/draft-demo2/generate_responses.py \
+    --input  cache/dataset/onlinesd_mix_no_math_50k.jsonl \
+    --output cache/dataset/onlinesd_mix_no_math_50k_with_resp.jsonl \
+    --num-shards 1 --shard-id 0 --target Qwen/Qwen3-4B --max-new-tokens 1024
+# 或者 sbatch generate_responses.sh full（把 DOMAINS 加上 mix_no_math 后再跑，更安全）
+
+# --- 4) 把 v2 shared vocab_mapping copy 到 mix_no_math 的 cache_key ---
+# prepare_shared_vocab_mapping.py 已把 mix_no_math 加入 DOMAINS，直接重跑一次即可：
+sbatch experiments/draft-demo2/prepare_shared_vocab_mapping.sh    # ~3 min（mixed mapping 已有，只新增 copy）
+
+# --- 5) 训练 mix_no_math 一个 run（gpuh2001 或 2002 空闲节点，~2.3h） ---
+sbatch experiments/draft-demo2/train.sh mix_no_math
+# 输出 experiments/draft-demo2/checkpoints/mix_no_math/epoch_*_step_*
+# 跑完手工 mv 到 v2 结构：
+#   mv experiments/draft-demo2/checkpoints/mix_no_math \
+#      experiments/draft-demo2/checkpoints_v2/mix_no_math
+
+# --- 6) bench + α_k（gpuh2002，~2h） ---
+# bench_all_ckpts.sh / eval_alpha.sh 已把 mix_no_math 放进 TRAIN_DOMAINS，自动 pick up
+sbatch experiments/draft-demo2/bench_all_ckpts.sh         # 新增 6 cell（1 domain × 6 epoch × 5 eval × 1 = 30 cell 若 all-ckpts，或 5 若只 final）
+sbatch experiments/draft-demo2/eval_alpha.sh              # 新增 5 cell
+
+# --- 7) 出图 + 回答研究问题 ---
+# 所有分析脚本都会自动 pick up 新的 mix_no_math 行（动态 effective_train_order）
+python experiments/draft-demo2/analysis/build_matrix.py \
+    experiments/draft-demo2/results_v2/matrix \
+    --out experiments/draft-demo2/figures_v2/matrix.png \
+    --csv experiments/draft-demo2/figures_v2/matrix.csv
+# matrix.csv 里多一行 mix_no_math，直接对比它与 mixed 行的 5 个数字
+```
+
+### 5.6 预算与总时长
+
+- Step 2-4：~10 min
+- Step 5 train：~2.3h
+- Step 6 bench + α_k：~2h
+- **总计 ~4.5h**，比常规 v2 单 domain pipeline 略多（多了 vocab mapping copy）
+
+### 5.7 读图要点
+
+- matrix heatmap 从 6 行变 7 行，**列数始终 5**
+- 聚焦 `mixed` 和 `mix_no_math` **两行**的 5 个数字，其它行用于校验对照干净
+- per_token_accept_rate 图按同样 7×5 布局自动扩展（α_k 里 mix_no_math 多 5 个 cell）
+
+---
 
 ---
 
@@ -230,23 +283,23 @@ python experiments/draft-demo2/analysis/vocab_coverage_matrix.py \
 
 ## 8) Metrics & Analysis
 
-1. `accept_length`（主指标）
-   - 来自 bench，是真实推理口径，作为 AL 的 ground truth。
+**主指标（真实推理口径）**：
 
-2. `per_token_accept_rate`（`alpha_k_uncond`）
-   - 修复 demo1 的统计错位后，用于可信地观察每个 k 的匹配率衰减。
+- `accept_length`：bench 实测每次 target 前向被 accept 的 token 数。**AL 的 ground truth**。
 
-3. `alpha_k_cond_tf`
-   - teacher-forced 条件上界。
+**per-token 指标（修 demo1 `train/acc_k` 三重错位）**：
 
-4. `alpha_k_cond_fr_parallel`
-   - seq-parallel free-run surrogate（非严格单 anchor 链）。
+α_k JSON 文件里有三列指标（`results/alpha_k/<train>__<eval>.json`）：
 
-5. `theoretical_accept_length` vs `bench accept_length`
-   - 用于 sanity check 理论值和实测值是否一致。
+| JSON 字段 | 对应图 | 语义 |
+|---|---|---|
+| `alpha_k_uncond` | `per_token_accept_rate.png`（**主图**） | draft 在 TTT 第 k 步独立 top-1 命中率。直接对标 demo1 `train/acc_k`，修掉 eval/train、`eval()`/`train()`、teacher-forced/free-run 三重错位 |
+| `alpha_k_cond_tf` | `per_token_accept_rate_conditional.png`（上界线） | teacher-forced 累积条件概率（假设前 k-1 步都对，第 k 步还对的概率）。上界参考 |
+| `alpha_k_cond_fr_parallel` | `per_token_accept_rate_conditional.png`（实际线） + `_95CI.png` | seq-parallel free-run surrogate。非严格单 anchor 链（跨位置 attention 轻度污染），真实 AL 仍以 bench 为准 |
 
-6. `vocab_coverage_matrix`
-   - 独立 CPU 分析，把“token 不覆盖”与“建模能力差”拆开看。
+**Sanity**：`accept_length_theo_vs_bench.csv` 对每 cell 比较 `1 + Σ cond_fr_parallel` 的 theoretical AL vs bench AL，`rel diff < 15%` 视为脚本正确（本实验 chat→chat 约 +37%，属 surrogate 偏乐观的预期范围）。
+
+**独立分析**：`vocab_coverage_matrix.png/csv`。纯 CPU 跑，直接对比 `train A 的 top-32k` 对 `eval B 的 token 频率` 的覆盖率。把 matrix 非对角掉分分解为「vocab 不覆盖」+「capability 差」两份贡献。
 
 ---
 
