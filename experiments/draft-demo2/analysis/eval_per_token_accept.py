@@ -157,6 +157,13 @@ def ttt_forward_uncond(draft, input_ids, target, loss_mask, hidden_states, K):
     # Trainer step 2: project once
     hidden = draft.project_hidden_states(hidden_states.to(next(draft.parameters()).dtype))
 
+    # draft.t2d is a bool buffer of shape (target_vocab_size,) marking which
+    # target tokens are in the draft's top-k vocab subset. We use it each
+    # TTT step (1) to reduce target logits to draft-vocab space before
+    # taking argmax, (2) to mask out positions whose gold token isn't in
+    # the draft vocab (the draft can never match those).
+    # This mirrors _compute_target_p in specforge/core/eagle3.py:589-599.
+
     # Build attention mask (sdpa convention — same as trainer for sdpa backend)
     attn_mask_4d = draft.prepare_decoder_attention_mask(
         attention_mask=torch.ones((bsz, seq_length), dtype=torch.bool, device=device),
@@ -192,28 +199,28 @@ def ttt_forward_uncond(draft, input_ids, target, loss_mask, hidden_states, K):
             use_cache=True,
         )
         logits = draft.compute_logits(hidden)            # (1, L, draft_vocab)
-        pred = logits.argmax(dim=-1)                     # (1, L)
-        gold = target.argmax(dim=-1)                     # (1, L), in DRAFT vocab via t2d
-
-        # gold here is per the SHIFTED target: target[..., k+offset] in trainer.
-        # Trainer slices target_p_padded[:, idx:idx+seq_length]. In our case we
-        # collapse that by left-shifting `target` once per step (analogous to
-        # padding(loss_mask, left=False) at the end of each step).
-        match = (pred == gold) & cur_loss_mask.bool()    # (1, L) per-step matches
+        pred = logits.argmax(dim=-1)                     # (1, L) draft-vocab idx
+        # Reduce target logits to draft vocab, then argmax — same space as pred
+        gold = target[..., draft.t2d].argmax(dim=-1)     # (1, L) draft-vocab idx
+        # Positions where gold's actual top token in target vocab is NOT in
+        # draft vocab: draft cannot match. Exclude from denominator to avoid
+        # artificially penalising cells where target outputs rare tokens.
+        target_top = target.argmax(dim=-1)               # (1, L) target-vocab idx
+        in_draft = draft.t2d[target_top]                 # (1, L) bool
+        step_mask = cur_loss_mask.bool() & in_draft      # (1, L) bool
+        match = (pred == gold) & step_mask               # (1, L)
 
         n_match = int(match.sum().item())
-        n_total = int(cur_loss_mask.sum().item())
+        n_total = int(step_mask.sum().item())
         correct[k] = n_match
         total[k]   = n_total
 
-        # cond α_k: positions still right at every step <= k
-        still_correct = still_correct & cur_loss_mask.bool()
+        # cond α_k: positions still right at every step <= k AND in current eval mask
+        still_correct = still_correct & step_mask
         n_cond_total = int(still_correct.sum().item())
         cond_total[k] = n_cond_total
-        # Match for cond uses the same `match` but restricted to still_correct
         n_cond_match = int((match & still_correct).sum().item())
         cond_correct[k] = n_cond_match
-        # Update still_correct for next step
         still_correct = still_correct & match
 
         # Shift target / cur_input_ids / cur_loss_mask left by 1 for next TTT step
