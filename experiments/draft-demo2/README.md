@@ -13,38 +13,121 @@
 
 ---
 
-## 2) 当前进度（2026-04-21 晚）
+## 2) 当前进度（2026-04-22 早）
 
-### v1（realistic, per-run vocab）
+### v1（realistic, per-run vocab） — **已交付**
 
-已完成并出图（`figures_v1/`）：
-- matrix
-- diag_vs_offdiag
-- asymmetry
-- convergence
-- per_token_accept_rate
-- vocab_coverage_matrix
+| 产物 | 文件（`figures_v1/`） | 状态 |
+|---|---|---|
+| 6×5 accept_length matrix | `matrix.png` / `matrix.csv` | ✅ |
+| specialist diag vs off-diag 柱图 | `diag_vs_offdiag.png` | ✅ |
+| specialist 非对称热力图 `M[A→B]−M[B→A]` | `asymmetry.png` | ✅ |
+| 180 cell 收敛曲线（6×5×6 ckpt） | `convergence_curves.{png,csv}` + `convergence_summary.csv` | ✅ |
+| per-token accept rate（主图，修 demo1 bug） | `per_token_accept_rate.png` | ✅ |
+| cond α_k 衰减曲线 | `per_token_accept_rate_conditional.png` | ✅ |
+| cond α_k 95% CI | `per_token_accept_rate_95CI.png` | ✅ |
+| theoretical AL vs bench AL sanity | `accept_length_theo_vs_bench.csv` | ✅ |
+| 训练数据 vocab 覆盖矩阵 | `vocab_coverage_matrix.{png,csv}` | ✅ |
 
-### v2（controlled, shared vocab，F5 后 retrain）
+### v2（controlled, shared vocab, F5 retrain） — **运行中**
 
-- 共享 vocab mapping 已准备完成。
-- retrain 正在串行（gpuh2002），预计明早跑完。
-- 后续顺序：`bench_all_ckpts_v2` → `α_k_v2`。
+- F5 共享 vocab mapping 已准备 ✅
+- 训练依赖链：4/6 已完成（chat/code/commonsense/finance），math 正跑、mixed 排队
+- 后续节点：`mv-v2 → bench_all_ckpts_v2 → α_k_v2`
+- 预计今早 ~07:15 全部跑完
 
-### mix_no_math
+### mix_no_math — 计划中
 
-- 当前状态：计划中。
-- 执行策略：v2 全部跑完后，追加约 4.3h 的单次消融（train + bench + α_k）。
+- v2 全部完成后追加一个消融 run（~4.5h 全链路），用来回答 H1/H2（见 §5）
 
 ---
 
-## 3) 核心发现（v1 阶段）
+## 3) 核心发现（v1 实测数字）
 
-1. specialist 效应强弱分层明显：**math +90%** 最强；chat/finance 仅 **+3~6%**，收益接近白训。  
-2. mixed 是通用部署 sweet spot：各列大致在 **2.26~3.10**，总体贴近对角线表现。  
-3. math 呈现“单向领域”特征：任何 draft 到 math 列都不低（≥1.66），但 math specialist 外溢最差。  
-4. 跨域掉分可分解为：约 **25~40% vocab coverage** + **60~75% capability gap**（由 vocab_coverage_matrix 量化）。  
-5. `per_token_accept_rate`（α_k uncond）修复了 demo1 的统计错位：chat→chat 从“0.72 过高平顶”回到“约 0.61 起步、随 k 缓降”的合理形态。
+### 3.1 6×5 accept_length matrix
+
+| train \ eval | chat | code | commonsense | finance | math |
+|---|---:|---:|---:|---:|---:|
+| **chat** | **2.33** | 2.02 | 2.14 | 2.16 | 2.49 |
+| **code** | 1.79 | **2.49** | 1.85 | 1.85 | 2.31 |
+| **commonsense** | 2.07 | 1.84 | **2.30** | 2.00 | 2.06 |
+| **finance** | 2.15 | 2.11 | 2.08 | **2.29** | 2.55 |
+| **math** | 1.58 | 1.90 | 1.68 | 1.66 | **3.24** |
+| **mixed** | 2.28 | 2.42 | 2.26 | 2.27 | 3.10 |
+
+粗体为对角线（in-domain）。
+
+### 3.2 specialist 效应分两档
+
+| specialist | in-domain | cross-domain mean | Δ% |
+|---|---:|---:|---:|
+| **math** | 3.24 | 1.70 | **+90.1%** |
+| code | 2.49 | 1.95 | +27.7% |
+| commonsense | 2.30 | 1.99 | +15.5% |
+| chat | 2.33 | 2.20 | +5.9% |
+| finance | 2.29 | 2.22 | +3.0% |
+
+**结论**：math / code specialist 训 draft 性价比高；chat / finance specialist 收益太弱，部署没必要单训（chat 对话多样、finance 单源 Finance Alpaca 自带狭窄，specialist 效应被稀释）。
+
+### 3.3 mixed 是通用部署 sweet spot
+
+mixed 行：**2.28 / 2.42 / 2.26 / 2.27 / 3.10** —— 基本贴着每个 domain 的 specialist 对角线（除了 chat 略低 0.05）。vocab coverage 也支撑：mixed 对所有 5 eval domain 覆盖 **99%+**。
+
+**结论**：线上"不知道用户是什么领域"时用 mixed 最安全。
+
+### 3.4 math 是"单向"领域
+
+- **math 列全正偏移**：任何 draft 在 math eval 上 **≥ 2.06**（最弱的 commonsense→math 也有 2.06）
+- **math 行负偏移**：math specialist 在 chat/commonsense/finance 掉到 **1.58-1.68**
+- 非对称性（`M[A→B] − M[B→A]`）math 主导：
+
+    | A ↔ B | A→B | B→A | Δ |
+    |---|---:|---:|---:|
+    | chat ↔ math | 2.49 | 1.58 | **+0.91** |
+    | finance ↔ math | 2.55 | 1.66 | **+0.89** |
+    | code ↔ math | 2.31 | 1.90 | +0.41 |
+    | commonsense ↔ math | 2.06 | 1.68 | +0.38 |
+    | 其余所有 pair | — | — | < 0.26 |
+
+**结论**：math 文本结构化强（数字/公式/符号重复），所有 draft 都能蹭便宜；但 math 训练数据太窄，用它训 draft 完全无法 generalize。
+
+### 3.5 跨域掉分分解：vocab ≤ 40%，capability ≥ 60%
+
+vocab coverage matrix 给出结构性上界：
+
+| train A \ eval B | chat | code | commonsense | finance | math |
+|---|---:|---:|---:|---:|---:|
+| chat | 99.67% | 96.17% | 98.45% | 99.40% | 99.30% |
+| code | 93.96% | 99.81% | 93.00% | 95.31% | 99.14% |
+| commonsense | 98.93% | 94.47% | 99.95% | 98.32% | 98.66% |
+| finance | 99.33% | 96.98% | 98.12% | 99.70% | 99.61% |
+| **math** | **91.97%** | **90.42%** | **96.06%** | **93.61%** | 100.00% |
+| mixed | 99.27% | 99.06% | 99.55% | 99.32% | 99.89% |
+
+math 行最窄：9-10% 的 chat/code token 不在 math 的 top-32k 里 → 这部分 token 结构上不可能被 draft 预测。把"accept_length 跨域掉分"按 `vocab upper bound = col_max_AL × (1 - coverage)` 分解：
+
+| 跨域点 | AL drop | vocab 上限 | vocab 占比上限 | 剩下是 capability |
+|---|---:|---:|---:|---:|
+| math → chat | 2.33 − 1.58 = 0.75 | 2.33 × 8.03% ≈ 0.19 | ≤ **25%** | ≥ 75% |
+| math → code | 2.49 − 1.90 = 0.59 | 2.49 × 9.58% ≈ 0.24 | ≤ **40%** | ≥ 60% |
+| math → finance | 2.29 − 1.66 = 0.63 | 2.29 × 6.39% ≈ 0.15 | ≤ **23%** | ≥ 77% |
+| math → commonsense | 2.30 − 1.68 = 0.62 | 2.30 × 3.94% ≈ 0.09 | ≤ **15%** | ≥ 85% |
+
+**结论**：v2 共享 vocab 最多只能把跨域掉分抬升 ~15-40%，**主要 distribution shift 来自"模型训窄了"，不是"字表没选对"**。v2 实测数字就是这个 claim 的裁决。
+
+### 3.6 per-token accept rate 修复 demo1 bug
+
+demo1 的 `train/acc_k` 有三重错位（训练集 / 训练中 / teacher-forced），在正确位置（eval 集 + `.eval()` 模式 + seq-parallel TTT）重测后：
+
+- chat → chat 从 demo1 的"0.72 平顶"回到 **α_0=0.72 → α_6≈0.61** 的合理缓降
+- 对角线曲线最高、衰减最缓；跨域格子整体下移、衰减更陡
+- mixed 行在各 eval domain 上都接近对应 specialist 对角线
+
+完整 6×5 网格见 `figures_v1/per_token_accept_rate.png`，条件链 + 95% CI 见 `_conditional.png` / `_95CI.png`。
+
+### 3.7 理论 AL vs 实测 AL
+
+`accept_length_theo_vs_bench.csv` per-cell 对比：chat→chat 理论 AL（由 `cond_fr_parallel` 推）≈ 3.20，实测 2.33，`rel diff ≈ +37%`。超出的部分来自 `cond_fr_parallel` 作为 seq-parallel surrogate 的"跨位置 attention 救回错误"污染（见 §9 caveat 3）。**真实 AL 以 bench 为准**；理论 AL 只作乐观上界参考。
 
 ---
 
