@@ -1,171 +1,304 @@
-# draft-demo2: EAGLE3 Draft Distribution-Shift Matrix
+# draft-demo2: Unified Experiment README (v1 published, v2 running, mix_no_math planned)
 
-**Quick-start read.** 完整设计见 [`EXPERIMENT_PLAN.md`](EXPERIMENT_PLAN.md)，师兄汇报版见 [`ADVISOR_REPORT.md`](ADVISOR_REPORT.md)。
+## 1) Overview
 
-## 目标
+一句话：本实验用 onlinesd 做 EAGLE3 draft 的 domain distribution-shift 系统评估，并用离线 α_k 修复 demo1 `train/acc_k` 的三重错位。
 
-1. 用 onlinesd 5 个 domain 训 5 specialist + 1 mixed，在 5 eval domain 上
-   建 **6×5 accept_length matrix**，量化 EAGLE3 draft 的 domain distribution shift。
-2. 用离线 α_k 脚本修 demo1 `train/acc_k` 的三重错位
-   （训练数据 / 训练时 / teacher-forced），产出**可信的 per-token accept rate**。
+本次交付目标：
 
-## 现状（2026-04-21）
+1. 交付 `accept_length` 分布迁移矩阵：
+   - **6×5** = 6 个训练模型（chat/code/commonsense/finance/math/mixed）× 5 个评估域
+   - **7×5** = 在上面基础上再加 1 行 `mix_no_math`（仍然是同样 5 个评估域）
+2. 交付可信 `per_token_accept_rate`（离线 α_k），替代 demo1 里不对齐的 `train/acc_k` 读数。
 
-**v1（realistic，per-run vocab_mapping）**：
-| 产物 | 状态 | 位置 |
-|---|---|---|
-| 6×5 accept_length matrix | ✅ 出完 | `figures_v1/matrix.png` `figures_v1/matrix.csv` |
-| specialist diag vs off-diag | ✅ 出完 | `figures_v1/diag_vs_offdiag.png` |
-| 非对称性 M[A→B]−M[B→A] | ✅ 出完 | `figures_v1/asymmetry.png` |
-| 训练收敛曲线 (6×5×6 = 180 cells) | ✅ 出完 | `figures_v1/convergence_curves.png` + `.csv` |
-| α_k（三列指标） | 🏃 job 74019 R on gpuh2002，~2.7h | 跑完在 `results_v1/alpha_k/*.json` |
+---
 
-**v2（controlled，共享 vocab_mapping，用于干净对照）**：
-| 产物 | 状态 |
-|---|---|
-| F5 prep (共享 d2t/t2d) | ✅ 完（job 74017，6 文件 size 一致） |
-| retrain × 6 | ⏳ job 74021-74026 PD on gpuh2001，~14h（等 jhli 释放节点） |
-| v2 bench_all_ckpts | ⏳ job 74033 PD 等 74032 rename |
-| v2 α_k | ⏳ job 74034 PD 等 74033 |
+## 2) 当前进度（2026-04-21 晚）
 
-## 目录
+### v1（realistic, per-run vocab）
 
-```
+已完成并出图（`figures_v1/`）：
+- matrix
+- diag_vs_offdiag
+- asymmetry
+- convergence
+- per_token_accept_rate
+- vocab_coverage_matrix
+
+### v2（controlled, shared vocab，F5 后 retrain）
+
+- 共享 vocab mapping 已准备完成。
+- retrain 正在串行（gpuh2002），预计明早跑完。
+- 后续顺序：`bench_all_ckpts_v2` → `α_k_v2`。
+
+### mix_no_math
+
+- 当前状态：计划中。
+- 执行策略：v2 全部跑完后，追加约 4.3h 的单次消融（train + bench + α_k）。
+
+---
+
+## 3) 核心发现（v1 阶段）
+
+1. specialist 效应强弱分层明显：**math +90%** 最强；chat/finance 仅 **+3~6%**，收益接近白训。  
+2. mixed 是通用部署 sweet spot：各列大致在 **2.26~3.10**，总体贴近对角线表现。  
+3. math 呈现“单向领域”特征：任何 draft 到 math 列都不低（≥1.66），但 math specialist 外溢最差。  
+4. 跨域掉分可分解为：约 **25~40% vocab coverage** + **60~75% capability gap**（由 vocab_coverage_matrix 量化）。  
+5. `per_token_accept_rate`（α_k uncond）修复了 demo1 的统计错位：chat→chat 从“0.72 过高平顶”回到“约 0.61 起步、随 k 缓降”的合理形态。
+
+---
+
+## 4) 实验设计
+
+### 训练域（7）
+
+`chat / code / commonsense / finance / math / mixed / mix_no_math`
+
+### 评估域（5）
+
+`chat / code / commonsense / finance / math`
+
+### 统一训练配置
+
+- 每 run 数据量：`N=50K`
+- epoch：`6`
+- effective batch size：`16`（2/GPU × 8 GPU）
+- seed：`42`
+- spec config（bench）：`1,3,1,4`
+
+### v1 vs v2 命名约定
+
+- **v1 (realistic)**：每个 run 用各自 per-run vocab mapping。 
+- **v2 (controlled)**：所有 run 共用 mixed 派生的 shared vocab mapping（F5）。
+
+mix_no_math 设计见下一节。
+
+---
+
+## 5) mix_no_math 消融设计（重点）
+
+### 动机（直白版）
+
+你要回答的问题就是：
+
+> “math 看起来最好。那如果把 mixed 训练集里的 math 去掉，会怎么样？”
+
+对应到实验就是比较两行：
+- `mixed`（包含 math 子集）
+- `mix_no_math`（不含 math 子集）
+
+重点看它们在 **math 列** 的差值。
+
+### 数据与对称性
+
+- 数据组成：`chat + code + commonsense + finance`，各 `12.5K`，合计 `50K`。
+- 与 specialist/mixed 在样本数与训练配置上保持 compute 对称。
+
+### vocab mapping 策略
+
+- 使用 v2 的 shared mapping（5 域 shared，包含 math 的那份），确保与 v2 `mixed` 可直接比较。
+
+### 预算
+
+- train 一次：约 `2.3h`
+- bench：约 `1h`
+- α_k：约 `1h`
+- 总计：约 `4.3h`
+
+### 先验预测
+
+- `mix_no_math → math` 预计从 `3.10` 降至约 `2.4~2.5`。
+- 其它列预计与 `mixed` 接近。
+
+若该预测成立，可支持结论：mixed 对 math 的额外优势主要来自“看过 math 数据”，而非“多域混合的通用神效应”。
+
+### 读图方式（避免歧义）
+
+- 列数一直是 5（chat/code/commonsense/finance/math 这 5 个 eval 域）。
+- 行数代表“训练出来的 draft 模型个数”：
+  - 先跑完 v1/v2 常规模型时是 6 行；
+  - 再补跑 `mix_no_math` 后就变 7 行。
+- 这个消融最关键只看一件事：
+  - `mixed → math` 和 `mix_no_math → math` 谁高、差多少。
+- 其它列用于验证“去掉 math 后，非 math 领域是否基本不受影响”。
+
+---
+
+## 6) 目录结构（当前）
+
+```text
 experiments/draft-demo2/
-├── README.md                          # 本文件
-├── EXPERIMENT_PLAN.md                 # 完整设计 + runbook + 事故日志
-│
-├── prepare_data.py                    # 数据准备：onlinesd → 50K/domain jsonl + eval split
-├── generate_responses.py              # 单 GPU sglang offline Engine worker
-├── generate_responses.sh              # 8-GPU driver（smoke 5K or full 50K）
-├── prepare_shared_vocab_mapping.py    # [F5] 共享 vocab_mapping 预生成（消除 per-run 偏差）
-│
-├── preflight.sh                       # 无 GPU 检查（12 jsonl + benchmarker + schema）
-│
-├── train.sh                           # 全量训练（每域 50K × 6 epoch，FSDP 8 GPU）
-├── train_smoke.sh                     # 冒烟训练（5K × 3 epoch，验证 pipeline）
-│
-├── bench_matrix.sh                    # 6×5 bench，仅 final ckpt（30 cells）
-├── bench_all_ckpts.sh                 # 6×6×5 bench，所有 epoch（180 cells，收敛曲线用）
-├── eval_alpha.sh                      # 30 cell 离线 α_k（3 个指标并列）
-│
+├── README.md                     # 本文件（唯一文档）
+├── prepare_data.py               # 下载 + 子采样 7 训练 jsonl + 5 eval jsonl
+├── generate_responses.py
+├── generate_responses.sh         # Qwen3-4B 离线补 assistant turn
+├── prepare_shared_vocab_mapping.py
+├── prepare_shared_vocab_mapping.sh   # F5: 共享 d2t/t2d
+├── preflight.sh                  # 10 秒无 GPU 数据检查
+├── train.sh
+├── train_smoke.sh                # 全量训练 / 冒烟训练
+├── bench_matrix.sh               # final ckpt；6×5 或 7×5（有 mix_no_math 时）
+├── bench_all_ckpts.sh            # 全 epoch；6×6×5 或 7×6×5
+├── eval_alpha.sh                 # 6×5 或 7×5 offline α_k
 ├── analysis/
-│   ├── eval_per_token_accept.py       # α_k 核心脚本（seq-parallel TTT，trainer-faithful）
-│   ├── build_matrix.py                # matrix.png + matrix.csv
-│   ├── diag_vs_offdiag.py             # diag_vs_offdiag.png + asymmetry.png
-│   ├── convergence_curves.py          # 6×5 小图收敛曲线
-│   └── alpha_k_analysis.py            # α_k 曲线 + 95% CI + sanity csv
-│
-├── checkpoints/<domain>/epoch_*_step_*/    # 训出的 ckpt（6 × 6 = 36 目录）
-├── results/
-│   ├── matrix/                        # 30-cell bench
-│   ├── matrix-all/                    # 180-cell bench
-│   └── alpha_k/                       # 30-cell α_k json
-├── figures/                           # 所有出图 + csv
-└── logs/                              # SLURM + 各 job 日志
+│   ├── eval_per_token_accept.py     # α_k 核心，seq-parallel TTT
+│   ├── build_matrix.py              # 动态 train_order heatmap
+│   ├── diag_vs_offdiag.py           # diag vs off-diag + asymmetry
+│   ├── convergence_curves.py        # 全 ckpt 收敛曲线
+│   ├── alpha_k_analysis.py          # per_token_accept_rate + sanity csv
+│   └── vocab_coverage_matrix.py     # vocab 对跨域掉分贡献度
+├── checkpoints_v1/  results_v1/  figures_v1/
+├── checkpoints_v2/  results_v2/  figures_v2/
+└── logs/
 ```
 
-## 跑一遍（端到端，从干净 repo 开始）
+---
 
-所有命令从 `SpecForge/` 仓库根目录执行。节点：`gpuh2001` 训练、`gpuh2002` 生成/bench/α_k（可以 `sbatch -w <node>` 覆盖）。
+## 7) End-to-end Runbook（单一推荐流程）
+
+说明：不再使用历史上的两节点 dependency + symlink 脚手架。当前推荐为三阶段串行：基础流程（v1）→ v2（shared vocab）→ mix_no_math 追加。
+
+所有脚本均通过 `sbatch` 提交。
+- 训练默认脚本写死在 `gpuh2001`
+- bench / α_k 默认脚本写死在 `gpuh2002`
+- 如需覆盖：`sbatch -w <node> ...`
+
+### 阶段 A：基础流程（v1）
+
+1. 数据准备：
+   - `python experiments/draft-demo2/prepare_data.py`（约 5 min）
+   - `bash experiments/draft-demo2/preflight.sh`
+2. 离线补 assistant turn：
+   - `sbatch experiments/draft-demo2/generate_responses.sh full`（约 56 min）
+3. 训练：
+   - `for d in chat code commonsense finance math mixed; do sbatch experiments/draft-demo2/train.sh $d; done`
+   - 单 domain 约 2.3h，6 domain 串行约 14h
+4. bench：
+   - final：`sbatch experiments/draft-demo2/bench_matrix.sh`（约 1.5h）
+   - all ckpts：`sbatch experiments/draft-demo2/bench_all_ckpts.sh`（约 3.5h）
+5. α_k：
+   - `sbatch experiments/draft-demo2/eval_alpha.sh`（约 2.7h）
+
+### 阶段 B：v2（shared vocab, F5）
+
+1. 共享 vocab mapping：
+   - `sbatch experiments/draft-demo2/prepare_shared_vocab_mapping.sh`（约 20 min）
+2. 用同样训练/bench/α_k流程重跑 v2（当前正在执行）。
+
+### 阶段 C：mix_no_math 追加（v2 完成后）
+
+1. 训练：
+   - `sbatch experiments/draft-demo2/train.sh mix_no_math`（约 2.3h）
+2. bench + α_k：
+   - `sbatch experiments/draft-demo2/bench_matrix.sh`（自动纳入该行；无 ckpt 时自动 skip）
+   - `sbatch experiments/draft-demo2/bench_all_ckpts.sh`
+   - `sbatch experiments/draft-demo2/eval_alpha.sh`
+3. 总预算约 4.3h。
+
+### 出图命令（6 行/7 行共用）
 
 ```bash
-# --- Step 0: 数据准备（登录节点，5-10 min） ---
-export HF_ENDPOINT=https://hf-mirror.com
-python experiments/draft-demo2/prepare_data.py
-bash experiments/draft-demo2/preflight.sh
-
-# --- Step 1: target 预生成 assistant response（gpuh2002，~56 min） ---
-# onlinesd 原 merged/ 里只有 user prompt，必须先用 Qwen3-4B greedy
-# 离线补 response 才能训（否则 loss=0）
-sbatch experiments/draft-demo2/generate_responses.sh full
-
-# --- Step 1.5: [F5 可选] 共享 vocab_mapping（消除 per-run 偏差） ---
-# 见 EXPERIMENT_PLAN.md §20。注意：specforge 导入链需要 CUDA 初始化，
-# login 节点跑会炸；必须 sbatch 到 GPU 节点。
-sbatch experiments/draft-demo2/prepare_shared_vocab_mapping.sh
-# （或 sbatch -w gpuh2001 ... 指定节点）
-
-# --- Step 2: 训练 6 domain（gpuh2001，单节点 ~14h 串行 / 双节点 ~7h） ---
-for d in chat code commonsense finance math mixed; do
-    sbatch experiments/draft-demo2/train.sh $d
-done
-
-# --- Step 3: bench（gpuh2002，~3-4h all-ckpts / ~1.5h 仅 final） ---
-sbatch experiments/draft-demo2/bench_all_ckpts.sh        # 180 cells（含收敛曲线）
-# 或 sbatch experiments/draft-demo2/bench_matrix.sh      # 30 cells（只 final）
-
-# --- Step 4: α_k（gpuh2002，~2.7h） ---
-sbatch experiments/draft-demo2/eval_alpha.sh
-
-# --- Step 5: 出图 + sanity（登录节点，5 min） ---
-# 从 all-ckpts 拷 final 到 matrix/ 供 build_matrix 识别
-mkdir -p experiments/draft-demo2/results/matrix
-for d in chat code commonsense finance math mixed; do
-    last=$(ls experiments/draft-demo2/results/matrix-all/train_${d}_epoch_*_results_*.jsonl | sort -V | tail -1)
-    cp "$last" "experiments/draft-demo2/results/matrix/train_${d}_results_final.jsonl"
-done
 python experiments/draft-demo2/analysis/build_matrix.py \
-    experiments/draft-demo2/results/matrix \
-    --out experiments/draft-demo2/figures/matrix.png \
-    --csv experiments/draft-demo2/figures/matrix.csv
+  experiments/draft-demo2/results/matrix \
+  --out experiments/draft-demo2/figures/matrix.png \
+  --csv experiments/draft-demo2/figures/matrix.csv
+
 python experiments/draft-demo2/analysis/diag_vs_offdiag.py \
-    experiments/draft-demo2/results/matrix \
-    --out-dir experiments/draft-demo2/figures
+  experiments/draft-demo2/results/matrix \
+  --out-dir experiments/draft-demo2/figures
+
 python experiments/draft-demo2/analysis/convergence_curves.py \
-    experiments/draft-demo2/results/matrix-all \
-    --out-dir experiments/draft-demo2/figures
+  experiments/draft-demo2/results/matrix-all \
+  --out-dir experiments/draft-demo2/figures
+
 python experiments/draft-demo2/analysis/alpha_k_analysis.py \
-    experiments/draft-demo2/results/alpha_k \
-    --bench-dir experiments/draft-demo2/results/matrix \
-    --out-dir experiments/draft-demo2/figures
+  experiments/draft-demo2/results/alpha_k \
+  --bench-dir experiments/draft-demo2/results/matrix \
+  --out-dir experiments/draft-demo2/figures
+
+python experiments/draft-demo2/analysis/vocab_coverage_matrix.py \
+  --alpha-dir experiments/draft-demo2/results/alpha_k \
+  --bench-dir experiments/draft-demo2/results/matrix \
+  --out-dir experiments/draft-demo2/figures
 ```
 
-## 关键知识点（新手入坑必读）
+备注（一句话版）：同一条 `build_matrix.py` 命令不用改。
+- 结果目录里只有 6 个训练模型结果时，图就是 6×5；
+- 多了 `mix_no_math` 这一行结果后，自动画成 7×5。
 
-1. **onlinesd 的坑**：`merged/*_train_shuffled.jsonl` **只含 user prompt**（数据集是为 "online SD" 设计，response 预期运行时生成）。必须用 `generate_responses.sh` 离线补 target greedy response，否则 `loss_mask` 全 0、训练 `loss=0.00` 学不到。
+---
 
-2. **α_k 三列指标**（`eval_per_token_accept.py` 输出）：
-   - `alpha_k_uncond`：trainer `acc_k` 口径（分母 `loss_mask.sum()`，分子 `pred==gold & position_mask`）。**直接对标 demo1 `train/acc_i`，修复三重错位。**
-   - `alpha_k_cond_tf`：teacher-forced 上界——同一次 forward 里累积 still-correct 的条件概率。
-   - `alpha_k_cond_fr_parallel`：free-run 代理——draft 的 argmax 回灌 input_ids，但**同一 sequence 内位置跨步共享 attention**，与 sglang 单 anchor 链不完全等价（记为 surrogate，见 `EXPERIMENT_PLAN.md` §19.3）。
-   - `bench accept_length` 始终是 real-AL 的 ground truth。
+## 8) Metrics & Analysis
 
-3. **节点分配**：
-   - `train.sh` / `train_smoke.sh` → `gpuh2001`（写死 `#SBATCH --nodelist`）
-   - `generate_responses.sh` / `bench_*.sh` / `eval_alpha.sh` → `gpuh2002`
-   - 全部 `72 CPU / 1000G`（允许和其他 user 共占 gpuh2001/2002）
-   - 想换节点：`sbatch -w <node>` 覆盖
+1. `accept_length`（主指标）
+   - 来自 bench，是真实推理口径，作为 AL 的 ground truth。
 
-4. **HF 镜像 + 离线**：计算节点无外网 DNS，所有 sbatch 脚本都 `export HF_HUB_OFFLINE=1` 强制吃本地缓存。demo1 已把 Qwen3-4B 下到 `~/.cache/huggingface/`，无需重下。
+2. `per_token_accept_rate`（`alpha_k_uncond`）
+   - 修复 demo1 的统计错位后，用于可信地观察每个 k 的匹配率衰减。
 
-5. **ckpt 命名不规则**：`epoch_<e>_step_<s>` 里 step 可能略小于 18750（`chat` 是 18744，因 `prepare_data.py` 过滤了 9 行 schema-invalid 行 → 49991/16 = 3124 步/epoch）。`bench_all_ckpts.sh` / `find_final_ckpt` 都用 `ls epoch_*_step_* | sort -V | tail -1`，不硬编码。
+3. `alpha_k_cond_tf`
+   - teacher-forced 条件上界。
 
-## 碰到问题怎么 debug
+4. `alpha_k_cond_fr_parallel`
+   - seq-parallel free-run surrogate（非严格单 anchor 链）。
+
+5. `theoretical_accept_length` vs `bench accept_length`
+   - 用于 sanity check 理论值和实测值是否一致。
+
+6. `vocab_coverage_matrix`
+   - 独立 CPU 分析，把“token 不覆盖”与“建模能力差”拆开看。
+
+---
+
+## 9) Caveats
+
+1. per-run vocab mapping 会压低 v1 非对角项；v2 的 F5 已用于修正这一混杂。  
+2. α_k 测量采用 sdpa 路径，和训练时 flex_attention 可能存在约 5~10% 差异。  
+3. `cond_fr_parallel` 是 surrogate，不等价于严格单 anchor 链；真实 AL 仍以 bench 为准。  
+4. 语料侧偏置：commonsense 以 MCQ 为主、finance 单源、math 分布较窄。  
+5. 当前为单 seed（统计区间以 95% CI 呈现，但未覆盖跨 seed 方差）。
+
+---
+
+## 10) Follow-ups
+
+- **F1**：严格 `cond_fr_chain`（批维单 anchor）；当 `fr_parallel vs bench > 15%` 时触发。  
+- **F2**：`generate_responses.py` 的 id 类型与断点续跑鲁棒性，已完成。  
+- **F3**：prompt fallback 与 benchmarker 抽取逻辑对齐，已完成。  
+- **F4**：`bench_all_ckpts.sh` 失败 cell 汇总与统计，已完成。  
+- **F5**：shared vocab mapping 机制，已完成并用于 v2。  
+- **F6**：多 seed（3 seeds），预计额外约 28h，暂缓。  
+- **mix_no_math**：代码已落地，待 v2 完成后追加约 4.3h 跑完。
+
+---
+
+## 11) 常见事故排查表
 
 | 症状 | 先看 |
 |---|---|
-| 训练 loss=0 / acc=0 | `grep "acc=" logs/train_*.log` — 若全程 0，数据没 assistant turn（回头跑 `generate_responses.sh`） |
-| bench accept_length ≈ 1.0 | ckpt 没训出来 OR ckpt 加载失败（`grep WARN logs/bench_train_*.log`） |
-| α_k cell 秒挂 | `tail -80 logs/alpha_*__*.log`——通常是 HF DNS / backend 问题 |
-| 某个 ckpt 少了 | `find_final_ckpt` 自动挑最新；硬编码 step 号会误报（fixed commit `89de49c`） |
-| 结果数差一位 | 可能是 vocab mapping 不一致（draft vocab 32000 vs target 151936）。α_k 里 `pred` 必须跟 `target[..., draft.t2d].argmax` 比，不能跟 `target.argmax` 直接比（fixed commit `e131d76`） |
+| 训练 loss=0 / acc=0 | `grep "acc=" logs/train_*.log`；若全程为 0，多半是没先跑 `generate_responses.sh` |
+| bench accept_length ≈ 1.0 | ckpt 可能未训好或加载失败，`grep WARN logs/bench_train_*.log` |
+| α_k cell 秒挂 | `tail -80 logs/alpha_*__*.log`，常见是 HF DNS / backend 问题 |
+| 某个 ckpt 少了 | 不要硬编码 step；用 `ls epoch_*_step_* | sort -V | tail -1` |
+| 结果数对不上 | 优先检查 vocab mapping 一致性与 `draft.t2d` 对齐逻辑 |
 
-完整事故记录看 `EXPERIMENT_PLAN.md` §16、§18、§19（按时间倒序）。
+---
 
-## Follow-up 状态（EXPERIMENT_PLAN §19.6 / §20）
+## 12) 关键事故根因备忘（精简）
 
-| # | 项 | 状态 | 说明 |
-|---|---|---|---|
-| F1 | 严格 `cond_fr_chain`（批维并行单 anchor） | 未做 | surrogate 跨位置 attention 有轻度污染；`fr_parallel vs bench` > 15% 时再做 |
-| F2 | `generate_responses.py` id=None / int id 断点续跑保护 | ✅ 已做 | `already_done_ids` 接受 str / int，统一转 str 规范化 |
-| F3 | `generate_responses.py` prompt fallback 对齐 onlinesd benchmarker | ✅ 已做 | 抽 `_extract_user_prompt` helper 共用 |
-| F4 | `bench_all_ckpts.sh` 失败 cell 汇总 | ✅ 已做 | `if python ... ; then ... else ...` + `logs/bench_all_ckpts_failures.log`（每次开跑 truncate）+ 结尾 `expected/done/failed` 三元 |
-| F5 | 共享 vocab_mapping（`prepare_shared_vocab_mapping.py`） | ✅ 已做 helper | 启用要 retrain 一次；用于产出"去 per-run vocab 混杂"的 **v2** matrix |
-| F6 | 多 seed（3 seed）方差 | 未做 | 12 个额外 run × ~2.3h ≈ 28h |
+1. onlinesd 原始 merged jsonl 不含 assistant turn；必须先 `generate_responses.sh full`。  
+2. compute 节点无外网，常用离线三件套：`HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 TRANSFORMERS_OFFLINE=1`。  
+3. ckpt step 不能硬编码，统一通过目录排序取最后一个。  
+4. vocab mapping 会影响非对角项；v2 用 shared mapping 去混杂。  
+5. draft 预测对齐必须走 `target logits` 在 `draft.t2d` 子空间的 argmax。  
+6. 训练开跑后前 30 分钟必须人工确认 acc 非零，尽早发现 prompt-only 数据问题。
 
-v1 vs v2 产物命名（启用 F5 后）：
-- **v1** = realistic pipeline，每个 specialist 用自己 top-32000 vocab（当前主 matrix）
-- **v2** = controlled，所有 specialist 共享 mixed top-32000 vocab（F5 后 retrain 的对照）
+---
 
-v1 已 publishable，v2 作对照实验强化"distribution shift"归因（不是 vocab 覆盖造成的偏差）。
+## 验收标准（本 README 对齐版）
+
+1. `experiments/draft-demo2/` 仅保留一个文档：`README.md`。  
+2. README 结构统一、去重、无历史脚手架残留。  
+3. mix_no_math 已在设计 / 目录 / runbook / follow-up 中作为一等公民描述。  
+4. runbook 明确说明：`build_matrix.py` 在 v1（6×5）与 mix_no_math 后（7×5）都可直接工作。  
+5. 不修改 `.py/.sh` 代码，不触发训练/bench 抢占当前资源。
