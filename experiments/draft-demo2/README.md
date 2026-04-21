@@ -279,6 +279,33 @@ python experiments/draft-demo2/analysis/vocab_coverage_matrix.py \
 - 结果目录里只有 6 个训练模型结果时，图就是 6×5；
 - 多了 `mix_no_math` 这一行结果后，自动画成 7×5。
 
+### 重新出图时的清理（一次性，必做一次）
+
+早期 `alpha_k_analysis.py` 会把清楚命名 copy 一份到旧 alias（`alpha_k_uncond.png` / `alpha_k_cond.png` / `bootstrap_ci.png` / `alpha_k_sanity.csv`）。该逻辑已移除，但旧产物仍在 `figures_v1/` 下。清一遍再重出：
+
+```bash
+rm -f experiments/draft-demo2/figures_v1/{alpha_k_uncond,alpha_k_cond,bootstrap_ci}.png
+rm -f experiments/draft-demo2/figures_v1/alpha_k_sanity.csv
+
+# 保证 final bench 拷贝齐
+mkdir -p experiments/draft-demo2/results_v1/matrix
+for d in chat code commonsense finance math mixed; do
+    last=$(ls experiments/draft-demo2/results_v1/matrix-all/train_${d}_epoch_*_results_*.jsonl 2>/dev/null | sort -V | tail -1)
+    [[ -n "$last" ]] && cp "$last" "experiments/draft-demo2/results_v1/matrix/train_${d}_results_final.jsonl"
+done
+
+# 然后执行上面 5 条 analysis 命令（把 --out/--csv/--out-dir 里的 results/figures 换成 results_v1/figures_v1）
+```
+
+跑完 `ls figures_v1/` 应只剩下自描述命名（13 个文件）：
+`matrix.{png,csv}` / `diag_vs_offdiag.png` / `asymmetry.png` /
+`convergence_curves.{png,csv}` / `convergence_summary.csv` /
+`per_token_accept_rate.png` / `per_token_accept_rate_conditional.png` /
+`per_token_accept_rate_95CI.png` / `accept_length_theo_vs_bench.csv` /
+`vocab_coverage_matrix.{png,csv}`。
+
+v2 / mix_no_math 产物都用同样清楚命名，不会再有旧 alias 冗余。
+
 ---
 
 ## 8) Metrics & Analysis
