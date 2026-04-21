@@ -33,12 +33,11 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-# Force offline BEFORE importing transformers: analysis runs on the login node
-# which has no external DNS. The Qwen3-4B tokenizer is already cached locally
-# from demo1/demo2 training, so from_pretrained should read cache directly.
-os.environ.setdefault("HF_HUB_OFFLINE", "1")
-os.environ.setdefault("HF_DATASETS_OFFLINE", "1")
-os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+# Point HF client at the mirror BEFORE importing transformers — otherwise
+# huggingface_hub caches the default endpoint (huggingface.co) at import time
+# and the HEAD refresh check retries for ~2.5min on the login node (no DNS to
+# huggingface.co). The mirror resolves fine from the login node.
+os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
 
 import matplotlib
 matplotlib.use("Agg")
