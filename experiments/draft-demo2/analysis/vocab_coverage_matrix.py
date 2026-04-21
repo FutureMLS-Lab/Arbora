@@ -33,6 +33,13 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+# Force offline BEFORE importing transformers: analysis runs on the login node
+# which has no external DNS. The Qwen3-4B tokenizer is already cached locally
+# from demo1/demo2 training, so from_pretrained should read cache directly.
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
+os.environ.setdefault("HF_DATASETS_OFFLINE", "1")
+os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -85,8 +92,7 @@ def main():
                     help="subsample each domain for speed (default: use all)")
     args = ap.parse_args()
 
-    os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
-    print(f"loading tokenizer {args.tokenizer} ...")
+    print(f"loading tokenizer {args.tokenizer} (offline from local HF cache) ...")
     tok = AutoTokenizer.from_pretrained(args.tokenizer, use_fast=True)
 
     # Tokenize each domain's assistant turns -> token freq Counter
