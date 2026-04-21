@@ -74,10 +74,10 @@ bash experiments/draft-demo2/preflight.sh
 sbatch experiments/draft-demo2/generate_responses.sh full
 
 # --- Step 1.5: [F5 可选] 共享 vocab_mapping（消除 per-run 偏差） ---
-# 见 EXPERIMENT_PLAN.md §20
-python experiments/draft-demo2/prepare_shared_vocab_mapping.py \
-    --target-model Qwen/Qwen3-4B \
-    --mixed-data cache/dataset/onlinesd_mixed_50k_with_resp.jsonl
+# 见 EXPERIMENT_PLAN.md §20。注意：specforge 导入链需要 CUDA 初始化，
+# login 节点跑会炸；必须 sbatch 到 GPU 节点。
+sbatch experiments/draft-demo2/prepare_shared_vocab_mapping.sh
+# （或 sbatch -w gpuh2001 ... 指定节点）
 
 # --- Step 2: 训练 6 domain（gpuh2001，单节点 ~14h 串行 / 双节点 ~7h） ---
 for d in chat code commonsense finance math mixed; do

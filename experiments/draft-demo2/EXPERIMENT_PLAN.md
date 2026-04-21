@@ -1167,14 +1167,18 @@ for d in DOMAINS:
 PY
 
 # ─────────────────────────────────────────────────────
-# Phase 2: F5 预生成共享 vocab_mapping（登录节点 CPU，~20 min）
+# Phase 2: F5 预生成共享 vocab_mapping（GPU 节点，~20 min）
 # ─────────────────────────────────────────────────────
+# 注：specforge 导入链 (yunchang) 强制 torch.cuda.get_device_capability()，
+# login 节点跑会报 "Found no NVIDIA driver"。必须用 sbatch 发到 GPU 节点。
+# 资源极小：1 GPU（仅 import 触发），72 CPU（并行 tokenize），几百 GB RAM。
 
-python experiments/draft-demo2/prepare_shared_vocab_mapping.py
-
-# 验证：6 个 cache_key 下都有 .pt 且字节数一致（copy）
-ls -lh cache/vocab_mapping/
-# 应看到 6 个文件，size 相同
+PREP_JOB=$(sbatch --parsable experiments/draft-demo2/prepare_shared_vocab_mapping.sh)
+echo "prep vocab jobid: $PREP_JOB"
+# Phase 3 的 train job 会用 --dependency=afterok:$PREP_JOB 等它完成；
+# 不用手动等。想手动验证就：
+#   scontrol show job $PREP_JOB  # State=COMPLETED
+#   ls -lh cache/vocab_mapping/  # 6 个 cache_key 下 .pt 字节数一致（copy）
 
 # ─────────────────────────────────────────────────────
 # Phase 3: gpuh2001 依赖链 — F5 retrain × 6（~14h 串行）
@@ -1191,16 +1195,12 @@ ls -lh cache/vocab_mapping/
 
 mkdir -p experiments/draft-demo2/checkpoints
 
-# 串行提交 6 个训练（每个等前一个 afterok）
-prev=""
+# 串行提交 6 个训练：第一个 train 等 PREP_JOB 完，后续各等前一个
+prev=$PREP_JOB   # first train depends on vocab-mapping prep
 for d in chat code commonsense finance math mixed; do
-    if [[ -z "$prev" ]]; then
-        jid=$(sbatch --parsable experiments/draft-demo2/train.sh $d)
-    else
-        jid=$(sbatch --parsable --dependency=afterok:$prev \
-              experiments/draft-demo2/train.sh $d)
-    fi
-    echo "submitted train_$d jobid=$jid (deps on $prev)"
+    jid=$(sbatch --parsable --dependency=afterok:$prev \
+          experiments/draft-demo2/train.sh $d)
+    echo "submitted train_$d jobid=$jid (dep on $prev)"
     prev=$jid
 done
 LAST_TRAIN=$prev
