@@ -1146,7 +1146,7 @@ echo "[gpuh2002 NOW] v1 α_k jobid=$ALPHA_V1"
 
 # α_k v1 完后自动拆软链
 UNLINK_V1=$(sbatch --parsable --dependency=afterok:$ALPHA_V1 \
-    --job-name=unlink-v1 --partition=h200 --time=00:02:00 \
+    --job-name=unlink-v1 --partition=h200 --time=00:10:00 \
     --nodes=1 --cpus-per-task=1 --mem=4G \
     --output=experiments/draft-demo2/logs/unlink_v1_%j.log \
     --wrap "rm -f experiments/draft-demo2/checkpoints experiments/draft-demo2/results && \
@@ -1181,7 +1181,7 @@ LAST_TRAIN=$prev
 # ═════════ Phase 5: rename v2 + gpuh2002 bench_v2 + α_k_v2 ═════════
 # rename 依赖 LAST_TRAIN + UNLINK_V1（不然软链冲突）
 RENAME=$(sbatch --parsable --dependency=afterok:$LAST_TRAIN,$UNLINK_V1 \
-    --job-name=mv-v2 --partition=h200 --time=00:05:00 \
+    --job-name=mv-v2 --partition=h200 --time=00:10:00 \
     --nodes=1 --cpus-per-task=4 --mem=16G \
     --output=experiments/draft-demo2/logs/mv_v2_%j.log \
     --wrap "mv experiments/draft-demo2/checkpoints experiments/draft-demo2/checkpoints_v2 && \
