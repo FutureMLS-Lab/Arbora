@@ -247,7 +247,54 @@ mix_no_math 就是 H1 vs H2 的 controlled comparison：**只把 mixed 里的 ma
 | vocab mapping | **复用 v2 的 shared mapping**（F5 mixed-derived） | **不**为 mix_no_math 重新派生 — 那会引入新混杂。`prepare_shared_vocab_mapping.py` 已把 shared mapping copy 到 mix_no_math 的 cache_key 路径 |
 | 产物放到 | `checkpoints_v2/mix_no_math/`，`results_v2/{matrix,matrix-all,alpha_k}/` | 归 v2，不另起 v3 |
 
-### 5.5 执行流程（7 步，v2 跑完后执行）
+### 5.5 Pre-training vocab coverage 确认 ✅（2026-04-22 早）
+
+**动机**：在花 4.5h 跑 mix_no_math 训练**之前**，用 token 频率统计先确认"vocab 变量已被控制住"。避免训完发现 AL 下降其实是 vocab 退化而不是 capability。
+
+**快捷构造 jsonl（不用 GPU）**：利用 `onlinesd_{d}_50k_with_resp.jsonl` 前 12.5K 行 == `shuffle(seed=42).select(range(12500))` on 原始 HF 数据这一性质，**直接拼 4 个已有文件的前 12.5K 行**，无需重新走 generate_responses 的 GPU 路径：
+
+```python
+import json, random
+random.seed(42)
+out = []
+for d in ["chat", "code", "commonsense", "finance"]:
+    with open(f"cache/dataset/onlinesd_{d}_50k_with_resp.jsonl") as f:
+        rows = [json.loads(line) for line in f]
+    out.extend(rows[:12500])
+random.shuffle(out)
+with open("cache/dataset/onlinesd_mix_no_math_50k_with_resp.jsonl", "w") as f:
+    for r in out:
+        f.write(json.dumps(r, ensure_ascii=False) + "\n")
+```
+
+然后 `python experiments/draft-demo2/analysis/vocab_coverage_matrix.py --out-dir experiments/draft-demo2/figures_v1`。
+
+**实测结果**（对比 mixed 行，单位 %）：
+
+| eval → | chat | code | commonsense | finance | **math** |
+|---|---:|---:|---:|---:|---:|
+| mixed (v1)   | 99.27 | 99.06 | 99.55 | 99.32 | **99.89** |
+| mix_no_math  | 99.30 | 99.11 | 99.58 | 99.34 | **99.51** |
+| Δ (mixed − mix_no_math) | −0.03 | −0.05 | −0.03 | −0.02 | **+0.38** |
+
+**解读**：
+
+- **非 math 列 mix_no_math 反而略高 0.02~0.05pt**：math 预算 10K 均摊到 4 个非 math 域（10K → 12.5K per domain，+25% 样本），token 频率统计更充分。
+- **math 列只掉 0.38pt** —— 远低于事前粗估（5-10pt）。因为 math 训练集里主要新增的 token 是**数字 / 运算符 / 常见数学符号**（`+`、`-`、`=`、`0-9`），**这些 token 本来就在 code、finance、chat 里到处出现**。真正稀缺的 LaTeX 花哨符号（`\frac`、`\int`）才贡献了那 0.38pt。
+
+**对 H1/H2 判决的影响（关键推论）**：
+
+vocab 变量天然被控制住——连 shared mapping 都不需要强制，只靠样本聚合就已经几乎等价于 mixed 的 vocab 分布。按 §3.5 同样公式算 vocab 贡献上限：
+
+> `mix_no_math → math` 的 vocab 上限 ≤ `col_max × OOV%` = `3.10 × (100% − 99.51%)` ≈ **0.015**
+
+即：**未来训出 mix_no_math 跑 bench 后，如果 `mix_no_math → math` 从 mixed 的 3.10 掉到 2.5（Δ = 0.6），其中最多 0.015（≈2.5%）来自 vocab，剩下 0.585（97.5%）纯是"没见过 math 训练数据"的 capability 损失。**
+
+所以 §5.3 H1/H2 的判决**可以直接当 capability Δ 来读**，不需要再做 vocab 分解。这是非常干净的实验条件。
+
+### 5.6 执行流程（7 步，v2 跑完后执行）
+
+> **前置**：§5.5 的 vocab coverage 确认已做过（见上），可直接进入训练，无 vocab 污染风险。
 
 ```bash
 cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
@@ -258,8 +305,11 @@ ls experiments/draft-demo2/checkpoints_v2/ | sort        # 应列 6 个 domain
 ls experiments/draft-demo2/results_v2/alpha_k/ | wc -l   # 应 = 30
 
 # --- 2) 生成 mix_no_math 训练数据（登录节点，~30 s） ---
+# 注：§5.5 已经用 shortcut 生成了 *_with_resp.jsonl 供 vocab 分析用；
+# 这步是走 HF 正路径生成 prompt-only jsonl，之后 generate_responses 给它补 response
+# 为训练使用。两份 jsonl 目的不同，都要有。
 python experiments/draft-demo2/prepare_data.py
-# 产出 cache/dataset/onlinesd_mix_no_math_50k.jsonl (4 × 12.5K = 50K)
+# 产出 cache/dataset/onlinesd_mix_no_math_50k.jsonl (4 × 12.5K = 50K, prompt-only)
 
 # --- 3) 补 assistant response（gpuh2002，~6 min，只跑这一个 domain） ---
 # generate_responses.sh 会遍历 DOMAINS 列表里所有 jsonl；为省时只补 mix_no_math:
@@ -294,20 +344,20 @@ python experiments/draft-demo2/analysis/build_matrix.py \
 # matrix.csv 里多一行 mix_no_math，直接对比它与 mixed 行的 5 个数字
 ```
 
-### 5.6 预算与总时长
+### 5.7 预算与总时长
 
 - Step 2-4：~10 min
 - Step 5 train：~2.3h
 - Step 6 bench + α_k：~2h
 - **总计 ~4.5h**，比常规 v2 单 domain pipeline 略多（多了 vocab mapping copy）
 
-### 5.7 读图要点
+### 5.8 读图要点
 
 - matrix heatmap 从 6 行变 7 行，**列数始终 5**
 - 聚焦 `mixed` 和 `mix_no_math` **两行**的 5 个数字，其它行用于校验对照干净
 - per_token_accept_rate 图按同样 7×5 布局自动扩展（α_k 里 mix_no_math 多 5 个 cell）
 
-### 5.8 结果 —— **TBD（v2 + ~4.5h 后填）**
+### 5.9 结果 —— **TBD（v2 + ~4.5h 后填）**
 
 **核心对比**（v2 mixed vs mix_no_math）：
 
