@@ -20,7 +20,7 @@
 | Specialist diag vs off-diag 柱状 | math +90% 最狠；chat/finance 几乎白训 specialist | `figures_v1/diag_vs_offdiag.png` |
 | 非对称图 M[A→B]−M[B→A] | math 单向（行全负列全正）；chat↔math +0.91 最悬殊 | `figures_v1/asymmetry.png` |
 | 6×5 收敛曲线（180 cells）| 6 epoch 全部 plateau，final 与 peak 差 ≤1.15% | `figures_v1/convergence_curves.png` |
-| **Per-token α_k**（修 demo1 bug）| chat→chat α_k: 0.72→0.67→0.65→0.64→0.63→0.62→0.61 | `figures_v1/alpha_k_uncond.png` |
+| **Per-token accept rate**（修 demo1 bug）| chat→chat: 0.72→0.67→0.65→0.64→0.63→0.62→0.61 | `figures_v1/per_token_accept_rate.png` |
 | **Vocab coverage matrix** | self 99.5%+；mixed 跨 99%+；math 跨 90-96% 最窄 | `figures_v1/vocab_coverage_matrix.png` |
 
 ## 核心结论（4 条）
@@ -63,10 +63,59 @@ vocab coverage matrix 给出分解：
 
 **启示**：v2 共享 vocab 实验最多抬升 25-40% 的跨域差距，**主要 distribution shift 来自"模型训窄了"，不是"字表没选对"**。
 
+## Per-token accept rate（主图 `figures_v1/per_token_accept_rate.png`）
+
+**这张图是什么**：6 行（train domain）× 5 列（eval domain）的小多图，每个格子画
+`α_k` —— draft 链第 k 步的 top-1 匹配率随 k=0..6 的衰减曲线。
+
+**α_k 怎么来**：在**eval split**上，模型切 `.eval()` 模式，用跟 trainer 完全一样的
+seq-parallel TTT loop 跑 draft 前向，把 draft.argmax 投到 target 的 draft vocab
+空间（`target.logits[..., draft.t2d].argmax`）做 top-1 对比。α_0 = 第一步匹配率，
+α_6 = 第七步。
+
+**它修了 demo1 的什么 bug**：demo1 的 `train/acc_k` 犯了**三重错位**：
+1. **数据错位**：在**训练集**测（应当在 eval 集）
+2. **模式错位**：在**训练中 + `.train()` dropout 开着**测（应当 `.eval()`）
+3. **teacher-forcing 错位**：每步独立用 gold，不模拟链式误差传播（这一项本身没
+   错，但前两项让 acc_k 虚高）
+
+demo2 的 per-token accept rate 把这三项全改对，给出 **demo1 acc_k 在正确语境下的
+ground truth 值**。
+
+**代表性读数（v1，per-run vocab）**（in-domain 一行示例；完整 6×5 网格看图，
+per-cell 95% CI 看 `per_token_accept_rate_95CI.png`）：
+
+| cell | α_0 | α_1 | α_2 | α_3 | α_4 | α_5 | α_6 |
+|---|---|---|---|---|---|---|---|
+| chat→chat（in-domain） | 0.72 | 0.67 | 0.65 | 0.64 | 0.63 | 0.62 | 0.61 |
+
+> 规律（看图就能读）：
+> - 对角线（in-domain）曲线最高、衰减最缓
+> - 跨域格子整体下移，衰减更陡
+> - mixed 行的曲线在 5 个 eval 上都接近各自 in-domain specialist 对角线，和
+>   accept_length 结论一致
+
+**为什么 chat→chat α_0 只有 0.72 而 demo1 `train/acc_0` 曾经 > 0.9**：就是上面三
+重错位的虚高。demo1 的 acc_k 不能直接拿去汇报。
+
+**和 bench accept_length 的关系**：
+- bench 实测 AL（`figures_v1/matrix.png` 的数字）= **真 AL 的 ground truth**。
+- `per_token_accept_rate_conditional.png`（cond α_k）= 给定前 k-1 步全对，第 k 步
+  对的条件概率；理论上把它们累加 + 1 可以得到"乐观 AL 上界"（`figures_v1/
+  accept_length_theo_vs_bench.csv`）。
+- 理论 AL（3.20）vs bench（2.33）高 37% —— 因为我们的 cond α_k 是 seq-parallel
+  surrogate（见下方 caveat），不是严格单 anchor 单链 rollout。
+
 ## 重要 caveat（方法层面）
 
-- **α_k uncond**（每步独立 top-1 match）= **demo1 `train/acc_k` 在正确位置（eval 集 + `.eval()`模式）的复现值**。chat→chat 0.72 缓降到 0.61 —— 修好了 demo1 的三重错位。**这是 per-token accept rate 的 ground truth**。
-- **α_k cond_fr_parallel**（理论 free-run chain）是 seq-parallel 代理，**不是严格单 anchor 单链 rollout**（跨位置 attention 会轻微"救回"错误）。从它算的 theoretical accept_length = 3.20，比 bench 实测 2.33 **高 37%**。**bench accept_length 仍是真 AL 的 ground truth**，theo AL 作为乐观上界。严格 chain 版本是 codex P1 flagged follow-up F1，不影响主要结论。
+- **per-token accept rate (α_k uncond)**（每步独立 top-1 match）= **demo1 `train/
+  acc_k` 在正确位置（eval 集 + `.eval()`模式）的复现值**。chat→chat 0.72 缓降到
+  0.61 —— 修好了 demo1 的三重错位。**这是 per-token accept rate 的 ground truth**。
+- **conditional α_k (fr_parallel)**（理论 free-run chain）是 seq-parallel 代理，
+  **不是严格单 anchor 单链 rollout**（跨位置 attention 会轻微"救回"错误）。从它
+  算的 theoretical accept_length = 3.20，比 bench 实测 2.33 **高 37%**。**bench
+  accept_length 仍是真 AL 的 ground truth**，theo AL 作为乐观上界。严格 chain 版
+  本是 codex P1 flagged follow-up F1，不影响主要结论。
 
 ## 师兄关心的问题（逐条回答）
 
@@ -116,8 +165,22 @@ gpuh2002  NOW    train_chat_v2        R  6+ min   14h 串行
 
 明早醒来：
 1. `squeue -u $USER` 空
-2. 出 v2 图（4 张对应图 + α_k 3 列 + sanity csv）
+2. 出 v2 图（`figures_v2/` 下 matrix + per_token_accept_rate 三图 + accept_length
+   sanity csv）
 3. v1/v2 对比：v2 非对角抬多少 → 验证"vocab 占跨域掉分 25-40%"的预测
 4. 决定是否启动 mix_no_math 消融实验（额外 ~4.3h）
+
+重跑 v1 α_k 新命名（已重命名，拿到新文件名后 5 秒出图）：
+```bash
+python experiments/draft-demo2/analysis/alpha_k_analysis.py \
+    experiments/draft-demo2/results_v1/alpha_k \
+    --bench-dir experiments/draft-demo2/results_v1/matrix \
+    --out-dir experiments/draft-demo2/figures_v1
+# 会输出 4 个新文件名（旧 alpha_k_*.png 作为 alias 并存）:
+#   figures_v1/per_token_accept_rate.png             ← 主图，demo1 bug fix
+#   figures_v1/per_token_accept_rate_conditional.png ← 条件链
+#   figures_v1/per_token_accept_rate_95CI.png        ← 条件链 + 置信区间
+#   figures_v1/accept_length_theo_vs_bench.csv       ← theo vs bench 对比
+```
 
 完整设计 + 事故日志 + runbook 见 `EXPERIMENT_PLAN.md`；快速入门见 `README.md`。

@@ -167,21 +167,62 @@ def main():
     cells = load_alpha_cells(alpha_dir)
     print(f"loaded {len(cells)} α_k cells from {alpha_dir}")
 
-    plot_alpha_curves(cells, "alpha_k_uncond",
-                      out_dir / "alpha_k_uncond.png",
-                      "Unconditional α_k decay per (train, eval)")
-    plot_alpha_curves(cells, "alpha_k_cond",
-                      out_dir / "alpha_k_cond.png",
-                      "Conditional α_k decay per (train, eval)")
-    plot_bootstrap(cells, out_dir / "bootstrap_ci.png")
+    # --- Renamed outputs for readability (the old names are kept as aliases
+    # via symlink so anything downstream still works). Intuitive names are
+    # what we advertise in README / ADVISOR_REPORT; the old alpha_k_* names
+    # stay for back-compat.
+    #
+    #   per_token_accept_rate.png            — MAIN. per-step top-1 match rate
+    #                                          (= demo1 train/acc_k measured
+    #                                          correctly on eval split). 6×5
+    #                                          grid, each subplot is α_k vs k.
+    #   per_token_accept_rate_conditional.png — probability the chain is still
+    #                                          right at step k (given all
+    #                                          previous steps were right).
+    #                                          Used for theoretical AL derivation.
+    #   per_token_accept_rate_95CI.png       — same conditional curves with
+    #                                          95% binomial CI per cell.
+    #   accept_length_theo_vs_bench.csv      — per-cell table comparing
+    #                                          theoretical AL (from cond α_k)
+    #                                          with sglang bench accept_length.
+
+    plot_alpha_curves(
+        cells, "alpha_k_uncond",
+        out_dir / "per_token_accept_rate.png",
+        "Per-token accept rate α_k (demo1 bug fix)\n"
+        "top-1 match between draft.argmax and target.argmax per TTT step, "
+        "measured on eval split in .eval() mode",
+    )
+    plot_alpha_curves(
+        cells, "alpha_k_cond",
+        out_dir / "per_token_accept_rate_conditional.png",
+        "Conditional α_k (probability chain still correct at step k)",
+    )
+    plot_bootstrap(cells, out_dir / "per_token_accept_rate_95CI.png")
 
     bench_al = load_bench_accept_lengths(bench_dir) if bench_dir.exists() else {}
-    write_sanity_csv(cells, bench_al, out_dir / "alpha_k_sanity.csv")
+    write_sanity_csv(cells, bench_al, out_dir / "accept_length_theo_vs_bench.csv")
 
-    print(f"wrote {out_dir / 'alpha_k_uncond.png'}")
-    print(f"wrote {out_dir / 'alpha_k_cond.png'}")
-    print(f"wrote {out_dir / 'bootstrap_ci.png'}")
-    print(f"wrote {out_dir / 'alpha_k_sanity.csv'}")
+    # Legacy aliases so existing callers (and plan §§) still work.
+    import shutil
+    for old_name, new_name in [
+        ("alpha_k_uncond.png",           "per_token_accept_rate.png"),
+        ("alpha_k_cond.png",             "per_token_accept_rate_conditional.png"),
+        ("bootstrap_ci.png",             "per_token_accept_rate_95CI.png"),
+        ("alpha_k_sanity.csv",           "accept_length_theo_vs_bench.csv"),
+    ]:
+        new_path = out_dir / new_name
+        old_path = out_dir / old_name
+        if new_path.exists():
+            shutil.copyfile(new_path, old_path)
+
+    for name in [
+        "per_token_accept_rate.png",
+        "per_token_accept_rate_conditional.png",
+        "per_token_accept_rate_95CI.png",
+        "accept_length_theo_vs_bench.csv",
+    ]:
+        print(f"wrote {out_dir / name}")
 
 
 if __name__ == "__main__":
