@@ -1180,7 +1180,7 @@ LAST_TRAIN=$prev
 
 # ═════════ Phase 5: rename v2 + gpuh2002 bench_v2 + α_k_v2 ═════════
 # rename 依赖 LAST_TRAIN + UNLINK_V1（不然软链冲突）
-RENAME=$(sbatch --parsable --dependency=afterok:$LAST_TRAIN,$UNLINK_V1 \
+RENAME=$(sbatch --parsable --dependency=afterok:$LAST_TRAIN:$UNLINK_V1 \
     --job-name=mv-v2 --partition=h200 --time=00:10:00 \
     --nodes=1 --cpus-per-task=4 --mem=16G \
     --output=experiments/draft-demo2/logs/mv_v2_%j.log \

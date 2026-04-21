@@ -75,8 +75,28 @@ run_cell() {
     local OUT="${OUT_ROOT}/${TRAIN}__${EVAL}.json"
     local NP=${NPROMPTS[$EVAL]}
 
-    if [[ -f "$OUT" ]]; then
-        echo "[skip] ${TRAIN}→${EVAL} (exists)"
+    # [codex P1 fix] Schema-aware skip: the file must contain all expected
+    # α_k fields from the current eval_per_token_accept.py output contract
+    # AND n_prompts_used > 0. Old/broken jsons from previous bug versions
+    # (missing cond_tf / cond_fr_parallel, or n_prompts_used=0 from
+    # short-circuit runs) are NOT treated as "done" and will be regenerated.
+    if [[ -f "$OUT" ]] && python - <<PY 2>/dev/null
+import json, sys
+try:
+    d = json.load(open("$OUT"))
+    required = [
+        "alpha_k_uncond", "alpha_k_cond_tf", "alpha_k_cond_fr_parallel",
+        "theoretical_accept_length_fr_parallel",
+    ]
+    for k in required:
+        assert k in d, f"missing {k}"
+    assert d.get("n_prompts_used", 0) > 0, "n_prompts_used is 0"
+    sys.exit(0)
+except Exception:
+    sys.exit(1)
+PY
+    then
+        echo "[skip] ${TRAIN}→${EVAL} (schema-valid cache at $OUT)"
         return 0
     fi
 
