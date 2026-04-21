@@ -141,30 +141,39 @@ def target_eagle3_data(target, full_ids, prompt_len):
 
 
 @torch.no_grad()
-def ttt_forward_uncond(draft, input_ids, target, loss_mask, hidden_states, K):
-    """Teacher-forced TTT over the whole sequence. Returns per-step
-    (correct, total) tallies for uncond α_k.
+def ttt_forward(
+    draft,
+    input_ids,
+    target,
+    loss_mask,
+    hidden_states,
+    K,
+    free_run: bool = False,
+):
+    """One full TTT forward over a sequence. Two modes:
 
-    Mirrors Eagle3Model.forward exactly:
-      project_hidden_states once → cache_hidden=[[],[]] →
-      K steps of:
-        emb = embed(input_ids) → backbone(emb, hidden, cache_hidden, mask, pos) →
-        logits = compute_logits → record acc → shift input_ids/loss_mask left
+    * free_run=False  (teacher-forced, trainer-equivalent):
+        input_ids[p] at step k = gold token t_{p+1+k} (via left-shift each step).
+        Returns uncond α_k + conditional α_k conditioned on the teacher-forced
+        chain still matching at every previous step.
+
+    * free_run=True   (sglang-inference-equivalent):
+        input_ids[p] at step k>=1 = draft's own argmax at (step k-1, position p),
+        mapped back to target-vocab via d2t. Error propagates through hidden
+        states. This is the real chain at inference time.
+
+    Denominator convention matches trainer's _compute_metric_acc
+    (specforge/core/eagle3.py:603-606): total = loss_mask.sum(), NOT
+    (loss_mask & in_draft).sum(). Positions whose gold is out-of-draft-vocab
+    contribute 0 to the numerator via position_mask = t2d[target.argmax] & loss_mask.
     """
     device = hidden_states.device
     bsz, seq_length, _ = hidden_states.shape
+    dtype = next(draft.parameters()).dtype
 
-    # Trainer step 2: project once
-    hidden = draft.project_hidden_states(hidden_states.to(next(draft.parameters()).dtype))
+    # Trainer step 2: project 3H -> H once
+    hidden = draft.project_hidden_states(hidden_states.to(dtype))
 
-    # draft.t2d is a bool buffer of shape (target_vocab_size,) marking which
-    # target tokens are in the draft's top-k vocab subset. We use it each
-    # TTT step (1) to reduce target logits to draft-vocab space before
-    # taking argmax, (2) to mask out positions whose gold token isn't in
-    # the draft vocab (the draft can never match those).
-    # This mirrors _compute_target_p in specforge/core/eagle3.py:589-599.
-
-    # Build attention mask (sdpa convention — same as trainer for sdpa backend)
     attn_mask_4d = draft.prepare_decoder_attention_mask(
         attention_mask=torch.ones((bsz, seq_length), dtype=torch.bool, device=device),
         hidden_states=hidden,
@@ -172,23 +181,26 @@ def ttt_forward_uncond(draft, input_ids, target, loss_mask, hidden_states, K):
         seq_length=seq_length,
         past_key_values_length=0,
     )
-    position_ids = torch.arange(0, seq_length, dtype=torch.long, device=device)\
-        .unsqueeze(0).view(-1, seq_length)
+    position_ids = (
+        torch.arange(0, seq_length, dtype=torch.long, device=device)
+        .unsqueeze(0)
+        .view(-1, seq_length)
+    )
 
     cache_hidden = [[], []]
     correct = [0] * K
     total = [0] * K
     cond_correct = [0] * K
     cond_total = [0] * K
-    # cumulative mask: positions still right at every previous step
-    still_correct = loss_mask.clone().bool()  # (bsz, seq_length)
+    # Positions whose chain is still alive at step 0 = all loss_mask positions
+    still_alive = loss_mask.clone().bool()
 
-    # We'll keep input_ids and loss_mask shifting left each TTT step
     cur_input_ids = input_ids.clone()
     cur_loss_mask = loss_mask.clone()
+    cur_target = target
 
     for k in range(K):
-        emb = draft.embed_input_ids(cur_input_ids).to(hidden.dtype)
+        emb = draft.embed_input_ids(cur_input_ids).to(dtype)
         hidden = draft.backbone(
             input_embeds=emb,
             hidden_states=hidden,
@@ -198,36 +210,46 @@ def ttt_forward_uncond(draft, input_ids, target, loss_mask, hidden_states, K):
             past_key_values=None,
             use_cache=True,
         )
-        logits = draft.compute_logits(hidden)            # (1, L, draft_vocab)
-        pred = logits.argmax(dim=-1)                     # (1, L) draft-vocab idx
-        # Reduce target logits to draft vocab, then argmax — same space as pred
-        gold = target[..., draft.t2d].argmax(dim=-1)     # (1, L) draft-vocab idx
-        # Positions where gold's actual top token in target vocab is NOT in
-        # draft vocab: draft cannot match. Exclude from denominator to avoid
-        # artificially penalising cells where target outputs rare tokens.
-        target_top = target.argmax(dim=-1)               # (1, L) target-vocab idx
-        in_draft = draft.t2d[target_top]                 # (1, L) bool
-        step_mask = cur_loss_mask.bool() & in_draft      # (1, L) bool
-        match = (pred == gold) & step_mask               # (1, L)
+        logits = draft.compute_logits(hidden)                # (1, L, draft_vocab)
+        pred = logits.argmax(dim=-1)                         # (1, L) draft-vocab idx
 
-        n_match = int(match.sum().item())
-        n_total = int(step_mask.sum().item())
-        correct[k] = n_match
-        total[k]   = n_total
+        # Gold in DRAFT vocab (matches _compute_target_p line 595-597)
+        gold = cur_target[..., draft.t2d].argmax(dim=-1)     # (1, L) draft-vocab idx
+        # position_mask = t2d[target.argmax] & loss_mask (trainer convention)
+        target_top = cur_target.argmax(dim=-1)               # (1, L) target-vocab idx
+        in_draft = draft.t2d[target_top]                     # (1, L) bool
+        position_mask = cur_loss_mask.bool() & in_draft      # (1, L) bool
 
-        # cond α_k: positions still right at every step <= k AND in current eval mask
-        still_correct = still_correct & step_mask
-        n_cond_total = int(still_correct.sum().item())
-        cond_total[k] = n_cond_total
-        n_cond_match = int((match & still_correct).sum().item())
-        cond_correct[k] = n_cond_match
-        still_correct = still_correct & match
+        match = (pred == gold) & position_mask               # numerator gate
 
-        # Shift target / cur_input_ids / cur_loss_mask left by 1 for next TTT step
+        # --- Trainer denominator: loss_mask.sum() (NOT & in_draft) ---
+        correct[k] = int(match.sum().item())
+        total[k]   = int(cur_loss_mask.sum().item())
+
+        # cond α_k: denominator is positions still alive (matched every
+        # previous step) AND in current loss_mask (trainer-style, no in_draft
+        # shrinking). Numerator uses the same `match` gate.
+        alive = still_alive & cur_loss_mask.bool()
+        cond_total[k]   = int(alive.sum().item())
+        cond_correct[k] = int((match & alive).sum().item())
+        still_alive = alive & match
+
+        # Prepare next step
         if k < K - 1:
-            target = padding(target, left=False)
-            cur_input_ids = padding(cur_input_ids, left=False)
+            cur_target = padding(cur_target, left=False)
             cur_loss_mask = padding(cur_loss_mask, left=False)
+            if free_run:
+                # Feed draft's own prediction (converted to target vocab)
+                # as the next step's input. For positions outside the
+                # loss_mask (prompt / trailing pad) we keep the shifted gold
+                # so embed lookups don't produce junk.
+                pred_target = pred + draft.d2t[pred]          # (1, L) target-vocab idx
+                shifted_gold = padding(cur_input_ids, left=False)
+                cur_input_ids = torch.where(
+                    cur_loss_mask.bool(), pred_target, shifted_gold
+                )
+            else:
+                cur_input_ids = padding(cur_input_ids, left=False)
 
     return correct, total, cond_correct, cond_total
 
@@ -239,10 +261,16 @@ def ttt_forward_uncond(draft, input_ids, target, loss_mask, hidden_states, K):
 
 @torch.no_grad()
 def measure_alpha_k(target, draft, tokenizer, prompts, max_new_tokens, K, eos_token_id):
+    # uncond α_k (teacher-forced top-1 match per step — same def as trainer acc_k)
     uncond_match = [0] * K
     uncond_total = [0] * K
-    cond_match = [0] * K
-    cond_total = [0] * K
+    # cond α_k in TWO modes (we run two separate TTT forwards per prompt):
+    #   tf: teacher-forced chain (inputs are shifted gold) — upper bound on α
+    #   fr: free-run chain (inputs are draft's own argmax) — matches sglang
+    cond_tf_match = [0] * K
+    cond_tf_total = [0] * K
+    cond_fr_match = [0] * K
+    cond_fr_total = [0] * K
 
     total_prompts = 0
     t0 = time.time()
@@ -263,48 +291,71 @@ def measure_alpha_k(target, draft, tokenizer, prompts, max_new_tokens, K, eos_to
         if int(shift_loss_mask.sum().item()) == 0:
             continue
 
-        c, t, cc, ct = ttt_forward_uncond(
-            draft, shift_ids, shift_target, shift_loss_mask.squeeze(-1).long(),
-            hidden_states, K,
+        lm = shift_loss_mask.squeeze(-1).long()
+
+        # Teacher-forced: gives uncond α_k + cond_tf α_k
+        c, t, cc_tf, ct_tf = ttt_forward(
+            draft, shift_ids, shift_target, lm, hidden_states, K, free_run=False,
+        )
+        # Free-run: cond_fr α_k (uncond at step 0 is identical because
+        # cur_input_ids hasn't diverged yet; we still reuse c/t from TF above).
+        _, _, cc_fr, ct_fr = ttt_forward(
+            draft, shift_ids, shift_target, lm, hidden_states, K, free_run=True,
         )
         for k in range(K):
-            uncond_match[k] += c[k]
-            uncond_total[k] += t[k]
-            cond_match[k] += cc[k]
-            cond_total[k] += ct[k]
+            uncond_match[k]  += c[k]
+            uncond_total[k]  += t[k]
+            cond_tf_match[k] += cc_tf[k]
+            cond_tf_total[k] += ct_tf[k]
+            cond_fr_match[k] += cc_fr[k]
+            cond_fr_total[k] += ct_fr[k]
 
         total_prompts += 1
         if (pi + 1) % 5 == 0:
             dt = time.time() - t0
-            u0 = uncond_match[0] / max(uncond_total[0], 1)
-            c0 = cond_match[0] / max(cond_total[0], 1)
+            u0     = uncond_match[0]  / max(uncond_total[0], 1)
+            c0_tf  = cond_tf_match[0] / max(cond_tf_total[0], 1)
+            c0_fr  = cond_fr_match[0] / max(cond_fr_total[0], 1)
             print(
                 f"  [{pi+1}/{len(prompts)}] prompts | "
-                f"positions(step0)={uncond_total[0]} | "
-                f"uncond α_0={u0:.3f} cond α_0={c0:.3f} | elapsed={dt:.1f}s",
+                f"positions={uncond_total[0]} | "
+                f"α_0 uncond={u0:.3f} cond_tf={c0_tf:.3f} cond_fr={c0_fr:.3f} | "
+                f"elapsed={dt:.1f}s",
                 flush=True,
             )
 
-    alpha_uncond = [
-        (uncond_match[k] / uncond_total[k]) if uncond_total[k] else None for k in range(K)
-    ]
-    alpha_cond = [
-        (cond_match[k] / cond_total[k]) if cond_total[k] else None for k in range(K)
-    ]
-    al = 1.0
-    running = 1.0
-    for k in range(K):
-        if alpha_cond[k] is None:
-            break
-        running *= alpha_cond[k]
-        al += running
+    def _ratio(match, total):
+        return [(match[k] / total[k]) if total[k] else None for k in range(K)]
+
+    alpha_uncond  = _ratio(uncond_match,  uncond_total)
+    alpha_cond_tf = _ratio(cond_tf_match, cond_tf_total)
+    alpha_cond_fr = _ratio(cond_fr_match, cond_fr_total)
+
+    def _theoretical_al(alpha_cond):
+        al = 1.0
+        running = 1.0
+        for k in range(K):
+            if alpha_cond[k] is None:
+                break
+            running *= alpha_cond[k]
+            al += running
+        return al
 
     return {
-        "alpha_k_uncond": alpha_uncond,
-        "alpha_k_cond": alpha_cond,
-        "alpha_k_uncond_totals": uncond_total,
-        "alpha_k_cond_totals": cond_total,
-        "theoretical_accept_length": al,
+        "alpha_k_uncond":    alpha_uncond,
+        "alpha_k_cond_tf":   alpha_cond_tf,
+        "alpha_k_cond_fr":   alpha_cond_fr,
+        # Back-compat: existing analysis scripts read `alpha_k_cond` as the
+        # primary cond metric for sanity against bench. Point it at the
+        # free-run version (that's what sglang bench accept_length should
+        # actually correspond to).
+        "alpha_k_cond":      alpha_cond_fr,
+        "alpha_k_uncond_totals":  uncond_total,
+        "alpha_k_cond_tf_totals": cond_tf_total,
+        "alpha_k_cond_fr_totals": cond_fr_total,
+        "theoretical_accept_length":    _theoretical_al(alpha_cond_fr),
+        "theoretical_accept_length_tf": _theoretical_al(alpha_cond_tf),
+        "theoretical_accept_length_fr": _theoretical_al(alpha_cond_fr),
         "n_prompts_used": total_prompts,
     }
 
@@ -371,10 +422,15 @@ def main():
         result["draft_ckpt"] = str(args.draft)
         result["K"] = args.ttt_length
         result["notes"] = (
-            "Sequence-parallel teacher-forced TTT loop, mirrors trainer "
-            "Eagle3Model.forward exactly. cond α_k computed in same pass "
-            "via cumulative mask of still-correct positions. sdpa backend; "
-            "trainer used flex_attention but weights are backend-agnostic."
+            "Two sequence-parallel TTT forwards per prompt. "
+            "alpha_k_uncond: teacher-forced top-1 match per step, "
+            "denominator = loss_mask.sum() (trainer's acc_k convention). "
+            "alpha_k_cond_tf: cond α_k on the teacher-forced chain — upper "
+            "bound, error doesn't propagate through hidden states. "
+            "alpha_k_cond_fr: cond α_k with draft's own argmax fed back via "
+            "d2t — matches what sglang bench accept_length should reflect. "
+            "alpha_k_cond is aliased to cond_fr for bench sanity. "
+            "theoretical_accept_length uses cond_fr; _tf variant also written."
         )
 
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
