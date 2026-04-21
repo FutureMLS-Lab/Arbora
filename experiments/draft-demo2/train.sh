@@ -3,10 +3,10 @@
 #SBATCH --account=hmt03
 #SBATCH --partition=h200
 #SBATCH --nodes=1
-#SBATCH --nodelist=gpuh2002
+#SBATCH --nodelist=gpuh2001
 #SBATCH --gres=gpu:8
-#SBATCH --cpus-per-task=192
-#SBATCH --mem=1900G
+#SBATCH --cpus-per-task=72
+#SBATCH --mem=1000G
 #SBATCH --time=12:00:00
 #SBATCH --output=experiments/draft-demo2/logs/train_%x_%j.log
 #SBATCH --error=experiments/draft-demo2/logs/train_%x_%j.log
@@ -59,7 +59,16 @@ export TORCHINDUCTOR_CACHE_DIR=./cache/compiled_kernels
 cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
 
 # --- Paths --------------------------------------------------------------------
-TRAIN_DATA="./cache/dataset/onlinesd_${DOMAIN}_50k.jsonl"
+# Prefer the _with_resp jsonl (produced by generate_responses.sh full) — the
+# original 50K.jsonl is prompt-only and causes loss=0 (see git log c86d1d9..).
+# Fall back to the original only if _with_resp is missing, so this script stays
+# usable if upstream fills in responses some other day.
+TRAIN_DATA="./cache/dataset/onlinesd_${DOMAIN}_50k_with_resp.jsonl"
+if [[ ! -f "$TRAIN_DATA" ]]; then
+    echo "WARN: $TRAIN_DATA missing — falling back to prompt-only jsonl."
+    echo "      loss will be 0 unless upstream added assistant turns."
+    TRAIN_DATA="./cache/dataset/onlinesd_${DOMAIN}_50k.jsonl"
+fi
 OUTPUT_DIR="./experiments/draft-demo2/checkpoints/${DOMAIN}"
 LOG_DIR="./experiments/draft-demo2/logs"
 mkdir -p "$LOG_DIR" "$OUTPUT_DIR"
@@ -95,7 +104,6 @@ torchrun --standalone --nproc_per_node 8 scripts/train_eagle3.py \
     --ttt-length 7 \
     --chat-template qwen \
     --cache-dir ./cache \
-    --cache-key "onlinesd_${DOMAIN}_50k" \
     --embedding-key model.embed_tokens.weight \
     --tp-size 1 \
     --target-model-backend sglang \

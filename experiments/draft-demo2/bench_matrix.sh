@@ -4,8 +4,8 @@
 #SBATCH --partition=h200
 #SBATCH --nodelist=gpuh2002
 #SBATCH --gres=gpu:8
-#SBATCH --cpus-per-task=192
-#SBATCH --mem=1900G
+#SBATCH --cpus-per-task=72
+#SBATCH --mem=1000G
 #SBATCH --time=4:00:00
 #SBATCH --output=experiments/draft-demo2/logs/bench_%j.log
 #SBATCH --error=experiments/draft-demo2/logs/bench_%j.log
@@ -32,8 +32,12 @@ conda activate specforge
 export CUDA_HOME=/usr/local/cuda-12.8
 export PATH=$CUDA_HOME/bin:$PATH
 export HF_ENDPOINT=https://hf-mirror.com
-export HF_HUB_OFFLINE=${HF_HUB_OFFLINE:-0}
-export HF_DATASETS_OFFLINE=${HF_DATASETS_OFFLINE:-0}
+# gpuh2002 can't resolve hf-mirror.com (no egress DNS on compute node). Force
+# offline mode so HF uses local cache — all models were already downloaded to
+# ~/.cache/huggingface during training. Also silence datasets online probes.
+export HF_HUB_OFFLINE=1
+export HF_DATASETS_OFFLINE=1
+export TRANSFORMERS_OFFLINE=1
 
 cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
 
