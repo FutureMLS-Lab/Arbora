@@ -129,6 +129,57 @@ demo1 的 `train/acc_k` 有三重错位（训练集 / 训练中 / teacher-forced
 
 `accept_length_theo_vs_bench.csv` per-cell 对比：chat→chat 理论 AL（由 `cond_fr_parallel` 推）≈ 3.20，实测 2.33，`rel diff ≈ +37%`。超出的部分来自 `cond_fr_parallel` 作为 seq-parallel surrogate 的"跨位置 attention 救回错误"污染（见 §9 caveat 3）。**真实 AL 以 bench 为准**；理论 AL 只作乐观上界参考。
 
+### 3.8 v2 验证结果 —— **TBD（今早 ~07:15 v2 跑完后填）**
+
+v2 跑完后按 §7 出图流程生成 `figures_v2/*`，把以下表格的 `TBD` 替换成 `figures_v2/matrix.csv` 里的数字。
+
+**v2 vs v1 matrix 直接对比**：
+
+| train \ eval | chat (v1 → v2) | code | commonsense | finance | math |
+|---|:---:|:---:|:---:|:---:|:---:|
+| chat        | 2.33 → `TBD` | 2.02 → `TBD` | 2.14 → `TBD` | 2.16 → `TBD` | 2.49 → `TBD` |
+| code        | 1.79 → `TBD` | 2.49 → `TBD` | 1.85 → `TBD` | 1.85 → `TBD` | 2.31 → `TBD` |
+| commonsense | 2.07 → `TBD` | 1.84 → `TBD` | 2.30 → `TBD` | 2.00 → `TBD` | 2.06 → `TBD` |
+| finance     | 2.15 → `TBD` | 2.11 → `TBD` | 2.08 → `TBD` | 2.29 → `TBD` | 2.55 → `TBD` |
+| math        | 1.58 → `TBD` | 1.90 → `TBD` | 1.68 → `TBD` | 1.66 → `TBD` | 3.24 → `TBD` |
+| mixed       | 2.28 → `TBD` | 2.42 → `TBD` | 2.26 → `TBD` | 2.27 → `TBD` | 3.10 → `TBD` |
+
+**关键预测检验 1**：§3.5 说 vocab 最多贡献 15-40% 的跨域掉分 → v2 抬升应该在 vocab 上限内。
+
+| 跨域点 | v1 AL | v2 AL | v2 − v1 | vocab 上限 | 是否落在上限内 |
+|---|---:|---:|---:|---:|---|
+| math → chat        | 1.58 | `TBD` | `TBD` | ≤ 0.19 | `TBD` |
+| math → code        | 1.90 | `TBD` | `TBD` | ≤ 0.24 | `TBD` |
+| math → finance     | 1.66 | `TBD` | `TBD` | ≤ 0.15 | `TBD` |
+| math → commonsense | 1.68 | `TBD` | `TBD` | ≤ 0.09 | `TBD` |
+
+→ 若每一行 "v2 − v1" 都 ≤ 对应 vocab 上限：**vocab 贡献上限 claim 成立**。
+→ 若超出上限：vocab coverage 之外的东西也被 shared mapping 改了，需要回查。
+
+**关键预测检验 2**：shared vocab 不该明显改变 in-domain 能力（对角线稳定）。
+
+| specialist | v1 diag | v2 diag | \|Δ\| 应 < 0.1 |
+|---|---:|---:|:---:|
+| chat        | 2.33 | `TBD` | `TBD` |
+| code        | 2.49 | `TBD` | `TBD` |
+| commonsense | 2.30 | `TBD` | `TBD` |
+| finance     | 2.29 | `TBD` | `TBD` |
+| math        | 3.24 | `TBD` | `TBD` |
+
+**per-token accept rate chat→chat 对比**：
+
+| k | v1 α_k | v2 α_k |
+|---:|---:|---:|
+| 0 | 0.72 | `TBD` |
+| 1 | 0.67 | `TBD` |
+| 2 | 0.65 | `TBD` |
+| 3 | 0.64 | `TBD` |
+| 4 | 0.63 | `TBD` |
+| 5 | 0.62 | `TBD` |
+| 6 | 0.61 | `TBD` |
+
+**α_k sanity**：`figures_v2/accept_length_theo_vs_bench.csv` 的 chat→chat `rel diff` 与 v1 的 +37% 接近即可（差 < 5pt 算一致）。
+
 ---
 
 ## 4) 实验设计
@@ -256,7 +307,47 @@ python experiments/draft-demo2/analysis/build_matrix.py \
 - 聚焦 `mixed` 和 `mix_no_math` **两行**的 5 个数字，其它行用于校验对照干净
 - per_token_accept_rate 图按同样 7×5 布局自动扩展（α_k 里 mix_no_math 多 5 个 cell）
 
----
+### 5.8 结果 —— **TBD（v2 + ~4.5h 后填）**
+
+**核心对比**（v2 mixed vs mix_no_math）：
+
+| eval → | chat | code | commonsense | finance | math |
+|---|---:|---:|---:|---:|---:|
+| **v2 mixed**       | `TBD` | `TBD` | `TBD` | `TBD` | `TBD` |
+| **v2 mix_no_math** | `TBD` | `TBD` | `TBD` | `TBD` | `TBD` |
+| **Δ = mixed − mix_no_math** | `TBD` | `TBD` | `TBD` | `TBD` | `TBD` |
+
+（若 v2 还没填，先参照 v1：mixed = `2.28 / 2.42 / 2.26 / 2.27 / 3.10`。但**最终判决必须用 v2 mixed**，否则混入 per-run vocab 噪声。）
+
+**H1 vs H2 判决**（见 §5.3）：
+
+| `mixed → math − mix_no_math → math` | 支持 | 解读 |
+|---|---|---|
+| ≥ 0.5（v1 里 3.10 对应 ≤ 2.60） | **H1** | mixed 对 math 的优势主要来自看过 10K math 数据 |
+| ≤ 0.2（v1 里 3.10 对应 ≥ 2.90） | **H2** | 多域混合本身对 math 有泛化加成，即使没见过 math 数据 |
+| 0.2 ~ 0.5 | 中间 | 两者都有贡献，需分解 |
+
+判决：**TBD**
+
+**对照干净性**：非 math 列 `|Δ|` 预计 < 0.1（去掉 math 后，chat/code/commonsense/finance 各 +2.5K 样本，总量不变，理论上这 4 列不会显著变化）。
+
+| 非 math 列 Δ | chat | code | commonsense | finance |
+|---|---:|---:|---:|---:|
+| `|Δ|` | `TBD` | `TBD` | `TBD` | `TBD` |
+| < 0.1 干净 | `TBD` | `TBD` | `TBD` | `TBD` |
+
+若某列 `|Δ| ≥ 0.1`：对照污染，解读时标注；通常发生在 code/finance（12.5K vs 10K 样本差异更显著的领域）。
+
+**per-token accept rate mix_no_math → math**：
+
+| k | v2 mixed → math α_k | mix_no_math → math α_k |
+|---:|---:|---:|
+| 0 | `TBD` | `TBD` |
+| 1 | `TBD` | `TBD` |
+| ... | ... | ... |
+| 6 | `TBD` | `TBD` |
+
+预期：mix_no_math 的 α_k 曲线**整体下移且衰减更陡**（因为从未见过 math token pattern），与 AL 下降的结论互印证。
 
 ---
 
