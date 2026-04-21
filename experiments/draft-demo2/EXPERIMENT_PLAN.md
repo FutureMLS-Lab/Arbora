@@ -1094,5 +1094,267 @@ squeue -u $USER
 1. `ls experiments/draft-demo2/results/alpha_k/*.json | wc -l == 30`
 2. chat→chat cell `uncond α_0` 0.5-0.75、`cond_tf ≥ cond_fr_parallel` 单调、`rel diff fr_parallel vs bench < 15%`
 3. 6×5 matrix / convergence / asymmetry 图重建无误（和 v1 相比大方向相同，若启用 F5 则非对角应更高）
-4. F4 汇总：`cat logs/bench_all_ckpts_failures.log` 空文件（或没这文件）
+4. F4 汇总：`cat logs/bench_all_ckpts_failures.log` 空文件
 5. `git status --short` 只有 logs/ 下的临时新文件，无代码脏修改
+
+---
+
+## 21. 2026-04-21 下午第 3 轮：codex 最终补刀 + 自动化依赖链 runbook
+
+Codex 又给了 5 条小坑，都补了：
+
+| # | 坑 | 修法 | commit |
+|---|---|---|---|
+| a | README 的 "候选 follow-up" 表跟前文 "已做" 自相矛盾 | 把 F2/F3/F4/F5 改成 ✅ 已做状态表，v1/v2 语义写清楚 | §21 |
+| b | `bench_all_ckpts.sh` 只 append 不 truncate `bench_all_ckpts_failures.log`，历史失败会混进本次统计 | 脚本开头 `: > logs/bench_all_ckpts_failures.log`；结尾打印 `expected/done/failed` 三元 | §21 |
+| c | `generate_responses.py` 只接受非空 str id，遇到 int id 断点续跑失效 | 改成任何非空 scalar → `str(rid).strip()`，兼容 int | §21 |
+| d | F5 retrain 前旧 `cache/processed_dataset/*.pkl` + `cache/vocab_mapping/*.pt` 可能被复用，新 mapping 生效不了 | §21.2 runbook 里显式清理 cache（只清 demo2 相关 key） | §21 |
+| e | 双节点手工切 symlink 有夜间操作风险 | §21.2 用 `sbatch --dependency=afterok:<jobid>` 把 prep → train → bench → α_k 串起来，一次发完自动流转 | §21 |
+
+### 21.1 产物命名最终约定：**v1 vs v2**
+
+| 命名 | 含义 | 路径 |
+|---|---|---|
+| **v1** | realistic pipeline: per-run vocab_mapping，specialist 自带自己 top-32000 target token | `checkpoints/` + `results/matrix/` + `results/alpha_k/` + `figures/*.png` |
+| **v2** | controlled: 所有 run 共享 mixed-data 生成的 vocab_mapping（F5） | `checkpoints_v2/` + `results_v2/{matrix,matrix-all,alpha_k}/` + `figures_v2/` |
+
+v1 作**主**结果（publishable，证实 distribution shift 存在）；v2 作**去混杂对照**（证实非对角偏低不是因 specialist vocab 不覆盖造成）。两版**独立命名，独立目录**，不可直接并表（vocab mapping 不同，数字不同向对齐）。
+
+### 21.2 最终推荐流程（情形 B 激进双节点，full end-to-end，~20h，全自动）
+
+```bash
+cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
+git pull
+
+# ─────────────────────────────────────────────────────
+# Phase 0: 清理 + 归档 v1（登录节点，~30 秒）
+# ─────────────────────────────────────────────────────
+
+# 删掉历史无效产物
+rm -rf experiments/draft-demo2/checkpoints.broken-promptonly
+rm -rf experiments/draft-demo2/results.broken-promptonly
+rm -f  experiments/draft-demo2/logs/alpha_*.log
+
+# 归档当前 v1（已有的可 publish 产物）到 *.v1
+[[ -d experiments/draft-demo2/checkpoints ]] && \
+    mv experiments/draft-demo2/checkpoints experiments/draft-demo2/checkpoints_v1
+[[ -d experiments/draft-demo2/results     ]] && \
+    mv experiments/draft-demo2/results     experiments/draft-demo2/results_v1
+[[ -d experiments/draft-demo2/figures     ]] && \
+    mv experiments/draft-demo2/figures     experiments/draft-demo2/figures_v1
+
+mkdir -p experiments/draft-demo2/{checkpoints_v2,results_v2/{matrix,matrix-all,alpha_k},figures_v2}
+
+# ─────────────────────────────────────────────────────
+# Phase 1: F5 清理旧 cache（避免 per-run mapping 被误复用）
+# ─────────────────────────────────────────────────────
+
+# 清 demo2 相关的 processed_dataset + vocab_mapping cache
+# （cache_key 是 md5，只有 demo2 的 6 个 key 会被重建；其他项目的 key 不受影响）
+python - <<'PY'
+import hashlib, os, glob
+DOMAINS = ["chat", "code", "commonsense", "finance", "math", "mixed"]
+def key(p, ml=4096, ct="qwen", t="Qwen/Qwen3-4B"):
+    return hashlib.md5(f"{p}-{ml}-{ct}-{t}".encode()).hexdigest()
+for d in DOMAINS:
+    jsonl = f"./cache/dataset/onlinesd_{d}_50k_with_resp.jsonl"
+    k = key(jsonl)
+    for p in [f"./cache/processed_dataset/{k}.pkl",
+              f"./cache/vocab_mapping/{k}.pt"]:
+        if os.path.exists(p):
+            os.remove(p)
+            print(f"  removed {p}")
+PY
+
+# ─────────────────────────────────────────────────────
+# Phase 2: F5 预生成共享 vocab_mapping（登录节点 CPU，~20 min）
+# ─────────────────────────────────────────────────────
+
+python experiments/draft-demo2/prepare_shared_vocab_mapping.py
+
+# 验证：6 个 cache_key 下都有 .pt 且字节数一致（copy）
+ls -lh cache/vocab_mapping/
+# 应看到 6 个文件，size 相同
+
+# ─────────────────────────────────────────────────────
+# Phase 3: gpuh2001 依赖链 — F5 retrain × 6（~14h 串行）
+# ─────────────────────────────────────────────────────
+
+# 改 train.sh 的 OUTPUT_DIR 到 checkpoints_v2（临时，通过环境变量覆盖）
+# 注：train.sh 里写死了 ./experiments/draft-demo2/checkpoints/${DOMAIN}/。
+# 最小侵入：训练后 mv 到 checkpoints_v2。用 sbatch 依赖串起来。
+#
+# 步骤：
+#   (a) 确保 checkpoints/ 目录是空的（F5 新 ckpt 写在这）
+#   (b) 6 个 train job 依赖串行（1→2→3→4→5→6），确保不抢 GPU
+#   (c) 最后一个训练完后 mv checkpoints → checkpoints_v2
+
+mkdir -p experiments/draft-demo2/checkpoints
+
+# 串行提交 6 个训练（每个等前一个 afterok）
+prev=""
+for d in chat code commonsense finance math mixed; do
+    if [[ -z "$prev" ]]; then
+        jid=$(sbatch --parsable experiments/draft-demo2/train.sh $d)
+    else
+        jid=$(sbatch --parsable --dependency=afterok:$prev \
+              experiments/draft-demo2/train.sh $d)
+    fi
+    echo "submitted train_$d jobid=$jid (deps on $prev)"
+    prev=$jid
+done
+LAST_TRAIN=$prev
+echo "last train jobid: $LAST_TRAIN"
+
+# 训完自动 rename → checkpoints_v2，并在 gpuh2002 上 bench + α_k
+# 这里用一个小 helper job（CPU 够）来做 mv + submit follow-on
+RENAME_JOB=$(sbatch --parsable --dependency=afterok:$LAST_TRAIN \
+    --job-name=mv-v2 --partition=h200 --time=00:05:00 \
+    --nodes=1 --cpus-per-task=4 --mem=16G \
+    --output=experiments/draft-demo2/logs/mv_v2_%j.log \
+    --wrap "mv experiments/draft-demo2/checkpoints experiments/draft-demo2/checkpoints_v2 && \
+            ln -sfn checkpoints_v2 experiments/draft-demo2/checkpoints && \
+            echo 'v2 ckpts renamed at $(date)'")
+echo "rename jobid: $RENAME_JOB (after last train)"
+
+# ─────────────────────────────────────────────────────
+# Phase 4: gpuh2002 依赖链 — bench_all_ckpts + α_k（~6h）
+# 依赖 rename 完成，保证读到 v2 ckpts
+# ─────────────────────────────────────────────────────
+
+BENCH_V2=$(sbatch --parsable --dependency=afterok:$RENAME_JOB \
+    experiments/draft-demo2/bench_all_ckpts.sh)
+echo "v2 bench jobid: $BENCH_V2 (after rename)"
+
+ALPHA_V2=$(sbatch --parsable --dependency=afterok:$BENCH_V2 \
+    experiments/draft-demo2/eval_alpha.sh)
+echo "v2 alpha jobid: $ALPHA_V2 (after bench)"
+
+# ─────────────────────────────────────────────────────
+# Phase 5 (可选): gpuh2002 在训练还没完时先跑 v1 α_k
+# ─────────────────────────────────────────────────────
+# gpuh2002 在 Phase 4 依赖链触发之前是空闲的（等训练 ~14h）。
+# 可以先用它跑 v1 ckpts 的新 α_k（当前 eval_per_token_accept.py 已是 P0/P1/P4
+# 修好的版本，给 v1 ckpts 一个干净的 α_k 数字）。
+
+# 切 checkpoints 软链到 v1
+[[ -e experiments/draft-demo2/checkpoints ]] && rm experiments/draft-demo2/checkpoints
+ln -sfn checkpoints_v1 experiments/draft-demo2/checkpoints
+
+# v1 α_k 结果写到 results_v1/alpha_k/
+mkdir -p experiments/draft-demo2/results_v1/alpha_k
+# eval_alpha.sh 写死了 ./experiments/draft-demo2/results/alpha_k/
+# 临时软链 results → results_v1
+[[ -e experiments/draft-demo2/results ]] && rm experiments/draft-demo2/results
+ln -sfn results_v1 experiments/draft-demo2/results
+
+ALPHA_V1=$(sbatch --parsable experiments/draft-demo2/eval_alpha.sh)
+echo "v1 alpha jobid: $ALPHA_V1 (runs NOW on v1 ckpts)"
+
+# v1 α_k 完后拆链（用另一个 helper job 自动拆）
+UNLINK_JOB=$(sbatch --parsable --dependency=afterok:$ALPHA_V1 \
+    --job-name=unlink-v1 --partition=h200 --time=00:02:00 \
+    --nodes=1 --cpus-per-task=1 --mem=4G \
+    --output=experiments/draft-demo2/logs/unlink_v1_%j.log \
+    --wrap "rm -f experiments/draft-demo2/checkpoints experiments/draft-demo2/results && \
+            echo 'v1 symlinks removed at $(date)'")
+echo "unlink jobid: $UNLINK_JOB (after v1 α_k)"
+
+# ─────────────────────────────────────────────────────
+# 总览: 看整条依赖链
+# ─────────────────────────────────────────────────────
+squeue -u $USER --format="%.10i %.20j %.2t %.10M %.16R %.40E"
+```
+
+**时序**：
+```
+gpuh2001: train_chat → train_code → ... → train_mixed (6×2.3h=14h)
+                                              ↓
+                                              mv ckpts → checkpoints_v2
+                                              ↓
+gpuh2002:                                     bench_all_ckpts_v2 (~3.5h)
+                                              ↓
+                                              α_k_v2 (~2.7h)
+gpuh2002 (并行):  α_k_v1 (~2.7h) → unlink    
+```
+
+`gpuh2002` 前期空闲 → 跑 v1 α_k；跑完等 gpuh2001 训完再做 v2 bench + v2 α_k。
+
+### 21.3 Phase 6 最后出图（等所有 job COMPLETED）
+
+```bash
+# ──── v1 图 ────（从 results_v1/ 出）
+# results_v1/matrix/ 里需要 final ckpt 的 jsonl；从 matrix-all/ 拷
+mkdir -p experiments/draft-demo2/results_v1/matrix
+for d in chat code commonsense finance math mixed; do
+    last=$(ls experiments/draft-demo2/results_v1/matrix-all/train_${d}_epoch_*_results_*.jsonl 2>/dev/null | sort -V | tail -1)
+    [[ -n "$last" ]] && cp "$last" "experiments/draft-demo2/results_v1/matrix/train_${d}_results_final.jsonl"
+done
+
+python experiments/draft-demo2/analysis/build_matrix.py \
+    experiments/draft-demo2/results_v1/matrix \
+    --out experiments/draft-demo2/figures_v1/matrix.png \
+    --csv experiments/draft-demo2/figures_v1/matrix.csv
+python experiments/draft-demo2/analysis/diag_vs_offdiag.py \
+    experiments/draft-demo2/results_v1/matrix \
+    --out-dir experiments/draft-demo2/figures_v1
+python experiments/draft-demo2/analysis/convergence_curves.py \
+    experiments/draft-demo2/results_v1/matrix-all \
+    --out-dir experiments/draft-demo2/figures_v1
+python experiments/draft-demo2/analysis/alpha_k_analysis.py \
+    experiments/draft-demo2/results_v1/alpha_k \
+    --bench-dir experiments/draft-demo2/results_v1/matrix \
+    --out-dir experiments/draft-demo2/figures_v1
+
+# ──── v2 图 ────（同上但 _v1 → _v2）
+mkdir -p experiments/draft-demo2/results_v2/matrix
+for d in chat code commonsense finance math mixed; do
+    last=$(ls experiments/draft-demo2/results_v2/matrix-all/train_${d}_epoch_*_results_*.jsonl 2>/dev/null | sort -V | tail -1)
+    [[ -n "$last" ]] && cp "$last" "experiments/draft-demo2/results_v2/matrix/train_${d}_results_final.jsonl"
+done
+
+python experiments/draft-demo2/analysis/build_matrix.py \
+    experiments/draft-demo2/results_v2/matrix \
+    --out experiments/draft-demo2/figures_v2/matrix.png \
+    --csv experiments/draft-demo2/figures_v2/matrix.csv
+python experiments/draft-demo2/analysis/diag_vs_offdiag.py \
+    experiments/draft-demo2/results_v2/matrix \
+    --out-dir experiments/draft-demo2/figures_v2
+python experiments/draft-demo2/analysis/convergence_curves.py \
+    experiments/draft-demo2/results_v2/matrix-all \
+    --out-dir experiments/draft-demo2/figures_v2
+python experiments/draft-demo2/analysis/alpha_k_analysis.py \
+    experiments/draft-demo2/results_v2/alpha_k \
+    --bench-dir experiments/draft-demo2/results_v2/matrix \
+    --out-dir experiments/draft-demo2/figures_v2
+
+# ──── 对比 sanity ────（两版的 chat→chat）
+python - <<'PY'
+import json, glob
+for ver in ["v1", "v2"]:
+    try:
+        a = json.load(open(f"experiments/draft-demo2/results_{ver}/alpha_k/chat__chat.json"))
+        b = json.load(open(sorted(glob.glob(
+            f"experiments/draft-demo2/results_{ver}/matrix/train_chat_results_*.jsonl"))[-1]))
+        bench_al = b["onlinesd"][0]["metrics"][0]["accept_length"]
+        f = lambda xs: [f'{x:.3f}' if x is not None else 'n/a' for x in xs]
+        print(f"=== {ver} ===")
+        print(f"  uncond α_k           = {f(a['alpha_k_uncond'])}")
+        print(f"  cond_tf α_k          = {f(a['alpha_k_cond_tf'])}")
+        print(f"  cond_fr_parallel α_k = {f(a['alpha_k_cond_fr_parallel'])}")
+        print(f"  theo AL (fr_parallel) = {a['theoretical_accept_length_fr_parallel']:.3f}")
+        print(f"  bench AL              = {bench_al:.3f}")
+        print(f"  rel diff              = {100*(a['theoretical_accept_length_fr_parallel']-bench_al)/bench_al:+.2f}%")
+    except Exception as e:
+        print(f"=== {ver} === skipped ({e})")
+PY
+```
+
+### 21.4 验收 checklist（每版都要过）
+
+1. `ls results_{v1,v2}/alpha_k/*.json | wc -l == 30` 各 30 个
+2. `ls results_{v1,v2}/matrix-all/*.jsonl | wc -l == 36` 各 36 个
+3. chat→chat cell：`uncond α_0` 0.5-0.75、`cond_tf ≥ cond_fr_parallel` 单调、`rel diff fr_parallel vs bench < 15%`
+4. `cat logs/bench_all_ckpts_failures.log` 空文件
+5. `figures_v1/` 和 `figures_v2/` 各有 `matrix.png / diag_vs_offdiag.png / asymmetry.png / convergence_curves.png / alpha_k_*.png / alpha_k_sanity.csv`
+6. v1 vs v2 的对角线数字方向一致（主 claim 不翻盘）；v2 非对角普遍 ≥ v1 非对角（F5 消除了 vocab-coverage 惩罚，应该抬升）

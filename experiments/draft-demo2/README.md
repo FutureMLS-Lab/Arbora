@@ -146,13 +146,19 @@ python experiments/draft-demo2/analysis/alpha_k_analysis.py \
 
 完整事故记录看 `EXPERIMENT_PLAN.md` §16、§18、§19（按时间倒序）。
 
-## 后续改进候选（EXPERIMENT_PLAN §19.6 F1-F6）
+## Follow-up 状态（EXPERIMENT_PLAN §19.6 / §20）
 
-1. **F1** 严格 `cond_fr_chain`（批维并行单 anchor，现 surrogate 有 attention 污染）
-2. **F2** `generate_responses.py` id=None 断点续跑保护
-3. **F3** `generate_responses.py` prompt fallback 跟 `onlinesd` benchmarker 对齐
-4. **F4** `bench_all_ckpts.sh` 容错/失败 cell 汇总
-5. **F5** 共享 vocab_mapping（`prepare_shared_vocab_mapping.py`）——**已实现**，可选启用
-6. **F6** 多 seed 方差
+| # | 项 | 状态 | 说明 |
+|---|---|---|---|
+| F1 | 严格 `cond_fr_chain`（批维并行单 anchor） | 未做 | surrogate 跨位置 attention 有轻度污染；`fr_parallel vs bench` > 15% 时再做 |
+| F2 | `generate_responses.py` id=None / int id 断点续跑保护 | ✅ 已做 | `already_done_ids` 接受 str / int，统一转 str 规范化 |
+| F3 | `generate_responses.py` prompt fallback 对齐 onlinesd benchmarker | ✅ 已做 | 抽 `_extract_user_prompt` helper 共用 |
+| F4 | `bench_all_ckpts.sh` 失败 cell 汇总 | ✅ 已做 | `if python ... ; then ... else ...` + `logs/bench_all_ckpts_failures.log`（每次开跑 truncate）+ 结尾 `expected/done/failed` 三元 |
+| F5 | 共享 vocab_mapping（`prepare_shared_vocab_mapping.py`） | ✅ 已做 helper | 启用要 retrain 一次；用于产出"去 per-run vocab 混杂"的 **v2** matrix |
+| F6 | 多 seed（3 seed）方差 | 未做 | 12 个额外 run × ~2.3h ≈ 28h |
 
-全部不阻断当前交付，按需触发。
+v1 vs v2 产物命名（启用 F5 后）：
+- **v1** = realistic pipeline，每个 specialist 用自己 top-32000 vocab（当前主 matrix）
+- **v2** = controlled，所有 specialist 共享 mixed top-32000 vocab（F5 后 retrain 的对照）
+
+v1 已 publishable，v2 作对照实验强化"distribution shift"归因（不是 vocab 覆盖造成的偏差）。

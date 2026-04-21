@@ -42,9 +42,9 @@ def load_shard(input_jsonl, num_shards, shard_id):
 def already_done_ids(output_jsonl):
     """Return set of ids whose generation has been persisted.
 
-    [F2 codex fix] Only keep non-empty string ids. Rows with missing/None id
-    would otherwise pollute the set with `None` and make everything with a
-    missing id look "already done" on resume — silently skipping real work.
+    [F2 codex fix] Accept any non-empty scalar id (str or int) and store as
+    str. Previously only non-empty str was kept; rows with integer ids
+    would lose their resume protection.
     """
     if not Path(output_jsonl).exists():
         return set()
@@ -55,9 +55,21 @@ def already_done_ids(output_jsonl):
                 row_id = json.loads(line).get("id")
             except Exception:
                 continue
-            if isinstance(row_id, str) and row_id:
-                done.add(row_id)
+            if row_id is None:
+                continue
+            # Normalise to str so resume works regardless of input id type
+            s = str(row_id).strip()
+            if s:
+                done.add(s)
     return done
+
+
+def _row_id_key(row):
+    """Same normalisation as already_done_ids — str(id).strip() or empty."""
+    rid = row.get("id")
+    if rid is None:
+        return ""
+    return str(rid).strip()
 
 
 def _extract_user_prompt(convs):
@@ -91,7 +103,8 @@ def main():
 
     rows = load_shard(args.input, args.num_shards, args.shard_id)
     done = already_done_ids(args.output)
-    todo = [r for r in rows if r.get("id") not in done]
+    # Rows without an id never enter `done` → always retried.
+    todo = [r for r in rows if _row_id_key(r) == "" or _row_id_key(r) not in done]
     print(f"[shard {args.shard_id}/{args.num_shards}] total={len(rows)} "
           f"done={len(done)} todo={len(todo)}")
 

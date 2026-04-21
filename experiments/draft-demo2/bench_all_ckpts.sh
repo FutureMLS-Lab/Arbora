@@ -36,6 +36,9 @@ CKPT_ROOT="./experiments/draft-demo2/checkpoints"
 RESULTS_DIR="./experiments/draft-demo2/results/matrix-all"
 LOG_DIR="./experiments/draft-demo2/logs"
 mkdir -p "$RESULTS_DIR" "$LOG_DIR"
+# Truncate failure manifest at start — otherwise historical failures from
+# previous runs accumulate and pollute this-run statistics.
+: > "${LOG_DIR}/bench_all_ckpts_failures.log"
 
 TRAIN_DOMAINS=(chat code commonsense finance math mixed)
 BENCH_LIST=(
@@ -128,10 +131,11 @@ done
 
 echo "================================================================"
 echo " bench all ckpts done | $(date)"
-n_done=$(ls ${RESULTS_DIR}/*.jsonl 2>/dev/null | wc -l)
 n_expected=${#JOBS[@]}
-echo "total: $n_done / $n_expected result files"
-if [[ -f "${LOG_DIR}/bench_all_ckpts_failures.log" ]]; then
+n_done=$(ls ${RESULTS_DIR}/*.jsonl 2>/dev/null | wc -l)
+n_failed=$(wc -l < "${LOG_DIR}/bench_all_ckpts_failures.log" 2>/dev/null || echo 0)
+echo "expected=${n_expected}  done=${n_done}  failed=${n_failed}"
+if [[ ${n_failed} -gt 0 ]]; then
     echo ""
     echo "--- FAILED cells ---"
     cat "${LOG_DIR}/bench_all_ckpts_failures.log"
