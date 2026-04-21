@@ -233,8 +233,18 @@ def measure_alpha_k(
 
         total_len = full_ids.shape[1]
         T_gen = total_len - prompt_len
+        # Valid positions for running a K-step chain.
+        # Convention (matches training's padding(left=False) + sglang inference):
+        #   at sequence position p, draft sees:
+        #     input_emb = embed(t_{p+1})   (the "newly produced" token)
+        #     hidden    = hidden_at_p      (target's contextualized rep of 0..p)
+        #   and predicts t_{p+2}. Step k predicts t_{p+2+k}.
+        # So we need tokens p+1 (prev_tok) through p+1+K (last of ref) to exist.
+        #   p+1+K <= total_len - 1  →  p <= total_len - 2 - K
+        # And p should be >= prompt_len-1 (start from last prompt token, i.e.
+        #   first place we have a real draft call in the generation span).
         lo = prompt_len - 1
-        hi = prompt_len + T_gen - 1 - K
+        hi = total_len - 2 - K
         if hi < lo:
             continue
 
@@ -246,9 +256,13 @@ def measure_alpha_k(
         target_seq = full_ids[0].tolist()
 
         for p in positions:
-            prev_tok = target_seq[p]
-            aux = aux_hs[0, p, :]
-            ref = target_seq[p + 1 : p + 1 + K]  # gold next-K target tokens
+            # Off-by-one alignment matches training (HF backend padding left=False
+            # shifts input_ids/target by 1 before the trainer sees them) and
+            # matches sglang inference (draft is called on target's last hidden
+            # + the newly produced target token).
+            prev_tok = target_seq[p + 1]                   # t_{p+1}
+            aux = aux_hs[0, p, :]                          # hidden_at_p
+            ref = target_seq[p + 2 : p + 2 + K]            # t_{p+2}..t_{p+1+K}
 
             # ── uncond α_k (teacher-forced) ──
             pred_tf = _run_chain(
