@@ -799,4 +799,153 @@ Codex 提了 5 条，我核查后结论：**没有影响当前运行中实验正
 **当前运行（73603 bench_all_ckpts + 73604 α_k）不停不改**。醒来按既定流程出图 + sanity。
 
 如果 sanity 的 |rel diff| > 10% → 回头调查 issue 1/2。
+
+---
+
+## 19. 2026-04-21 再整理：state-of-the-art + 双节点并行
+
+### 19.1 当前代码状态快照（commits f55966d → HEAD）
+
+| 部分 | 状态 | 文件 |
+|---|---|---|
+| 主 6×5 matrix | ✅ 已出图 | `results/matrix/`, `figures/matrix.png` |
+| 收敛曲线 (180 cells) | ✅ 已出图 | `results/matrix-all/`, `figures/convergence_curves.png` |
+| 对角/非对角 + asymmetry | ✅ 已出图 | `figures/diag_vs_offdiag.png` / `asymmetry.png` |
+| **α_k uncond**（trainer 口径） | ✅ 已修 | `alpha_k_uncond` in 30 cells |
+| **α_k cond_tf** (teacher-forced 上界) | ✅ 新增 | `alpha_k_cond_tf` |
+| **α_k cond_fr_parallel**（seq-parallel 代理） | ⚠️ surrogate（非严格 inference 链）| `alpha_k_cond_fr_parallel` |
+| **α_k cond_fr_chain**（严格单 anchor 链，批维并行）| 🚧 未实现 | follow-up |
+
+### 19.2 α_k 指标口径（最终版）
+
+经过三轮 codex review，α_k 脚本现输出三个并列指标：
+
+| 字段 | 语义 | 可信度 | 跟什么比 |
+|---|---|---|---|
+| `alpha_k_uncond` | 每步独立 top-1 match，分母 `loss_mask.sum()`（trainer acc_k 口径） | **可信** | demo1 `train/acc_i`（修复该错位） |
+| `alpha_k_cond_tf` | 累积仍在 teacher-forced 轨道上正确的条件概率 | **可信** | 上界 reference |
+| `alpha_k_cond_fr_parallel` | seq-parallel 伪 free-run：pred+d2t 回灌，但跨位置共享 attention → 错误会跨 token 污染 | ⚠️ **surrogate** | bench AL 做松 sanity，允许 > 10% 差 |
+
+`alpha_k_cond` 兼容 alias → `cond_fr_parallel`；`theoretical_accept_length` 用 `cond_fr_parallel` 算。
+**bench accept_length 仍是 real-AL 的 ground truth**。
+
+### 19.3 Codex P1 真正的严格 cond_fr 方案（已知但 deferred）
+
+问题：seq-parallel forward 里，某位置错误 pred 通过 self-attention 影响其他位置的 hidden，不同于 sglang 的单 anchor 独立 rollout。
+
+严格修法（follow-up）：批维并行单 anchor — 每个 anchor `p` 作独立 batch element，`q_len=1`，各自的 `cache_hidden=[[],[]]`，K 步链。成本：32-64 anchor × prompt × K 步 × single-token q forward = 慢 10-20×。当前**不做**，因：
+1. uncond α_k（trainer 口径）已修好，直接解决 demo1 主诉求
+2. bench AL 是真实 AL 的 ground truth，cond_fr_* 仅辅助
+3. `cond_fr_parallel` 为"保守上界"有价值，sanity 不超 15% 就 OK
+
+### 19.4 双节点并行执行 runbook（2026-04-21）
+
+**节点状态**：gpuh2001 / gpuh2002 两卡各 8 GPU 全空，其他用户占 120 CPU + 953G RAM。
+**我们的 SBATCH 分配**：全部脚本改为 72 CPU / 1000G（跟其他 job 共存 OK）。
+
+#### 情形 A — 保守：只跑 α_k（把 P0/P1/P4 修正后的新 α_k 数字拿到）
+
+```bash
+cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
+git pull
+
+# 清旧 α_k 产物（老分母偏差 + 老 cond 是 teacher-forced 都不可用）
+rm -f experiments/draft-demo2/results/alpha_k/*.json
+
+# 归档已删用不着的
+rm -rf experiments/draft-demo2/checkpoints.broken-promptonly
+rm -rf experiments/draft-demo2/results.broken-promptonly
+# 老 α_k 是错的 log
+rm -f experiments/draft-demo2/logs/alpha_*.log
+
+sbatch experiments/draft-demo2/eval_alpha.sh   # gpuh2002，~2.7h
+squeue -u $USER
+```
+
+#### 情形 B — 激进：双节点并行，同时跑 repro-train（gpuh2001）+ 新 α_k（gpuh2002）
+
+目的：对照现有 ckpt，验证训练的 reproducibility（seed=42 下应完全一致）。
+
+```bash
+cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
+git pull
+
+# --- 归档旧产物 ---
+rm -rf experiments/draft-demo2/checkpoints.broken-promptonly
+rm -rf experiments/draft-demo2/results.broken-promptonly
+rm -f experiments/draft-demo2/results/alpha_k/*.json
+rm -f experiments/draft-demo2/logs/alpha_*.log
+
+# --- 把当前 ckpts 先归档为 v1（防丢）---
+mv experiments/draft-demo2/checkpoints experiments/draft-demo2/checkpoints.v1
+mkdir -p experiments/draft-demo2/checkpoints
+
+# --- 节点 A: gpuh2001 跑全量 repro-train 6 domain 串行（每 ~2.3h）---
+for d in chat code commonsense finance math mixed; do
+    sbatch experiments/draft-demo2/train.sh $d   # train.sh 里写死 gpuh2001
+done
+
+# --- 节点 B: gpuh2002 跑新 α_k（对 checkpoints.v1 的 final ckpt）---
+# eval_alpha.sh 默认取 checkpoints/ 下的 final ckpt，我们临时改指到 v1
+# 小修 eval_alpha.sh 里 CKPT_ROOT 或用环境变量覆盖：
+CKPT_ROOT=./experiments/draft-demo2/checkpoints.v1 \
+sbatch experiments/draft-demo2/eval_alpha.sh
+# （eval_alpha.sh 已从 env 读 CKPT_ROOT 的话直接覆盖；否则先 symlink：
+#  ln -sfn checkpoints.v1 experiments/draft-demo2/checkpoints_eval ）
+
+squeue -u $USER
+# 预期：6 个 train jobs 串排 gpuh2001，1 个 α_k jobs 跑 gpuh2002
+```
+
+**建议先走情形 A** —— 训练已充分验证过，reproducibility 不是交付必需。拿到新 α_k 数字后看是否超 10% 差异，再决定要不要查别的。
+
+### 19.5 α_k 跑完后的出图 + sanity（命令）
+
+```bash
+ls experiments/draft-demo2/results/alpha_k/*.json | wc -l   # 应 = 30
+
+python experiments/draft-demo2/analysis/alpha_k_analysis.py \
+    experiments/draft-demo2/results/alpha_k \
+    --bench-dir experiments/draft-demo2/results/matrix \
+    --out-dir experiments/draft-demo2/figures
+
+# 三列 α_k sanity
+python - <<'PY'
+import json, glob
+a = json.load(open("experiments/draft-demo2/results/alpha_k/chat__chat.json"))
+b = json.load(open(sorted(glob.glob(
+    "experiments/draft-demo2/results/matrix/train_chat_results_*.jsonl"))[-1]))
+bench_al = b["onlinesd"][0]["metrics"][0]["accept_length"]
+
+def fmt(xs):
+    return [f'{x:.3f}' if x is not None else 'n/a' for x in xs]
+
+print(f"uncond              α_k : {fmt(a['alpha_k_uncond'])}")
+print(f"cond_tf             α_k : {fmt(a['alpha_k_cond_tf'])}")
+print(f"cond_fr_parallel    α_k : {fmt(a['alpha_k_cond_fr_parallel'])}")
+print(f"theoretical AL (tf)       = {a['theoretical_accept_length_tf']:.3f}")
+print(f"theoretical AL (fr_parallel) = {a['theoretical_accept_length_fr_parallel']:.3f}")
+print(f"bench AL (sglang)            = {bench_al:.3f}")
+print(f"rel diff fr_parallel vs bench = "
+      f"{100*(a['theoretical_accept_length_fr_parallel']-bench_al)/bench_al:+.2f}%")
+PY
+```
+
+判断（贴给 Claude）：
+- `cond_tf > cond_fr_parallel` 单调（TF 是上界）
+- `rel diff fr_parallel vs bench` 若 < 15% → 整体健康（parallel surrogate 偏乐观，预期 0~+15%）
+- 若 rel diff > 15% 或 cond_tf < cond_fr → 脚本 bug（贴给我）
+
+### 19.6 已完成 follow-up / 未完成 follow-up 清单
+
+| # | 项 | 状态 | 触发条件 |
+|---|---|---|---|
+| F1 | cond_fr_chain（严格批维单 anchor） | 未做 | sanity > 15% 时启动 |
+| F2 | generate_responses.py id=None 去重保护 | 未做 | 数据里出现 id=None 时启动 |
+| F3 | generate_responses.py prompt fallback 对齐 onlinesd benchmarker | 未做 | 数据里出现纯 system/assistant 开头时启动 |
+| F4 | bench_all_ckpts.sh `set -e` + `rc=$?` | 未做 | 有 cell 失败导致静默丢 |
+| F5 | 共享 vocab_mapping（mixed 预算 d2t 给所有 run） | 未做 | 想做严格 distribution shift 跨 domain 分析 |
+| F6 | 多 seed（3 seed） | 未做 | 想做方差区间 |
+
+全部是"改进项"，不阻断当前交付。
 如果 `matrix-all/` 文件数 < 36 → 就是 issue 5 静默丢了 cell，查 `bench_train_<缺的>_epoch_*.log`。

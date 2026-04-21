@@ -46,7 +46,6 @@ from pathlib import Path
 os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
 
 import torch
-import torch.nn.functional as F
 from transformers import AutoTokenizer
 
 from specforge import AutoDraftModelConfig, AutoEagle3DraftModel
@@ -157,10 +156,16 @@ def ttt_forward(
         Returns uncond α_k + conditional α_k conditioned on the teacher-forced
         chain still matching at every previous step.
 
-    * free_run=True   (sglang-inference-equivalent):
+    * free_run=True   (sequence-parallel free-run surrogate):
         input_ids[p] at step k>=1 = draft's own argmax at (step k-1, position p),
         mapped back to target-vocab via d2t. Error propagates through hidden
-        states. This is the real chain at inference time.
+        states AND through self-attention across sequence positions. This is
+        NOT strictly equivalent to sglang's single-anchor chain inference —
+        it's a sequence-parallel approximation that overshares attention
+        between positions. Faithful cond_fr would require batch-parallel
+        single-anchor rollouts (one chain per batch element, q_len=1, own
+        cache_hidden); we defer that as a follow-up. Current output is
+        labelled cond_fr_parallel to acknowledge this.
 
     Denominator convention matches trainer's _compute_metric_acc
     (specforge/core/eagle3.py:603-606): total = loss_mask.sum(), NOT
@@ -265,8 +270,11 @@ def measure_alpha_k(target, draft, tokenizer, prompts, max_new_tokens, K, eos_to
     uncond_match = [0] * K
     uncond_total = [0] * K
     # cond α_k in TWO modes (we run two separate TTT forwards per prompt):
-    #   tf: teacher-forced chain (inputs are shifted gold) — upper bound on α
-    #   fr: free-run chain (inputs are draft's own argmax) — matches sglang
+    #   tf: teacher-forced chain (inputs are shifted gold) — upper bound
+    #   fr_parallel: sequence-parallel free-run surrogate. NOT a strict
+    #     per-anchor chain — positions share attention so errors cross-
+    #     contaminate. Labelled explicitly to avoid over-promising bench
+    #     alignment. See ttt_forward docstring for details.
     cond_tf_match = [0] * K
     cond_tf_total = [0] * K
     cond_fr_match = [0] * K
@@ -342,20 +350,22 @@ def measure_alpha_k(target, draft, tokenizer, prompts, max_new_tokens, K, eos_to
         return al
 
     return {
-        "alpha_k_uncond":    alpha_uncond,
-        "alpha_k_cond_tf":   alpha_cond_tf,
-        "alpha_k_cond_fr":   alpha_cond_fr,
+        "alpha_k_uncond":           alpha_uncond,
+        "alpha_k_cond_tf":          alpha_cond_tf,
+        "alpha_k_cond_fr_parallel": alpha_cond_fr,
         # Back-compat: existing analysis scripts read `alpha_k_cond` as the
-        # primary cond metric for sanity against bench. Point it at the
-        # free-run version (that's what sglang bench accept_length should
-        # actually correspond to).
-        "alpha_k_cond":      alpha_cond_fr,
-        "alpha_k_uncond_totals":  uncond_total,
-        "alpha_k_cond_tf_totals": cond_tf_total,
-        "alpha_k_cond_fr_totals": cond_fr_total,
-        "theoretical_accept_length":    _theoretical_al(alpha_cond_fr),
-        "theoretical_accept_length_tf": _theoretical_al(alpha_cond_tf),
-        "theoretical_accept_length_fr": _theoretical_al(alpha_cond_fr),
+        # primary cond metric. Keep pointing at the fr_parallel surrogate
+        # for continuity, but it is NOT a strict inference-chain cond.
+        "alpha_k_cond":             alpha_cond_fr,
+        "alpha_k_uncond_totals":           uncond_total,
+        "alpha_k_cond_tf_totals":          cond_tf_total,
+        "alpha_k_cond_fr_parallel_totals": cond_fr_total,
+        "theoretical_accept_length_tf":          _theoretical_al(alpha_cond_tf),
+        "theoretical_accept_length_fr_parallel": _theoretical_al(alpha_cond_fr),
+        # Back-compat alias (fr_parallel is the closer surrogate; note the
+        # codex caveat that true chain inference may differ due to seq-dim
+        # attention pollution; bench AL remains ground truth).
+        "theoretical_accept_length":             _theoretical_al(alpha_cond_fr),
         "n_prompts_used": total_prompts,
     }
 
@@ -424,13 +434,16 @@ def main():
         result["notes"] = (
             "Two sequence-parallel TTT forwards per prompt. "
             "alpha_k_uncond: teacher-forced top-1 match per step, "
-            "denominator = loss_mask.sum() (trainer's acc_k convention). "
+            "denominator = loss_mask.sum() (trainer's acc_k convention, "
+            "directly comparable to demo1's train/acc_k). "
             "alpha_k_cond_tf: cond α_k on the teacher-forced chain — upper "
-            "bound, error doesn't propagate through hidden states. "
-            "alpha_k_cond_fr: cond α_k with draft's own argmax fed back via "
-            "d2t — matches what sglang bench accept_length should reflect. "
-            "alpha_k_cond is aliased to cond_fr for bench sanity. "
-            "theoretical_accept_length uses cond_fr; _tf variant also written."
+            "bound, no error propagation. "
+            "alpha_k_cond_fr_parallel: seq-parallel free-run surrogate. "
+            "draft's argmax fed back via d2t, errors propagate via hidden "
+            "states AND via cross-position self-attention (NOT strictly "
+            "single-anchor inference — see codex P1 in plan §15). Faithful "
+            "cond_fr_chain requires batch-parallel anchor rollouts and is "
+            "deferred. bench AL remains the ground truth for real AL."
         )
 
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)

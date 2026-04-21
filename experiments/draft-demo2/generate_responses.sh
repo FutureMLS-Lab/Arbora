@@ -4,7 +4,7 @@
 #SBATCH --partition=h200
 #SBATCH --nodelist=gpuh2002
 #SBATCH --gres=gpu:8
-#SBATCH --cpus-per-task=92
+#SBATCH --cpus-per-task=72
 #SBATCH --mem=1000G
 #SBATCH --time=8:00:00
 #SBATCH --output=experiments/draft-demo2/logs/gen_%j.log
