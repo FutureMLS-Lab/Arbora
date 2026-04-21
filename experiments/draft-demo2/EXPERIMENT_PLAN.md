@@ -1120,150 +1120,91 @@ Codex 又给了 5 条小坑，都补了：
 
 v1 作**主**结果（publishable，证实 distribution shift 存在）；v2 作**去混杂对照**（证实非对角偏低不是因 specialist vocab 不覆盖造成）。两版**独立命名，独立目录**，不可直接并表（vocab mapping 不同，数字不同向对齐）。
 
-### 21.2 最终推荐流程（情形 B 激进双节点，full end-to-end，~20h，全自动）
+### 21.2 最终推荐流程（gpuh2002 立即 v1 α_k + gpuh2001 排队 F5 retrain，~20h，全自动）
+
+**策略**：gpuh2002 目前空闲（gpuh2001 被占）→ 立刻用 2002 跑 v1 α_k（~2.7h）；同时把 F5 prep + 6 train + v2 bench + v2 α_k 依赖链全部 sbatch 排队，等 gpuh2001 可用自动串起来。一次发完不用守夜。
 
 ```bash
 cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
 git pull
 
-# ─────────────────────────────────────────────────────
-# Phase 0: 清理 + 归档 v1（登录节点，~30 秒）
-# ─────────────────────────────────────────────────────
-
-# 删掉历史无效产物
+# ═════════ Phase 0: 归档 v1 + 建 v2 空壳 ═════════
 rm -rf experiments/draft-demo2/checkpoints.broken-promptonly
 rm -rf experiments/draft-demo2/results.broken-promptonly
 rm -f  experiments/draft-demo2/logs/alpha_*.log
+[[ -d experiments/draft-demo2/checkpoints ]] && mv experiments/draft-demo2/checkpoints experiments/draft-demo2/checkpoints_v1
+[[ -d experiments/draft-demo2/results     ]] && mv experiments/draft-demo2/results     experiments/draft-demo2/results_v1
+[[ -d experiments/draft-demo2/figures     ]] && mv experiments/draft-demo2/figures     experiments/draft-demo2/figures_v1
+mkdir -p experiments/draft-demo2/{results_v2/{matrix,matrix-all,alpha_k},figures_v2}
 
-# 归档当前 v1（已有的可 publish 产物）到 *.v1
-[[ -d experiments/draft-demo2/checkpoints ]] && \
-    mv experiments/draft-demo2/checkpoints experiments/draft-demo2/checkpoints_v1
-[[ -d experiments/draft-demo2/results     ]] && \
-    mv experiments/draft-demo2/results     experiments/draft-demo2/results_v1
-[[ -d experiments/draft-demo2/figures     ]] && \
-    mv experiments/draft-demo2/figures     experiments/draft-demo2/figures_v1
-
-mkdir -p experiments/draft-demo2/{checkpoints_v2,results_v2/{matrix,matrix-all,alpha_k},figures_v2}
-
-# ─────────────────────────────────────────────────────
-# Phase 1: F5 清理旧 cache（避免 per-run mapping 被误复用）
-# ─────────────────────────────────────────────────────
-
-# 清 demo2 相关的 processed_dataset + vocab_mapping cache
-# （cache_key 是 md5，只有 demo2 的 6 个 key 会被重建；其他项目的 key 不受影响）
-python - <<'PY'
-import hashlib, os, glob
-DOMAINS = ["chat", "code", "commonsense", "finance", "math", "mixed"]
-def key(p, ml=4096, ct="qwen", t="Qwen/Qwen3-4B"):
-    return hashlib.md5(f"{p}-{ml}-{ct}-{t}".encode()).hexdigest()
-for d in DOMAINS:
-    jsonl = f"./cache/dataset/onlinesd_{d}_50k_with_resp.jsonl"
-    k = key(jsonl)
-    for p in [f"./cache/processed_dataset/{k}.pkl",
-              f"./cache/vocab_mapping/{k}.pt"]:
-        if os.path.exists(p):
-            os.remove(p)
-            print(f"  removed {p}")
-PY
-
-# ─────────────────────────────────────────────────────
-# Phase 2: F5 预生成共享 vocab_mapping（GPU 节点，~20 min）
-# ─────────────────────────────────────────────────────
-# 注：specforge 导入链 (yunchang) 强制 torch.cuda.get_device_capability()，
-# login 节点跑会报 "Found no NVIDIA driver"。必须用 sbatch 发到 GPU 节点。
-# 资源极小：1 GPU（仅 import 触发），72 CPU（并行 tokenize），几百 GB RAM。
-
-PREP_JOB=$(sbatch --parsable experiments/draft-demo2/prepare_shared_vocab_mapping.sh)
-echo "prep vocab jobid: $PREP_JOB"
-# Phase 3 的 train job 会用 --dependency=afterok:$PREP_JOB 等它完成；
-# 不用手动等。想手动验证就：
-#   scontrol show job $PREP_JOB  # State=COMPLETED
-#   ls -lh cache/vocab_mapping/  # 6 个 cache_key 下 .pt 字节数一致（copy）
-
-# ─────────────────────────────────────────────────────
-# Phase 3: gpuh2001 依赖链 — F5 retrain × 6（~14h 串行）
-# ─────────────────────────────────────────────────────
-
-# 改 train.sh 的 OUTPUT_DIR 到 checkpoints_v2（临时，通过环境变量覆盖）
-# 注：train.sh 里写死了 ./experiments/draft-demo2/checkpoints/${DOMAIN}/。
-# 最小侵入：训练后 mv 到 checkpoints_v2。用 sbatch 依赖串起来。
-#
-# 步骤：
-#   (a) 确保 checkpoints/ 目录是空的（F5 新 ckpt 写在这）
-#   (b) 6 个 train job 依赖串行（1→2→3→4→5→6），确保不抢 GPU
-#   (c) 最后一个训练完后 mv checkpoints → checkpoints_v2
-
-mkdir -p experiments/draft-demo2/checkpoints
-
-# 串行提交 6 个训练：第一个 train 等 PREP_JOB 完，后续各等前一个
-prev=$PREP_JOB   # first train depends on vocab-mapping prep
-for d in chat code commonsense finance math mixed; do
-    jid=$(sbatch --parsable --dependency=afterok:$prev \
-          experiments/draft-demo2/train.sh $d)
-    echo "submitted train_$d jobid=$jid (dep on $prev)"
-    prev=$jid
-done
-LAST_TRAIN=$prev
-echo "last train jobid: $LAST_TRAIN"
-
-# 训完自动 rename → checkpoints_v2，并在 gpuh2002 上 bench + α_k
-# 这里用一个小 helper job（CPU 够）来做 mv + submit follow-on
-RENAME_JOB=$(sbatch --parsable --dependency=afterok:$LAST_TRAIN \
-    --job-name=mv-v2 --partition=h200 --time=00:05:00 \
-    --nodes=1 --cpus-per-task=4 --mem=16G \
-    --output=experiments/draft-demo2/logs/mv_v2_%j.log \
-    --wrap "mv experiments/draft-demo2/checkpoints experiments/draft-demo2/checkpoints_v2 && \
-            ln -sfn checkpoints_v2 experiments/draft-demo2/checkpoints && \
-            echo 'v2 ckpts renamed at $(date)'")
-echo "rename jobid: $RENAME_JOB (after last train)"
-
-# ─────────────────────────────────────────────────────
-# Phase 4: gpuh2002 依赖链 — bench_all_ckpts + α_k（~6h）
-# 依赖 rename 完成，保证读到 v2 ckpts
-# ─────────────────────────────────────────────────────
-
-BENCH_V2=$(sbatch --parsable --dependency=afterok:$RENAME_JOB \
-    experiments/draft-demo2/bench_all_ckpts.sh)
-echo "v2 bench jobid: $BENCH_V2 (after rename)"
-
-ALPHA_V2=$(sbatch --parsable --dependency=afterok:$BENCH_V2 \
-    experiments/draft-demo2/eval_alpha.sh)
-echo "v2 alpha jobid: $ALPHA_V2 (after bench)"
-
-# ─────────────────────────────────────────────────────
-# Phase 5 (可选): gpuh2002 在训练还没完时先跑 v1 α_k
-# ─────────────────────────────────────────────────────
-# gpuh2002 在 Phase 4 依赖链触发之前是空闲的（等训练 ~14h）。
-# 可以先用它跑 v1 ckpts 的新 α_k（当前 eval_per_token_accept.py 已是 P0/P1/P4
-# 修好的版本，给 v1 ckpts 一个干净的 α_k 数字）。
-
-# 切 checkpoints 软链到 v1
-[[ -e experiments/draft-demo2/checkpoints ]] && rm experiments/draft-demo2/checkpoints
+# ═════════ Phase 1: gpuh2002 立刻 v1 α_k（~2.7h）═════════
+# eval_alpha.sh 读 ./experiments/draft-demo2/{checkpoints,results}/，软链到 v1
 ln -sfn checkpoints_v1 experiments/draft-demo2/checkpoints
-
-# v1 α_k 结果写到 results_v1/alpha_k/
-mkdir -p experiments/draft-demo2/results_v1/alpha_k
-# eval_alpha.sh 写死了 ./experiments/draft-demo2/results/alpha_k/
-# 临时软链 results → results_v1
-[[ -e experiments/draft-demo2/results ]] && rm experiments/draft-demo2/results
-ln -sfn results_v1 experiments/draft-demo2/results
-
+ln -sfn results_v1     experiments/draft-demo2/results
 ALPHA_V1=$(sbatch --parsable experiments/draft-demo2/eval_alpha.sh)
-echo "v1 alpha jobid: $ALPHA_V1 (runs NOW on v1 ckpts)"
+echo "[gpuh2002 NOW] v1 α_k jobid=$ALPHA_V1"
 
-# v1 α_k 完后拆链（用另一个 helper job 自动拆）
-UNLINK_JOB=$(sbatch --parsable --dependency=afterok:$ALPHA_V1 \
+# α_k v1 完后自动拆软链
+UNLINK_V1=$(sbatch --parsable --dependency=afterok:$ALPHA_V1 \
     --job-name=unlink-v1 --partition=h200 --time=00:02:00 \
     --nodes=1 --cpus-per-task=1 --mem=4G \
     --output=experiments/draft-demo2/logs/unlink_v1_%j.log \
     --wrap "rm -f experiments/draft-demo2/checkpoints experiments/draft-demo2/results && \
             echo 'v1 symlinks removed at $(date)'")
-echo "unlink jobid: $UNLINK_JOB (after v1 α_k)"
+echo "[deps] unlink-v1 jobid=$UNLINK_V1"
 
-# ─────────────────────────────────────────────────────
-# 总览: 看整条依赖链
-# ─────────────────────────────────────────────────────
-squeue -u $USER --format="%.10i %.20j %.2t %.10M %.16R %.40E"
+# ═════════ Phase 2: 清 demo2 的 6 个 cache_key（F5 准备） ═════════
+python - <<'PY'
+import hashlib, os
+for d in ["chat","code","commonsense","finance","math","mixed"]:
+    jsonl = f"./cache/dataset/onlinesd_{d}_50k_with_resp.jsonl"
+    k = hashlib.md5(f"{jsonl}-4096-qwen-Qwen/Qwen3-4B".encode()).hexdigest()
+    for p in [f"./cache/processed_dataset/{k}.pkl", f"./cache/vocab_mapping/{k}.pt"]:
+        if os.path.exists(p): os.remove(p); print(f"  removed {p}")
+PY
+
+# ═════════ Phase 3: F5 prep（SLURM 自选 GPU 节点，~20min）═════════
+# 注：specforge 导入链强制 CUDA init，login 节点会炸；必须 sbatch 发 GPU 节点。
+PREP=$(sbatch --parsable experiments/draft-demo2/prepare_shared_vocab_mapping.sh)
+echo "[queue] prep vocab jobid=$PREP"
+
+# ═════════ Phase 4: gpuh2001 排 6 train 串行（每个等前一个 afterok）═════════
+mkdir -p experiments/draft-demo2/checkpoints
+prev=$PREP
+for d in chat code commonsense finance math mixed; do
+    jid=$(sbatch --parsable --dependency=afterok:$prev experiments/draft-demo2/train.sh $d)
+    echo "[gpuh2001 queue] train_$d jobid=$jid (dep on $prev)"
+    prev=$jid
+done
+LAST_TRAIN=$prev
+
+# ═════════ Phase 5: rename v2 + gpuh2002 bench_v2 + α_k_v2 ═════════
+# rename 依赖 LAST_TRAIN + UNLINK_V1（不然软链冲突）
+RENAME=$(sbatch --parsable --dependency=afterok:$LAST_TRAIN,$UNLINK_V1 \
+    --job-name=mv-v2 --partition=h200 --time=00:05:00 \
+    --nodes=1 --cpus-per-task=4 --mem=16G \
+    --output=experiments/draft-demo2/logs/mv_v2_%j.log \
+    --wrap "mv experiments/draft-demo2/checkpoints experiments/draft-demo2/checkpoints_v2 && \
+            ln -sfn checkpoints_v2 experiments/draft-demo2/checkpoints && \
+            ln -sfn results_v2     experiments/draft-demo2/results && \
+            echo 'v2 symlinked at $(date)'")
+echo "[deps] rename-v2 jobid=$RENAME"
+
+BENCH_V2=$(sbatch --parsable --dependency=afterok:$RENAME experiments/draft-demo2/bench_all_ckpts.sh)
+ALPHA_V2=$(sbatch --parsable --dependency=afterok:$BENCH_V2 experiments/draft-demo2/eval_alpha.sh)
+echo "[gpuh2002 queue] v2 bench=$BENCH_V2  v2 α_k=$ALPHA_V2"
+
+echo ""
+echo "──── 依赖链 ────"
+echo "  NOW    (gpuh2002)   $ALPHA_V1   v1 α_k (~2.7h)"
+echo "  ↓                   $UNLINK_V1  unlink (<1min)"
+echo "  NOW    (any GPU)    $PREP       F5 prep (~20min)"
+echo "  queue  (gpuh2001)   trains×6    last=$LAST_TRAIN (~14h)"
+echo "  ↓                   $RENAME     rename (<1min)"
+echo "  queue  (gpuh2002)   $BENCH_V2   v2 bench (~3.5h)"
+echo "  ↓                   $ALPHA_V2   v2 α_k (~2.7h)"
+
+squeue -u $USER --format="%.10i %.20j %.2t %.10M %.16R %.50E"
 ```
 
 **时序**：
