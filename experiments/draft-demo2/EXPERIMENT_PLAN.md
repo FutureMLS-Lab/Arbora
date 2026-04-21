@@ -938,14 +938,161 @@ PY
 
 ### 19.6 已完成 follow-up / 未完成 follow-up 清单
 
-| # | 项 | 状态 | 触发条件 |
+| # | 项 | 状态 | 触发条件 / 说明 |
 |---|---|---|---|
-| F1 | cond_fr_chain（严格批维单 anchor） | 未做 | sanity > 15% 时启动 |
-| F2 | generate_responses.py id=None 去重保护 | 未做 | 数据里出现 id=None 时启动 |
-| F3 | generate_responses.py prompt fallback 对齐 onlinesd benchmarker | 未做 | 数据里出现纯 system/assistant 开头时启动 |
-| F4 | bench_all_ckpts.sh `set -e` + `rc=$?` | 未做 | 有 cell 失败导致静默丢 |
-| F5 | 共享 vocab_mapping（mixed 预算 d2t 给所有 run） | 未做 | 想做严格 distribution shift 跨 domain 分析 |
-| F6 | 多 seed（3 seed） | 未做 | 想做方差区间 |
+| F1 | cond_fr_chain（严格批维单 anchor） | **未做** | sanity fr_parallel vs bench > 15% 时启动；code path 要用 bsz=N anchor + q_len=1 + 独立 cache_hidden 链 |
+| F2 | `generate_responses.py` id=None 去重保护 | ✅ **已做**（commit §20） | 只把非空 str id 放入 done；当前 onlinesd 不触发，保险 |
+| F3 | `generate_responses.py` prompt fallback 对齐 onlinesd benchmarker | ✅ **已做**（commit §20） | 抽成 `_extract_user_prompt` helper：user → first non-system |
+| F4 | `bench_all_ckpts.sh` `set -e` + `rc=$?` 兼容 | ✅ **已做**（commit §20） | 改 `if python ... then ... else ...`，失败 cell 写 `logs/bench_all_ckpts_failures.log` |
+| F5 | 共享 vocab_mapping（mixed 预算 d2t 给所有 run） | ✅ **已做 helper**（commit §20） | 新 `prepare_shared_vocab_mapping.py`；要用得**retrain 一次**，运行成本 ~14h |
+| F6 | 多 seed（3 seed） | 未做 | 补方差区间；12 个额外 run × 2.3h = ~28h |
 
-全部是"改进项"，不阻断当前交付。
-如果 `matrix-all/` 文件数 < 36 → 就是 issue 5 静默丢了 cell，查 `bench_train_<缺的>_epoch_*.log`。
+如果 `matrix-all/` 文件数 < 36 → F4 前是静默丢，F4 后看 `logs/bench_all_ckpts_failures.log`。
+
+---
+
+## 20. 2026-04-21 下午：comprehensive cleanup + F2-F5 落地 + 双节点部署
+
+### 20.1 本轮代码改动概要
+
+| 文件 | 改动 | 对应 codex |
+|---|---|---|
+| `README.md` (新) | 快速入门 + 目录结构 + debug 流程 | 组织可读性 |
+| `generate_responses.py` | F2: `already_done_ids` 只收非空 str；F3: 抽 `_extract_user_prompt` helper 跟 benchmarker 对齐 | codex review #3 #4 |
+| `bench_all_ckpts.sh` | F4: `if python ... ; then ... else ... fi` + 失败 cell 汇总 `bench_all_ckpts_failures.log` | codex review #5 |
+| `prepare_shared_vocab_mapping.py` (新) | F5: 预生成共享 d2t/t2d 并复制到 6 个 run 的 `{cache_key}.pt` 路径 | plan §11.6 caveat |
+| 所有 `.sh` SBATCH | 资源统一 `72 CPU / 1000G`（适配 gpuh2001/2002 被 jhli 共占的 120 核场景） | 资源分配 |
+| `eval_per_token_accept.py` | 上轮已改：`alpha_k_cond_fr` → `alpha_k_cond_fr_parallel`（surrogate 命名）+ docstring 诚实化 | codex P1（新一轮） |
+
+### 20.2 F5 用法（可选启用，要重训）
+
+```bash
+# 前置：已跑完 prepare_data.py + generate_responses.sh full
+#       即 cache/dataset/onlinesd_*_50k_with_resp.jsonl 齐全
+
+# 1. 登录节点（或 gpuh2001 CPU 都行，不占 GPU），~15-30 min
+python experiments/draft-demo2/prepare_shared_vocab_mapping.py \
+    --target-model Qwen/Qwen3-4B \
+    --draft-config ./configs/qwen3-4b-eagle3.json
+
+# 验证 6 个 cache_key 路径下的 mapping 都指向同一个 .pt（或互为 copy）
+ls -lh cache/vocab_mapping/
+
+# 2. 重训 6 个 run（SpecForge 的 generate_vocab_mapping_file 看到已存在 .pt 就复用）
+for d in chat code commonsense finance math mixed; do
+    sbatch experiments/draft-demo2/train.sh $d
+done
+```
+
+效果：所有 specialist 共享 mixed 数据生成的 top-32000 target token。跨 domain eval 不再被"specialist vocab 不覆盖"人为压低，distribution-shift 信号更纯净。
+
+**代价**：retrain 6 × 2.3h = ~14h（gpuh2001 串行）。是否启用看你是否需要更严谨的 distribution-shift 比较（plan §11.6）。
+
+### 20.3 双节点并行部署（2026-04-21 建议）
+
+**用户当前硬件**：gpuh2001 / gpuh2002 两节点各 8 GPU 全空，其他 user 占 120 CPU + 953G RAM。我们的脚本全改 72 CPU / 1000G，可共存。
+
+#### 情形 A — 保守（~2.7h）：**只拿新 α_k 数字，立即验收**
+
+```bash
+cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
+git pull
+
+# 清理
+rm -f experiments/draft-demo2/results/alpha_k/*.json
+rm -f experiments/draft-demo2/logs/alpha_*.log
+rm -rf experiments/draft-demo2/checkpoints.broken-promptonly
+rm -rf experiments/draft-demo2/results.broken-promptonly
+
+# 新 α_k（P0/P1/P4 + 3 列指标）
+sbatch experiments/draft-demo2/eval_alpha.sh   # gpuh2002
+squeue -u $USER
+```
+
+#### 情形 B — 激进（~20h）：**双节点并行，拿 F5 后"纯净" distribution-shift matrix**
+
+```bash
+cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
+git pull
+
+# 清理 + 归档当前 per-run ckpts 为 v1（防丢）
+rm -f experiments/draft-demo2/results/alpha_k/*.json
+rm -f experiments/draft-demo2/logs/alpha_*.log
+rm -rf experiments/draft-demo2/checkpoints.broken-promptonly
+rm -rf experiments/draft-demo2/results.broken-promptonly
+mv experiments/draft-demo2/checkpoints experiments/draft-demo2/checkpoints.v1
+mv experiments/draft-demo2/results     experiments/draft-demo2/results.v1
+mkdir -p experiments/draft-demo2/{checkpoints,results/matrix,results/matrix-all,results/alpha_k}
+
+# --- gpuh2001: F5 prep + retrain 6 domains with shared vocab_mapping ---
+# F5 prep 纯 CPU，在登录节点跑即可
+python experiments/draft-demo2/prepare_shared_vocab_mapping.py   # ~20 min
+# 6 个 train jobs 串排 gpuh2001（每 ~2.3h，总 ~14h）
+for d in chat code commonsense finance math mixed; do
+    sbatch experiments/draft-demo2/train.sh $d
+done
+
+# --- gpuh2002: 新 α_k 跑在 v1 ckpts 上（验证 α_k 本身 + 作对照 baseline） ---
+# eval_alpha.sh 默认从 experiments/draft-demo2/checkpoints/ 取，先软链到 v1
+rm -rf experiments/draft-demo2/checkpoints   # 空的那个
+ln -sfn checkpoints.v1 experiments/draft-demo2/checkpoints
+sbatch experiments/draft-demo2/eval_alpha.sh    # gpuh2002，~2.7h
+
+# 等 α_k 完（~2.7h）：
+# - 拿到 v1 ckpt 的 α_k（三列指标）
+# 删软链，为新 ckpt 让路：
+rm experiments/draft-demo2/checkpoints
+mkdir experiments/draft-demo2/checkpoints
+
+squeue -u $USER    # 此时 gpuh2001 还在训练 6 domain（剩 ~10h），gpuh2002 空闲
+
+# 等 gpuh2001 全部完成（6 train jobs）：
+for d in chat code commonsense finance math mixed; do
+    last=$(ls -d experiments/draft-demo2/checkpoints/$d/epoch_*_step_* 2>/dev/null | sort -V | tail -1)
+    [[ -f "$last/config.json" ]] && echo "$d OK" || echo "$d MISSING"
+done
+
+# --- gpuh2002: 新 ckpt 上跑 bench_all_ckpts + α_k ---
+sbatch experiments/draft-demo2/bench_all_ckpts.sh          # ~3.5h
+# bench 完后
+sbatch experiments/draft-demo2/eval_alpha.sh               # ~2.7h，这次 eval_alpha 路径会指向新训的
+```
+
+### 20.4 用户必跑命令（**情形 B 双节点并行**的完整精简版）
+
+```bash
+cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
+git pull
+
+# 归档
+rm -f experiments/draft-demo2/results/alpha_k/*.json
+rm -f experiments/draft-demo2/logs/alpha_*.log
+rm -rf experiments/draft-demo2/checkpoints.broken-promptonly
+rm -rf experiments/draft-demo2/results.broken-promptonly
+
+# F5 预生成共享 vocab_mapping（~20 min，登录节点 CPU 跑即可）
+python experiments/draft-demo2/prepare_shared_vocab_mapping.py
+
+# gpuh2001: retrain 6 domain（串行 ~14h）
+for d in chat code commonsense finance math mixed; do
+    sbatch experiments/draft-demo2/train.sh $d
+done
+
+# gpuh2002: α_k on 当前 v1 ckpts（~2.7h）— 先把当前 checkpoints/ 软链到 v1
+mv experiments/draft-demo2/checkpoints experiments/draft-demo2/checkpoints.v1 2>/dev/null || true
+ln -sfn checkpoints.v1 experiments/draft-demo2/checkpoints
+sbatch experiments/draft-demo2/eval_alpha.sh
+
+# 监控
+squeue -u $USER
+```
+
+等 α_k 完（~2.7h 后）把 v1 α_k 结果归档另存，再把软链切回真 `checkpoints/` 目录等 gpuh2001 训完后重 bench + 重 α_k。
+
+### 20.5 验收 checklist（跑完后 Claude 要看的）
+
+1. `ls experiments/draft-demo2/results/alpha_k/*.json | wc -l == 30`
+2. chat→chat cell `uncond α_0` 0.5-0.75、`cond_tf ≥ cond_fr_parallel` 单调、`rel diff fr_parallel vs bench < 15%`
+3. 6×5 matrix / convergence / asymmetry 图重建无误（和 v1 相比大方向相同，若启用 F5 则非对角应更高）
+4. F4 汇总：`cat logs/bench_all_ckpts_failures.log` 空文件（或没这文件）
+5. `git status --short` 只有 logs/ 下的临时新文件，无代码脏修改

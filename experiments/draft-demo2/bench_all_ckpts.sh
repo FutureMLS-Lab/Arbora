@@ -77,27 +77,34 @@ bench_one() {
     fi
 
     echo "[GPU${GPU_ID}] start ${NAME} port=${PORT} @ $(date '+%H:%M:%S')"
-    CUDA_VISIBLE_DEVICES=${GPU_ID} \
-    python "${ROOT_DIR}/benchmarks/bench_eagle3.py" \
-        --model-path "${TARGET_MODEL}" \
-        --speculative-draft-model-path "${CKPT}" \
-        --speculative-algorithm EAGLE3 \
-        --speculative-num-steps 3 \
-        --speculative-eagle-topk 1 \
-        --speculative-num-draft-tokens 4 \
-        --dtype bfloat16 \
-        --port ${PORT} \
-        --tp-size 1 \
-        --config-list "${SPEC_CFG}" \
-        --benchmark-list "${BENCH_LIST[@]}" \
-        --output-dir "${RESULTS_DIR}" \
-        --name "${NAME}" \
-        > "${LOG_DIR}/bench_${NAME}.log" 2>&1
-    local rc=$?
-    if [[ $rc -eq 0 ]]; then
+    # [F4 codex fix] Use `if python ... ; then ... else ... fi` so that
+    # under `set -e` in the parent script we still record failed cells
+    # rather than exiting the whole wave on the first bad ckpt.
+    if CUDA_VISIBLE_DEVICES=${GPU_ID} \
+        python "${ROOT_DIR}/benchmarks/bench_eagle3.py" \
+            --model-path "${TARGET_MODEL}" \
+            --speculative-draft-model-path "${CKPT}" \
+            --speculative-algorithm EAGLE3 \
+            --speculative-num-steps 3 \
+            --speculative-eagle-topk 1 \
+            --speculative-num-draft-tokens 4 \
+            --dtype bfloat16 \
+            --port ${PORT} \
+            --tp-size 1 \
+            --config-list "${SPEC_CFG}" \
+            --benchmark-list "${BENCH_LIST[@]}" \
+            --output-dir "${RESULTS_DIR}" \
+            --name "${NAME}" \
+            > "${LOG_DIR}/bench_${NAME}.log" 2>&1
+    then
         echo "[GPU${GPU_ID}] done  ${NAME} @ $(date '+%H:%M:%S')"
     else
-        echo "[GPU${GPU_ID}] FAIL  ${NAME} (rc=${rc})"
+        rc=$?
+        echo "[GPU${GPU_ID}] FAIL  ${NAME} (rc=${rc}) — see ${LOG_DIR}/bench_${NAME}.log"
+        # Append to a single failure manifest so users can see all failed
+        # cells at once at end of run.
+        echo "${NAME}  rc=${rc}  $(date '+%Y-%m-%d %H:%M:%S')" \
+            >> "${LOG_DIR}/bench_all_ckpts_failures.log"
     fi
 }
 
@@ -121,6 +128,12 @@ done
 
 echo "================================================================"
 echo " bench all ckpts done | $(date)"
-ls -lh "${RESULTS_DIR}"/*.jsonl 2>/dev/null | head -20
-echo "total: $(ls ${RESULTS_DIR}/*.jsonl 2>/dev/null | wc -l) result files"
+n_done=$(ls ${RESULTS_DIR}/*.jsonl 2>/dev/null | wc -l)
+n_expected=${#JOBS[@]}
+echo "total: $n_done / $n_expected result files"
+if [[ -f "${LOG_DIR}/bench_all_ckpts_failures.log" ]]; then
+    echo ""
+    echo "--- FAILED cells ---"
+    cat "${LOG_DIR}/bench_all_ckpts_failures.log"
+fi
 echo "================================================================"

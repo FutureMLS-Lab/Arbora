@@ -40,16 +40,40 @@ def load_shard(input_jsonl, num_shards, shard_id):
 
 
 def already_done_ids(output_jsonl):
+    """Return set of ids whose generation has been persisted.
+
+    [F2 codex fix] Only keep non-empty string ids. Rows with missing/None id
+    would otherwise pollute the set with `None` and make everything with a
+    missing id look "already done" on resume — silently skipping real work.
+    """
     if not Path(output_jsonl).exists():
         return set()
     done = set()
     with open(output_jsonl) as f:
         for line in f:
             try:
-                done.add(json.loads(line).get("id"))
+                row_id = json.loads(line).get("id")
             except Exception:
-                pass
+                continue
+            if isinstance(row_id, str) and row_id:
+                done.add(row_id)
     return done
+
+
+def _extract_user_prompt(convs):
+    """Pick the user prompt. Prefer role='user', fall back to first non-system
+    turn. [F3 codex fix] Matches benchmarks/benchmarker/onlinesd.py semantics
+    so α_k and bench use the same prompt extraction rule across the pipeline.
+    """
+    if not convs:
+        return ""
+    for turn in convs:
+        if turn.get("role") == "user":
+            return turn.get("content", "") or ""
+    for turn in convs:
+        if turn.get("role") != "system":
+            return turn.get("content", "") or ""
+    return ""
 
 
 def main():
@@ -117,15 +141,10 @@ def main():
             batch = todo[start : start + args.batch_size]
             prompts = []
             for r in batch:
-                # Take the first user turn's content
-                convs = r.get("conversations", [])
-                user_content = next(
-                    (t.get("content", "") for t in convs if t.get("role") == "user"),
-                    None,
-                )
-                if user_content is None and convs:
-                    user_content = convs[0].get("content", "")
-                prompts.append(to_chat_prompt(user_content or ""))
+                # Use shared helper so this script, onlinesd benchmarker,
+                # and eval_per_token_accept.py all see the same prompt.
+                user_content = _extract_user_prompt(r.get("conversations", []))
+                prompts.append(to_chat_prompt(user_content))
 
             outs = engine.generate(prompts, sampling)
             # sglang returns list[dict] with "text" field
