@@ -96,7 +96,6 @@ run_cell() {
         --num-prompts "$NP" \
         --max-new-tokens 256 \
         --ttt-length 7 \
-        --max-positions-per-prompt 32 \
         --seed 42 \
         --out "$OUT" \
         > "${LOG_DIR}/alpha_${TRAIN}__${EVAL}.log" 2>&1
