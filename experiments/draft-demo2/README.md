@@ -1,6 +1,6 @@
 # draft-demo2: EAGLE3 Draft Distribution-Shift Matrix
 
-**Quick-start read.** 详细设计见 [`EXPERIMENT_PLAN.md`](EXPERIMENT_PLAN.md)。
+**Quick-start read.** 完整设计见 [`EXPERIMENT_PLAN.md`](EXPERIMENT_PLAN.md)，师兄汇报版见 [`ADVISOR_REPORT.md`](ADVISOR_REPORT.md)。
 
 ## 目标
 
@@ -9,17 +9,24 @@
 2. 用离线 α_k 脚本修 demo1 `train/acc_k` 的三重错位
    （训练数据 / 训练时 / teacher-forced），产出**可信的 per-token accept rate**。
 
-## 交付（2026-04-21）
+## 现状（2026-04-21）
 
-| 交付物 | 状态 | 位置 |
+**v1（realistic，per-run vocab_mapping）**：
+| 产物 | 状态 | 位置 |
 |---|---|---|
-| 6×5 accept_length matrix | ✅ 已出 | `figures/matrix.png` `figures/matrix.csv` |
-| Specialist diag vs off-diag | ✅ 已出 | `figures/diag_vs_offdiag.png` |
-| 非对称性 M[A→B] - M[B→A] | ✅ 已出 | `figures/asymmetry.png` |
-| 训练收敛曲线（6×5×6 ckpt） | ✅ 已出 | `figures/convergence_curves.png` `figures/convergence_summary.csv` |
-| α_k uncond（修 demo1 bug） | ✅ 已出 | `results/alpha_k/*.json` 字段 `alpha_k_uncond` |
-| α_k cond_tf（teacher-forced 上界） | ✅ 已出 | 同上，字段 `alpha_k_cond_tf` |
-| α_k cond_fr_parallel（free-run 代理） | ⚠️ surrogate | 同上，字段 `alpha_k_cond_fr_parallel` |
+| 6×5 accept_length matrix | ✅ 出完 | `figures_v1/matrix.png` `figures_v1/matrix.csv` |
+| specialist diag vs off-diag | ✅ 出完 | `figures_v1/diag_vs_offdiag.png` |
+| 非对称性 M[A→B]−M[B→A] | ✅ 出完 | `figures_v1/asymmetry.png` |
+| 训练收敛曲线 (6×5×6 = 180 cells) | ✅ 出完 | `figures_v1/convergence_curves.png` + `.csv` |
+| α_k（三列指标） | 🏃 job 74019 R on gpuh2002，~2.7h | 跑完在 `results_v1/alpha_k/*.json` |
+
+**v2（controlled，共享 vocab_mapping，用于干净对照）**：
+| 产物 | 状态 |
+|---|---|
+| F5 prep (共享 d2t/t2d) | ✅ 完（job 74017，6 文件 size 一致） |
+| retrain × 6 | ⏳ job 74021-74026 PD on gpuh2001，~14h（等 jhli 释放节点） |
+| v2 bench_all_ckpts | ⏳ job 74033 PD 等 74032 rename |
+| v2 α_k | ⏳ job 74034 PD 等 74033 |
 
 ## 目录
 
