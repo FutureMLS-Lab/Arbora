@@ -29,21 +29,23 @@
 | theoretical AL vs bench AL sanity | `accept_length_theo_vs_bench.csv` | ✅ |
 | 训练数据 vocab 覆盖矩阵 | `vocab_coverage_matrix.{png,csv}` | ✅ |
 
-### v2（controlled, shared vocab, F5 retrain） — **训练完成，bench + α_k 运行中**
+### v2（controlled, shared vocab, F5 retrain） — **✅ 已交付（figures_v2/）**
 
-- F5 共享 vocab mapping 已准备 ✅
-- **6 个 domain 训练全部 COMPLETED**（2026-04-21 17:02 ~ 04-22 01:18，每个 ~1.5h，比估计快 35%）
-- ckpt 全部在 `checkpoints_v2/`；`checkpoints/` 软链到它，bench/α_k 脚本透过软链访问
-- 上游 `mv-v2` job 因依赖链僵死（见 §11.b），已手工执行其 wrap 内容并重新 sbatch 无依赖的 bench/α_k
-- 当前（05:27 起）：
-    - `bench_all_ckpts_v2` (jobid 76114) **RUNNING** on gpuh2002
-    - `α_k_v2` (jobid 76115) PD，`--dependency=afterok:76114`
-- 预计 **~10:30-12:00 今早完成**
+- **6 个 domain 训练全 COMPLETED**（2026-04-21 17:02 ~ 04-22 01:18，每个 ~1.5h）
+- **bench_all_ckpts_v2** (76114) COMPLETED @ 08:56，36/36 ✓ 0 fails
+- **α_k_v2** (76115) COMPLETED @ 10:16，30/30 ✓
+- 出图完成：`figures_v2/` 下 12 个清楚命名文件（matrix / diag_vs_offdiag / asymmetry / convergence / per_token_accept_rate×3 / accept_length_theo_vs_bench）
+- **两个 surprise 见 §3.8**：
+    1. mixed 行 v1 = v2 **byte-identical**（F5 shared mapping 本身从 mixed 派生，pipeline sanity check ✓）
+    2. §3.5 "vocab 15-40%" 预测破产——math 行实测 Δ 全 ±0.00，vocab 贡献 **~0%**，capability **~100%**（§3.9 修正结论）
+- 上游 `mv-v2` job 因依赖链僵死（见 §11.b），已手工 mv + 重新 sbatch bench/α_k 解决
 
-### mix_no_math — **vocab 预验证 ✅，等 v2 完成后训练**
+### mix_no_math — **运行中（76178-76181 依赖链排队）**
 
-- §5.5 Pre-training vocab coverage 已确认：`mix_no_math → math = 99.51%`，vocab 上限贡献 ≤ 0.015
-- 训练 + bench + α_k 全流程 ~4.5h，v2 完成后就可以上（见 §13 next action）
+- §5.5 Pre-training vocab coverage ✅（`mix_no_math → math = 99.51%`）
+- v2 又实证 vocab 贡献 ~0% → mix_no_math 的 AL Δ **纯 capability**
+- 当前（12:00 起）：`prep=76178 R → train=76179 PD → bench=76180 PD → alpha=76181 PD`
+- 预计 **~14:30 全部完成**，然后判 H1/H2（§5.9）
 
 ---
 
@@ -96,7 +98,9 @@ mixed 行：**2.28 / 2.42 / 2.26 / 2.27 / 3.10** —— 基本贴着每个 domai
 
 **结论**：math 文本结构化强（数字/公式/符号重复），所有 draft 都能蹭便宜；但 math 训练数据太窄，用它训 draft 完全无法 generalize。
 
-### 3.5 跨域掉分分解：vocab ≤ 40%，capability ≥ 60%
+### 3.5 跨域掉分分解：vocab upper bound（vocab ≤ 40%，capability ≥ 60%）
+
+> ⚠️ **事后更新**：本节给的是 **vocab 贡献的结构性上界**。v2 实测证明实际 vocab 贡献 **~0%**，capability ~100%（见 §3.8 Surprise 2 和 §3.9 修正结论）。本节保留原推导过程供审稿/参考，**但不再作为最终结论**。
 
 vocab coverage matrix 给出结构性上界：
 
@@ -118,7 +122,9 @@ math 行最窄：9-10% 的 chat/code token 不在 math 的 top-32k 里 → 这�
 | math → finance | 2.29 − 1.66 = 0.63 | 2.29 × 6.39% ≈ 0.15 | ≤ **23%** | ≥ 77% |
 | math → commonsense | 2.30 − 1.68 = 0.62 | 2.30 × 3.94% ≈ 0.09 | ≤ **15%** | ≥ 85% |
 
-**结论**：v2 共享 vocab 最多只能把跨域掉分抬升 ~15-40%，**主要 distribution shift 来自"模型训窄了"，不是"字表没选对"**。v2 实测数字就是这个 claim 的裁决。
+**原预期**：v2 共享 vocab 最多只能把跨域掉分抬升 ~15-40%，**主要 distribution shift 来自"模型训窄了"，不是"字表没选对"**。
+
+**v2 实测裁决**（2026-04-22）：vocab 实际贡献不是 15-40%，而是 **~0%**。所以"模型训窄了"这个 claim **更强地成立**：**100%** 来自 capability，vocab 连形式上限里的量都没用满。详见 §3.8 / §3.9。
 
 ### 3.6 per-token accept rate 修复 demo1 bug
 
@@ -134,56 +140,60 @@ demo1 的 `train/acc_k` 有三重错位（训练集 / 训练中 / teacher-forced
 
 `accept_length_theo_vs_bench.csv` per-cell 对比：chat→chat 理论 AL（由 `cond_fr_parallel` 推）≈ 3.20，实测 2.33，`rel diff ≈ +37%`。超出的部分来自 `cond_fr_parallel` 作为 seq-parallel surrogate 的"跨位置 attention 救回错误"污染（见 §9 caveat 3）。**真实 AL 以 bench 为准**；理论 AL 只作乐观上界参考。
 
-### 3.8 v2 验证结果 —— **TBD（今早 ~07:15 v2 跑完后填）**
+### 3.8 v2 验证结果 —— ✅ 已填（2026-04-22 中午）
 
-v2 跑完后按 §7 出图流程生成 `figures_v2/*`，把以下表格的 `TBD` 替换成 `figures_v2/matrix.csv` 里的数字。
+**v2 vs v1 matrix 直接对比**（括号内为 `v2 − v1`）：
 
-**v2 vs v1 matrix 直接对比**：
-
-| train \ eval | chat (v1 → v2) | code | commonsense | finance | math |
+| train \ eval | chat | code | commonsense | finance | math |
 |---|:---:|:---:|:---:|:---:|:---:|
-| chat        | 2.33 → `TBD` | 2.02 → `TBD` | 2.14 → `TBD` | 2.16 → `TBD` | 2.49 → `TBD` |
-| code        | 1.79 → `TBD` | 2.49 → `TBD` | 1.85 → `TBD` | 1.85 → `TBD` | 2.31 → `TBD` |
-| commonsense | 2.07 → `TBD` | 1.84 → `TBD` | 2.30 → `TBD` | 2.00 → `TBD` | 2.06 → `TBD` |
-| finance     | 2.15 → `TBD` | 2.11 → `TBD` | 2.08 → `TBD` | 2.29 → `TBD` | 2.55 → `TBD` |
-| math        | 1.58 → `TBD` | 1.90 → `TBD` | 1.68 → `TBD` | 1.66 → `TBD` | 3.24 → `TBD` |
-| mixed       | 2.28 → `TBD` | 2.42 → `TBD` | 2.26 → `TBD` | 2.27 → `TBD` | 3.10 → `TBD` |
+| chat        | 2.33 → 2.30 (−0.03) | 2.02 → 1.98 (−0.04) | 2.14 → 2.10 (−0.04) | 2.16 → 2.11 (−0.05) | 2.49 → 2.47 (−0.02) |
+| code        | 1.79 → 1.80 (+0.01) | 2.49 → 2.52 (+0.04) | 1.85 → 1.88 (+0.03) | 1.85 → 1.86 (+0.01) | 2.31 → 2.32 (+0.01) |
+| commonsense | 2.07 → 2.06 (−0.01) | 1.84 → 1.84 (±0.00) | 2.30 → 2.28 (−0.02) | 2.00 → 1.99 (−0.01) | 2.06 → 2.07 (+0.01) |
+| finance     | 2.15 → 2.13 (−0.02) | 2.11 → 2.06 (−0.04) | 2.08 → 2.06 (−0.03) | 2.29 → 2.27 (−0.02) | 2.55 → 2.53 (−0.02) |
+| math        | 1.58 → 1.58 (±0.00) | 1.90 → 1.90 (−0.00) | 1.68 → 1.68 (−0.01) | 1.66 → 1.65 (−0.00) | 3.24 → 3.21 (−0.03) |
+| mixed       | **2.28 = 2.28** | **2.42 = 2.42** | **2.26 = 2.26** | **2.27 = 2.27** | **3.10 = 3.10** |
 
-**关键预测检验 1**：§3.5 说 vocab 最多贡献 15-40% 的跨域掉分 → v2 抬升应该在 vocab 上限内。
+**两个 surprise（都是好结果）**：
 
-| 跨域点 | v1 AL | v2 AL | v2 − v1 | vocab 上限 | 是否落在上限内 |
+#### Surprise 1: mixed 行 byte-identical
+
+mixed 行 v1 = v2 到 5 位小数完全一致（5 个 cell 全对齐）。**这是预期且漂亮的 sanity check**：F5 的 shared mapping 本身就是从 mixed 训练数据派生的 → mixed 的 per-run mapping ≡ shared mapping → 训练输入完全一致 → seed=42 下 bit-perfect 复现。说明整条 v2 pipeline 没 bug。
+
+#### Surprise 2: §3.5 的 "vocab 15-40%" 预测 **破产**
+
+math 行 4 个非对角实测 Δ 全是 ±0.00，远低于 vocab 上限预测：
+
+| 跨域点 | v1 AL | v2 AL | 实测 Δ | vocab 上限预测 | 判决 |
 |---|---:|---:|---:|---:|---|
-| math → chat        | 1.58 | `TBD` | `TBD` | ≤ 0.19 | `TBD` |
-| math → code        | 1.90 | `TBD` | `TBD` | ≤ 0.24 | `TBD` |
-| math → finance     | 1.66 | `TBD` | `TBD` | ≤ 0.15 | `TBD` |
-| math → commonsense | 1.68 | `TBD` | `TBD` | ≤ 0.09 | `TBD` |
+| math → chat        | 1.58 | 1.58 | +0.00 | ≤ 0.19 | vocab 贡献 **~0%** |
+| math → code        | 1.90 | 1.90 | −0.00 | ≤ 0.24 | vocab 贡献 **~0%** |
+| math → commonsense | 1.68 | 1.68 | −0.01 | ≤ 0.09 | vocab 贡献 **~0%** |
+| math → finance     | 1.66 | 1.65 | −0.00 | ≤ 0.15 | vocab 贡献 **~0%** |
 
-→ 若每一行 "v2 − v1" 都 ≤ 对应 vocab 上限：**vocab 贡献上限 claim 成立**。
-→ 若超出上限：vocab coverage 之外的东西也被 shared mapping 改了，需要回查。
+**vocab upper bound 形式上被满足**（每一行 `v2 − v1 ≤ 上限`），**但实际贡献接近 0 而不是原估的 15-40%**。
 
-**关键预测检验 2**：shared vocab 不该明显改变 in-domain 能力（对角线稳定）。
+**对角线稳定性检验** ✓：
 
-| specialist | v1 diag | v2 diag | \|Δ\| 应 < 0.1 |
-|---|---:|---:|:---:|
-| chat        | 2.33 | `TBD` | `TBD` |
-| code        | 2.49 | `TBD` | `TBD` |
-| commonsense | 2.30 | `TBD` | `TBD` |
-| finance     | 2.29 | `TBD` | `TBD` |
-| math        | 3.24 | `TBD` | `TBD` |
+| specialist | v1 diag | v2 diag | Δ |
+|---|---:|---:|---:|
+| chat        | 2.33 | 2.30 | −0.03 |
+| code        | 2.49 | 2.52 | +0.04 |
+| commonsense | 2.30 | 2.28 | −0.02 |
+| finance     | 2.29 | 2.27 | −0.02 |
+| math        | 3.24 | 3.21 | −0.03 |
 
-**per-token accept rate chat→chat 对比**：
+5 个对角 \|Δ\| 全 < 0.05，shared mapping 没明显改变 in-domain 能力（符合预期）。
 
-| k | v1 α_k | v2 α_k |
-|---:|---:|---:|
-| 0 | 0.72 | `TBD` |
-| 1 | 0.67 | `TBD` |
-| 2 | 0.65 | `TBD` |
-| 3 | 0.64 | `TBD` |
-| 4 | 0.63 | `TBD` |
-| 5 | 0.62 | `TBD` |
-| 6 | 0.61 | `TBD` |
+### 3.9 修正后的结论（replace §3.5 估计）
 
-**α_k sanity**：`figures_v2/accept_length_theo_vs_bench.csv` 的 chat→chat `rel diff` 与 v1 的 +37% 接近即可（差 < 5pt 算一致）。
+| claim | 原 §3.5 估计 | **v2 实测修正** |
+|---|:---:|:---:|
+| 跨域 AL drop 中 vocab 贡献 | 15-40% | **~0%** |
+| 跨域 AL drop 中 capability 贡献 | 60-85% | **~100%** |
+
+**机理解读**：per-run vocab 缺的 token 本就出现频率极低（因此 v1 coverage 还是 99%+），structurally 能不能预测那小撮 token 对 AL 影响接近 0。specialist 真正的瓶颈是 **没见过其它 domain 的 token 序列模式 / 语法习惯** —— 这是**训练数据层面的 knowledge gap**，不是 vocab 表征问题。shared mapping 给了 math 模型「认得 chat token」的能力，但 math 模型从没学过 chat 里这些 token 怎么排，所以还是预测不对。
+
+**对 §5 mix_no_math 判决的影响（正面）**：§5.5 已先验证 pre-training vocab 自然受控；v2 又实证 vocab 贡献 ~0% ⇒ **`mix_no_math → math` 的 AL Δ 100% 归因 capability**（没见过 math 训练数据），不需要任何 vocab 分解。§5.9 判决直接读数字即可。
 
 ---
 
