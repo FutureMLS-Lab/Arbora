@@ -4,8 +4,8 @@
 #SBATCH --partition=h200
 #SBATCH --nodelist=gpuh2002
 #SBATCH --gres=gpu:8
-#SBATCH --cpus-per-task=72
-#SBATCH --mem=1000G
+#SBATCH --cpus-per-task=192
+#SBATCH --mem=1900G
 #SBATCH --time=8:00:00
 #SBATCH --output=experiments/draft-demo2/logs/bench_allck_%j.log
 #SBATCH --error=experiments/draft-demo2/logs/bench_allck_%j.log
@@ -40,7 +40,7 @@ mkdir -p "$RESULTS_DIR" "$LOG_DIR"
 # previous runs accumulate and pollute this-run statistics.
 : > "${LOG_DIR}/bench_all_ckpts_failures.log"
 
-TRAIN_DOMAINS=(chat code commonsense finance math mixed)
+TRAIN_DOMAINS=(chat code commonsense finance math mixed mix_no_math)
 BENCH_LIST=(
     "onlinesd:200:chat"
     "onlinesd:364:code"

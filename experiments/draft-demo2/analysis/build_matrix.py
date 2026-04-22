@@ -33,13 +33,18 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-TRAIN_ORDER = ["chat", "code", "commonsense", "finance", "math", "mixed"]
+TRAIN_ORDER = [
+    "chat", "code", "commonsense", "finance", "math",
+    "mixed", "mix_no_math",  # mix_no_math row appears only if its ckpt was trained
+]
 # bench_matrix.sh writes benchmark-list in this exact order.
 EVAL_ORDER = ["chat", "code", "commonsense", "finance", "math"]
 
 
 def parse_train_domain_from_filename(name: str):
-    m = re.search(r"train_([a-z]+)_results", name)
+    # Longest-match so "train_mix_no_math_results_*.jsonl" maps to mix_no_math,
+    # not to the prefix "mix" (which isn't a valid domain anyway).
+    m = re.search(r"train_([a-z_]+?)_results", name)
     return m.group(1) if m else None
 
 
@@ -61,9 +66,16 @@ def load_results(results_dir: Path):
     return out
 
 
-def build_matrix(results):
-    m = np.full((len(TRAIN_ORDER), len(EVAL_ORDER)), np.nan)
-    for i, t in enumerate(TRAIN_ORDER):
+def effective_train_order(results):
+    """Drop train domains that have no results file so plots don't show empty
+    rows when only the 6-domain matrix has been run but mix_no_math has not."""
+    return [t for t in TRAIN_ORDER if t in results]
+
+
+def build_matrix(results, train_order=None):
+    train_order = train_order or effective_train_order(results)
+    m = np.full((len(train_order), len(EVAL_ORDER)), np.nan)
+    for i, t in enumerate(train_order):
         cfgs = results.get(t)
         if cfgs is None:
             continue
@@ -77,16 +89,16 @@ def build_matrix(results):
     return m
 
 
-def plot_heatmap(m, out_path: Path):
-    fig, ax = plt.subplots(figsize=(8, 7))
+def plot_heatmap(m, out_path: Path, train_order):
+    fig, ax = plt.subplots(figsize=(8, max(7, 1.1 * len(train_order))))
     im = ax.imshow(m, cmap="viridis", aspect="auto")
     ax.set_xticks(range(len(EVAL_ORDER)))
-    ax.set_yticks(range(len(TRAIN_ORDER)))
+    ax.set_yticks(range(len(train_order)))
     ax.set_xticklabels(EVAL_ORDER, rotation=30, ha="right")
-    ax.set_yticklabels(TRAIN_ORDER)
+    ax.set_yticklabels(train_order)
     ax.set_xlabel("eval domain")
     ax.set_ylabel("train domain")
-    ax.set_title("draft-demo2 accept_length matrix (6 × 5)")
+    ax.set_title(f"draft-demo2 accept_length matrix ({len(train_order)} × {len(EVAL_ORDER)})")
     for i in range(m.shape[0]):
         for j in range(m.shape[1]):
             v = m[i, j]
@@ -103,11 +115,11 @@ def plot_heatmap(m, out_path: Path):
     plt.close(fig)
 
 
-def dump_csv(m, out_path: Path):
+def dump_csv(m, out_path: Path, train_order):
     with out_path.open("w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["train\\eval"] + EVAL_ORDER)
-        for i, t in enumerate(TRAIN_ORDER):
+        for i, t in enumerate(train_order):
             row = [t] + [
                 f"{m[i,j]:.4f}" if not np.isnan(m[i, j]) else "" for j in range(len(EVAL_ORDER))
             ]
@@ -123,13 +135,15 @@ def main():
 
     results_dir = Path(args.results_dir)
     results = load_results(results_dir)
-    m = build_matrix(results)
+    train_order = effective_train_order(results)
+    m = build_matrix(results, train_order)
 
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.csv).parent.mkdir(parents=True, exist_ok=True)
 
-    plot_heatmap(m, Path(args.out))
-    dump_csv(m, Path(args.csv))
+    plot_heatmap(m, Path(args.out), train_order)
+    dump_csv(m, Path(args.csv), train_order)
+    print(f"rows present: {train_order}")
     print(f"wrote {args.out}")
     print(f"wrote {args.csv}")
     print(m)

@@ -60,7 +60,7 @@ from specforge.data import build_eagle3_dataset, generate_vocab_mapping_file
 from specforge.utils import safe_conversations_generator
 
 
-DOMAINS = ["chat", "code", "commonsense", "finance", "math", "mixed"]
+DOMAINS = ["chat", "code", "commonsense", "finance", "math", "mixed", "mix_no_math"]
 
 
 def compute_cache_key(train_data_path, max_length, chat_template, target_model_path):

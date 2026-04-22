@@ -4,8 +4,8 @@
 #SBATCH --partition=h200
 #SBATCH --nodelist=gpuh2002
 #SBATCH --gres=gpu:8
-#SBATCH --cpus-per-task=72
-#SBATCH --mem=1000G
+#SBATCH --cpus-per-task=192
+#SBATCH --mem=1900G
 #SBATCH --time=6:00:00
 #SBATCH --output=experiments/draft-demo2/logs/alpha_%j.log
 #SBATCH --error=experiments/draft-demo2/logs/alpha_%j.log
@@ -38,7 +38,7 @@ OUT_ROOT="./experiments/draft-demo2/results/alpha_k"
 LOG_DIR="./experiments/draft-demo2/logs"
 mkdir -p "$OUT_ROOT" "$LOG_DIR"
 
-TRAIN_DOMAINS=(chat code commonsense finance math mixed)
+TRAIN_DOMAINS=(chat code commonsense finance math mixed mix_no_math)
 EVAL_DOMAINS=(chat code commonsense finance math)
 NUM_GPUS=$(nvidia-smi --query-gpu=name --format=csv,noheader | wc -l)
 

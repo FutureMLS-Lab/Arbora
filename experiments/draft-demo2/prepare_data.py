@@ -2,7 +2,8 @@
 
 Produces (under ./cache/dataset/):
   - onlinesd_{chat,code,commonsense,finance,math}_50k.jsonl  (specialist train)
-  - onlinesd_mixed_50k.jsonl                                 (10K x 5 mixed)
+  - onlinesd_mixed_50k.jsonl                                 (10K × 5 mixed)
+  - onlinesd_mix_no_math_50k.jsonl                           (12.5K × 4 ablation)
   - onlinesd_eval_{chat,code,commonsense,finance,math}.jsonl (eval prompts)
 
 Usage:
@@ -11,6 +12,12 @@ Usage:
 
 All sampling is done with seed=42 and written to disk ONCE, so downstream
 training loads a fixed jsonl (not re-samples the HF dataset).
+
+Ablation:
+    `mix_no_math` = 4-domain equal-share (chat/code/commonsense/finance × 12.5K
+    each → 50K total). Same compute envelope as specialists / mixed. Used to
+    isolate "mix helps math because it contains math" from "mix helps math
+    because multi-domain exposure is generically useful". See README §ablation.
 """
 
 import argparse
@@ -25,9 +32,11 @@ from datasets import concatenate_datasets, load_dataset
 
 SEED = 42
 N_TRAIN = 50_000
-N_PER_DOMAIN_MIXED = 10_000  # 50K / 5 (equal-share mixed)
+N_PER_DOMAIN_MIXED = 10_000           # mixed: 50K / 5 = 10K per domain
+N_PER_DOMAIN_MIX_NO_MATH = 12_500     # mix_no_math: 50K / 4 = 12.5K per domain
 
 DOMAINS = ["chat", "code", "commonsense", "finance", "math"]
+DOMAINS_NO_MATH = ["chat", "code", "commonsense", "finance"]
 
 # finance uses `eval` split, others use `test` split
 EVAL_SPLIT = {
@@ -114,6 +123,30 @@ def build_train_mixed(cache_ds_dir: Path):
     print(f"[mixed] wrote {out}")
 
 
+def build_train_mix_no_math(cache_ds_dir: Path):
+    """Ablation: mixed without math. 4 domains × 12.5K = 50K (same compute
+    envelope as specialists / mixed). Isolates the math contribution in the
+    mixed model's strong math-column performance."""
+    out = cache_ds_dir / "onlinesd_mix_no_math_50k.jsonl"
+    if out.exists():
+        print(f"[skip] {out} already exists")
+        return
+    parts = []
+    for d in DOMAINS_NO_MATH:
+        ds = load_dataset(
+            REPO_ID,
+            data_files=f"merged/merged_{d}_train_shuffled.jsonl",
+            split="train",
+        )
+        n = min(N_PER_DOMAIN_MIX_NO_MATH, len(ds))
+        parts.append(ds.shuffle(seed=SEED).select(range(n)))
+        print(f"[mix_no_math] {d}: took {n}")
+    mix_nm = concatenate_datasets(parts).shuffle(seed=SEED)
+    print(f"[mix_no_math] total {len(mix_nm)} samples")
+    dump_jsonl(mix_nm, out)
+    print(f"[mix_no_math] wrote {out}")
+
+
 def build_eval(cache_ds_dir: Path, domain: str):
     split = EVAL_SPLIT[domain]
     out = cache_ds_dir / f"onlinesd_eval_{domain}.jsonl"
@@ -149,6 +182,7 @@ def main():
         for d in DOMAINS:
             build_train_specialist(cache_ds_dir, d)
         build_train_mixed(cache_ds_dir)
+        build_train_mix_no_math(cache_ds_dir)
 
     if not args.skip_eval:
         for d in DOMAINS:

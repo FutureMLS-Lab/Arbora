@@ -3,10 +3,10 @@
 #SBATCH --account=hmt03
 #SBATCH --partition=h200
 #SBATCH --nodes=1
-#SBATCH --nodelist=gpuh2001
+#SBATCH --nodelist=gpuh2002
 #SBATCH --gres=gpu:8
-#SBATCH --cpus-per-task=72
-#SBATCH --mem=1000G
+#SBATCH --cpus-per-task=192
+#SBATCH --mem=1900G
 #SBATCH --time=12:00:00
 #SBATCH --output=experiments/draft-demo2/logs/train_%x_%j.log
 #SBATCH --error=experiments/draft-demo2/logs/train_%x_%j.log
@@ -35,12 +35,13 @@ set -euo pipefail
 DOMAIN="${1:-}"
 if [[ -z "$DOMAIN" ]]; then
     echo "Usage: sbatch $0 <domain>"
-    echo "  <domain> ∈ {chat, code, commonsense, finance, math, mixed}"
+    echo "  <domain> ∈ {chat, code, commonsense, finance, math, mixed, mix_no_math}"
+    echo "  (mix_no_math is the ablation — see README §ablation)"
     exit 1
 fi
 
 case "$DOMAIN" in
-    chat|code|commonsense|finance|math|mixed) ;;
+    chat|code|commonsense|finance|math|mixed|mix_no_math) ;;
     *) echo "ERROR: unknown domain '$DOMAIN'"; exit 1 ;;
 esac
 

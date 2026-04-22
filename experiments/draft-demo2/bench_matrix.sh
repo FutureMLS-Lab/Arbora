@@ -4,8 +4,8 @@
 #SBATCH --partition=h200
 #SBATCH --nodelist=gpuh2002
 #SBATCH --gres=gpu:8
-#SBATCH --cpus-per-task=72
-#SBATCH --mem=1000G
+#SBATCH --cpus-per-task=192
+#SBATCH --mem=1900G
 #SBATCH --time=4:00:00
 #SBATCH --output=experiments/draft-demo2/logs/bench_%j.log
 #SBATCH --error=experiments/draft-demo2/logs/bench_%j.log
@@ -48,7 +48,7 @@ RESULTS_DIR="./experiments/draft-demo2/results/matrix"
 LOG_DIR="./experiments/draft-demo2/logs"
 mkdir -p "$RESULTS_DIR" "$LOG_DIR"
 
-TRAIN_DOMAINS=(chat code commonsense finance math mixed)
+TRAIN_DOMAINS=(chat code commonsense finance math mixed mix_no_math)
 # onlinesd:<num>:<domain> — num matches the eval-split size in the plan.
 BENCH_LIST=(
     "onlinesd:200:chat"
