@@ -811,29 +811,30 @@ v1 的 6×5 accept_length matrix 看到 specialist 训 draft 有显著的跨域 
 
 ## 15) v3 Proposal — Continual Domain Adaptation: Forgetting vs Data-Efficient Onboarding
 
-> 结论先行：基于 v1 / v2 / mix_no_math 的主线（vocab 不是瓶颈，capability 才是瓶颈，多域混合对未见域 generalization 很弱），v3 的首选方向是 **Continual Domain Adaptation**。核心问题是：从一个已上线的 mixed draft 出发，新增或强化一个 domain（先用 math 作为 prototype）时，如何用**最少数据与最小改动**拿到可接受增益，同时把旧域遗忘控制在可部署范围。
+> 结论先行：基于 v1 / v2 / mix_no_math 的主线（vocab 不是瓶颈，capability 才是瓶颈，多域混合对未见域 generalization 很弱），v3 的首选方向是 **Continual Domain Adaptation**。核心问题是：从一个已上线且 **未见 math** 的 `mix_no_math` draft 出发，新增或强化一个 domain（先用 math 作为 prototype）时，如何用**最少数据与最小改动**拿到可接受增益，同时把旧域遗忘控制在可部署范围。
 
 ### 15.1 研究问题（Q1-Q5）
 
 | Q | 问题 | 量化指标 |
 |---|---|---|
-| **Q1 Forgetting curve** | mixed → 在 math 上增量训练 k 条后，4 个非 math 域 AL 掉多少？ | Non-math retention vs k |
-| **Q2 Gain curve** | math AL 达到 mixed(3.10) / specialist(3.24) 各需要多少 k？ | Gain-match point |
+| **Q1 Forgetting curve** | mix_no_math → 在 math 上增量训练 k 条后，4 个非 math 域 AL 掉多少？ | Non-math retention vs k |
+| **Q2 Gain curve** | math AL 达到 mixed(3.10) / specialist(v2=3.21) 各需要多少 k？ | Gain-match point |
 | **Q3 Pareto frontier** | math gain 与 non-math retention 的最优权衡在哪里？ | Pareto curve |
 | **Q4 Method dominance** | full-FT / LoRA / rehearsal / EWC / head-only 谁在不同数据区间最优？ | Pareto-dominant method |
 | **Q5 Forgetting predictor** | vocab overlap / token KL 能否预测 forgetting？ | Predictor R² |
 
 ### 15.2 实验矩阵（v3-MVP）
 
-固定起点：`mixed`（v2 shared-vocab 协议）
+固定起点：`mix_no_math`（v2 shared-vocab 协议，D0）
 
 ```text
 x 轴: k ∈ {0, 100, 500, 1K, 5K, 10K, 20K, 40K}   (8 档)
 y 轴: method ∈ {full-FT, LoRA-r4, LoRA-r16, rehearsal-10%, rehearsal-50%, head-only}  (6 种)
 
-=> 8 × 6 = 48 runs
+=> k=0 记 1 个 reference，k>0 为 7 × 6 = 42 runs
+=> 总计 43 runs（另有局部加密/上界对照额外计）
 每 run 评估 5 个域 accept_length（chat/code/commonsense/finance/math）
-=> 240 AL cells
+=> 主网格 215 AL cells
 ```
 
 粗估算力：fine-tune 30~60 min/run，bench 总计约 4h，整体约 **40h GPU**（可 1 周内完成首轮）。
@@ -866,7 +867,7 @@ y 轴: method ∈ {full-FT, LoRA-r4, LoRA-r16, rehearsal-10%, rehearsal-50%, hea
 
 - 目录：`experiments/draft-demo3/`
 - 计划文档：`experiments/draft-demo3/EXPERIMENT_PLAN.md`
-- 首轮目标：先完成 MVP 48-run 网格中的 `k <= 5K` 子集，快速估计 Pareto 形状，再决定是否扩到 10K/20K/40K。
+- 首轮目标：先完成主网格 43-run 中 `k <= 5K` 子集，快速估计 Pareto 形状，再决定是否扩到 10K/20K/40K。
 
 
 ## 附录 B) 全部产物清单 & 重要性标注
