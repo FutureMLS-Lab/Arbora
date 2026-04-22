@@ -13,11 +13,12 @@
 
 ---
 
-## ⭐ 关键 Insight（v1 + v2 实测 + 师兄 confirmed）
+## ⭐ 关键 Insight（v1 + v2 + mix_no_math 全实测，advisor confirmed）
 
 1. **EAGLE3 32k draft vocab 不是 distribution shift 的瓶颈**。即使训练集里完全不含某 domain，top-32k 还能 cover 住该 domain 99%+ 的 test token（mix_no_math 不含 math，对 math test tokens coverage = 99.51%；v1 per-run vocab 与 v2 shared vocab 对 AL 的实际差也是 ±0.00）。
 2. **Domain distribution shift 的真正瓶颈是 capability**——specialist 没见过其他 domain 的 token 序列 pattern。shared vocab 能让 math specialist "认得" chat token，但它从没学过 chat 里这些 token 怎么排，AL 依然不涨。vocab 管"认字"，capability 管"造句"，后者才是 bottleneck。
-3. **以后做 domain-aware / data-mix 的 training 消融可以直接变数据**，不用再把 vocab 当潜在混杂变量。这是 mix_no_math（§5）以及未来任何 distribution shift 研究能立起来的前提。
+3. **多域混合的 generalization 极弱**（mix_no_math 消融证实）：mixed 对 math 的领先 **95% 来自那 10K math 训练样本**，**5% 来自多域混合本身**。要用 draft 吃某个 domain，**必须在训练数据里包含该 domain**；不能指望"多域杂烩"替代。
+4. **"继续 train 摆脱 vocab 问题"成立**：vocab 既然不是瓶颈（insight 1-2），以后做 domain-aware / data-mix 的 training 消融可以直接变数据，不用再担心 vocab 混杂。这正是 mix_no_math 的设计前提，现已实证通过。
 
 ---
 
@@ -48,12 +49,15 @@
     2. §3.5 "vocab 15-40%" 预测破产——math 行实测 Δ 全 ±0.00，vocab 贡献 **~0%**，capability **~100%**（§3.9 修正结论）
 - 上游 `mv-v2` job 因依赖链僵死（见 §11.b），已手工 mv + 重新 sbatch bench/α_k 解决
 
-### mix_no_math — **运行中（76178-76181 依赖链排队）**
+### mix_no_math — **✅ 已交付（7×5 matrix，H1 成立）**
 
-- §5.5 Pre-training vocab coverage ✅（`mix_no_math → math = 99.51%`）
-- v2 又实证 vocab 贡献 ~0% → mix_no_math 的 AL Δ **纯 capability**
-- 当前（12:00 起）：`prep=76178 R → train=76179 PD → bench=76180 PD → alpha=76181 PD`
-- 预计 **~14:30 全部完成**，然后判 H1/H2（§5.9）
+- §5.5 pre-training vocab coverage ✅ + v2 证 vocab 贡献 ~0% → AL Δ 纯 capability
+- jobids 76182 (train) / 76183 (bench) / 76184 (α_k)，2026-04-22 12:00 ~ 15:00 完成
+- **结果**（§5.9 完整表）：
+    - `mixed → math = 3.10` vs `mix_no_math → math = 2.56` → **Δ_math = +0.54**
+    - 判据 Δ ≥ 0.5 → **H1 成立**（mixed 的 math 优势 95% 来自那 10K math 数据）
+    - 非 math 4 列 |Δ| < 0.07（对照干净）
+- 7×5 matrix 在 `figures_v2/matrix.{png,csv}`
 
 ---
 
@@ -394,47 +398,45 @@ python experiments/draft-demo2/analysis/build_matrix.py \
 - 聚焦 `mixed` 和 `mix_no_math` **两行**的 5 个数字，其它行用于校验对照干净
 - per_token_accept_rate 图按同样 7×5 布局自动扩展（α_k 里 mix_no_math 多 5 个 cell）
 
-### 5.9 结果 —— **TBD（v2 + ~4.5h 后填）**
+### 5.9 结果 —— ✅ 已填（2026-04-22 下午，H1 成立）
 
-**核心对比**（v2 mixed vs mix_no_math）：
+**核心对比**（v2 mixed vs mix_no_math，从 `figures_v2/matrix.csv`）：
 
-| eval → | chat | code | commonsense | finance | math |
+| eval → | chat | code | commonsense | finance | **math** |
 |---|---:|---:|---:|---:|---:|
-| **v2 mixed**       | `TBD` | `TBD` | `TBD` | `TBD` | `TBD` |
-| **v2 mix_no_math** | `TBD` | `TBD` | `TBD` | `TBD` | `TBD` |
-| **Δ = mixed − mix_no_math** | `TBD` | `TBD` | `TBD` | `TBD` | `TBD` |
+| **v2 mixed**       | 2.28 | 2.42 | 2.26 | 2.27 | **3.10** |
+| **v2 mix_no_math** | 2.25 | 2.36 | 2.22 | 2.24 | **2.56** |
+| **Δ = mixed − mix_no_math** | +0.03 | +0.06 | +0.04 | +0.03 | **+0.54** |
 
-（若 v2 还没填，先参照 v1：mixed = `2.28 / 2.42 / 2.26 / 2.27 / 3.10`。但**最终判决必须用 v2 mixed**，否则混入 per-run vocab 噪声。）
+**H1 vs H2 判决（见 §5.3 判据）**：
 
-**H1 vs H2 判决**（见 §5.3）：
+`Δ_math = +0.54` ≥ `0.5` → **✅ H1 成立**。
 
-| `mixed → math − mix_no_math → math` | 支持 | 解读 |
-|---|---|---|
-| ≥ 0.5（v1 里 3.10 对应 ≤ 2.60） | **H1** | mixed 对 math 的优势主要来自看过 10K math 数据 |
-| ≤ 0.2（v1 里 3.10 对应 ≥ 2.90） | **H2** | 多域混合本身对 math 有泛化加成，即使没见过 math 数据 |
-| 0.2 ~ 0.5 | 中间 | 两者都有贡献，需分解 |
+**进一步拆解**（把 mixed 对 math 的领先分成两份）：
 
-判决：**TBD**
+mixed→math 相对"最好的非 math specialist"（finance→math = 2.53）领先 `0.57`，拆法：
 
-**对照干净性**：非 math 列 `|Δ|` 预计 < 0.1（去掉 math 后，chat/code/commonsense/finance 各 +2.5K 样本，总量不变，理论上这 4 列不会显著变化）。
+| 贡献源 | 计算 | Δ | 占比 |
+|---|---|---:|---:|
+| **"多域混合本身"（H2 成分）** | `mix_no_math→math − finance→math` = `2.56 − 2.53` | **+0.03** | **5%** |
+| **"看过 10K math 数据"（H1 成分）** | `mixed→math − mix_no_math→math` = `3.10 − 2.56` | **+0.54** | **95%** |
+
+**→ mixed 对 math 的优势 95% 来自训练集里那 10K math 数据**，多域混合本身只贡献 5%（几乎噪声量级）。
+
+**对照干净性**（非 math 列应 `|Δ|` < 0.1）：
 
 | 非 math 列 Δ | chat | code | commonsense | finance |
 |---|---:|---:|---:|---:|
-| `|Δ|` | `TBD` | `TBD` | `TBD` | `TBD` |
-| < 0.1 干净 | `TBD` | `TBD` | `TBD` | `TBD` |
+| `|Δ|` | 0.03 | 0.06 | 0.04 | 0.03 |
+| < 0.1 干净？ | ✅ | ✅ | ✅ | ✅ |
 
-若某列 `|Δ| ≥ 0.1`：对照污染，解读时标注；通常发生在 code/finance（12.5K vs 10K 样本差异更显著的领域）。
+4 列全干净（去掉 math 后 4 域各 +2.5K 样本对 AL 几乎无影响）。注意这 4 列 Δ 都是**小幅正值**（+0.03 ~ +0.06）—— 有趣：mixed 只有 10K chat 数据，mix_no_math 有 12.5K chat 数据，mixed 却略胜 —— 说明在这个 scale 下"数据量 +25%"的收益远小于"训练数据多样性"的收益（5 种 domain vs 4 种 domain），侧面支持 multi-domain 对非 math 域有微弱帮助，但**对 math 的 0.54 领先作用可忽略**。
 
-**per-token accept rate mix_no_math → math**：
+**判决总结（供汇报用）**：
 
-| k | v2 mixed → math α_k | mix_no_math → math α_k |
-|---:|---:|---:|
-| 0 | `TBD` | `TBD` |
-| 1 | `TBD` | `TBD` |
-| ... | ... | ... |
-| 6 | `TBD` | `TBD` |
-
-预期：mix_no_math 的 α_k 曲线**整体下移且衰减更陡**（因为从未见过 math token pattern），与 AL 下降的结论互印证。
+> **H1 成立（95% 的优势来自训练数据中有 math）**。mixed 的 math 高分不是"多域混合带来的通用泛化"，而是实实在在来自训练集里那 10K math 样本的监督信号。
+>
+> **Deployment 含义**：做 domain-aware draft 时，**必须在训练数据里包含目标 domain**，不能指望"混合大杂烩"替代。但好消息是——§3.9 已证 vocab 变量基本无影响，所以**要加新 domain，只需扩训练数据，不用改 vocab mapping**。这就是师兄说的"继续 train 摆脱 vocab 问题"这条路——实证成立。
 
 ---
 
