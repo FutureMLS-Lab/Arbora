@@ -809,7 +809,121 @@ v1 的 6×5 accept_length matrix 看到 specialist 训 draft 有显著的跨域 
 
 ---
 
-## 附录 A) 验收标准（本 README 对齐版）
+## 15) v3 Proposal — Continual Domain Adaptation & Forgetting (顶会目标)
+
+> **Motivation**：demo2（v1 + v2 + mix_no_math）已证明 **(a) vocab 不是瓶颈** (§3.9)、**(b) 要加新 domain 必须在训练数据里包含它**，多域混合 generalization 只贡献 5% (§5.9)。顺其自然的下一问：**"要加"**具体怎么加？从 mixed draft 出发，给一个新 domain 多少数据、用什么方法，能在**新 domain 涨幅**与**老 domain 遗忘**之间找到最优？这正是 continual learning × speculative decoding 的交叉蓝海。
+
+### 15.1 核心研究问题（5 条）
+
+| Q | 问题 | 量化指标 |
+|---|---|---|
+| **Q1 Forgetting** | Mixed → fine-tune `k` 条 math 样本，其他 4 域 AL 掉多少？遗忘曲线形状？ | Non-math mean AL vs k |
+| **Q2 Gain** | Math AL 追上 mixed 的 3.10 / specialist 的 3.24 各需多少 k？ | Gain-match point |
+| **Q3 Pareto** | 不同方法在 `(math gain, non-math retention)` 平面上的 Pareto frontier | Frontier + dominant method per regime |
+| **Q4 Methods** | LoRA (r=4/16/64) / Full-FT / Rehearsal (10%/50%) / EWC / Head-only，谁 Pareto-dominant？ | Cross-method benchmark |
+| **Q5 Predictor** | 能否用 domain 间 `vocab overlap` / `token-KL` / `bench AL cross-transfer` 预测 forgetting 程度？ | Predictor R² |
+
+### 15.2 实验设计矩阵
+
+**Baseline（继承 demo2）**：
+- `mix_no_math` ckpt（§5.8 已训完，作起点）
+- 目标：加 math 能力，同时保留 chat/code/commonsense/finance
+
+**实验空间**：
+
+```
+x 轴  数据量 k ∈ {0, 100, 500, 1K, 5K, 10K, 20K}      (7 档)
+y 轴  方法 ∈ {full-FT, LoRA-r4, LoRA-r16, LoRA-r64,
+              rehearsal-10%, rehearsal-50%, head-only, EWC}  (8 种)
+
+7 × 8 = 56 fine-tune runs
+每 run ~30-60 min（短训）+ 5 eval bench
+共 ~40-50h GPU，gpuh2002 独占 ~6 天，或两节点 3 天
+```
+
+**Ablation 分解**（paper 3-4 figure）：
+
+1. **Fig 1 — Forgetting curve**：6×5 small-multiples，每格 `AL(k)` 曲线；红线=from-scratch math specialist 作上界参考
+2. **Fig 2 — Pareto frontier**：x=math gain `Δ_math`，y=non-math retention `mean(Δ_{4 cols})`。每 method 一条曲线连接不同 k 点
+3. **Fig 3 — Method comparison @ k=5K**：固定数据量，bar chart 比 8 method 的 `(math gain, non-math retention, params, FLOPs)`
+4. **Fig 4 — Predictor**：用 v1 已有的 vocab_coverage + 新加的 token KL，回归预测 observed forgetting；R² 散点图
+
+### 15.3 Expected findings（按顶会 narrative 排序）
+
+**Headline claim**（tentative，要实验验证）：
+> "For domain-adaptive EAGLE3 drafts, LoRA r=16 with 10% rehearsal at k=5K math samples recovers 85% of full-mix math capability while retaining 95% of non-math AL, at 1.3% parameter cost."
+
+**可能的惊喜发现**（任意一条命中都是 paper gold）：
+1. **Forgetting 曲线非单调**：某 k 下 non-math AL **反而比 k=0 略高**（side-benefit of continual training as mild regularization）
+2. **LoRA 在 draft model 上比 full-FT 更抗遗忘**（跟 LLM 结论类似但没人在 draft 上测过）
+3. **Rehearsal 的 optimal ratio 约 20-30%**（典型 CL 甜点区）
+4. **Data-efficient inflection**：k≈2K 时 `Δ_math` 达到 80% full-mix，边际收益骤降 → practical recipe
+
+### 15.4 Theoretical angle（加分项）
+
+用已有 `vocab_coverage_matrix` + 新加的 `token KL divergence` 建 predictor：
+
+```
+forgetting_score(domain D | fine-tune on X) = 
+    α × (1 - vocab_overlap(D, X))     # "D 多少 token 在 X vocab 里"
+  + β × KL(P_D || P_X)                 # token 频率分布差
+  + γ × (1 - cross_transfer_AL(D, X))  # v1 matrix 已有数据
+```
+
+若 R² > 0.6，就有 theoretical claim："**forgetting 可由 pre-training representation similarity 预测**，不用跑 fine-tune 就能估算"。
+
+### 15.5 Target venues (preference order)
+
+| Venue | Fit | 投稿窗口 |
+|---|---|---|
+| **NeurIPS** | ML + empirical continual learning，最 fit | 2026 May abstract / Jun full |
+| **ICLR** | representation similarity 角度强则很 fit | 2026 Sep |
+| **MLSys** | deployment-efficient domain adaptation 故事 | 2026 Oct |
+| **ACL / EMNLP** | 如果强调 NLP domain adaptation 角度 | 2026 Feb / Jun |
+
+### 15.6 Runbook skeleton（v3 开始时用）
+
+```
+Phase 0 (data prep, 30 min)
+  - Generate k-shot math subsets (100, 500, 1K, 5K, 10K, 20K) from existing onlinesd_math_50k
+  - Generate rehearsal data (10%, 50% mixed from non-math)
+
+Phase 1 (fine-tune, ~40h GPU)
+  - 56 fine-tune runs (gpuh2002 8-GPU waves, 2 runs/wave × 1h avg ≈ 24 waves ≈ 24h)
+  - Bench each 5 eval domain ≈ 5 × 56 × 5min = 23h
+
+Phase 2 (analysis, ~4h CPU)
+  - Build forgetting curves, Pareto, method comparison, predictor
+  - Generate paper figures
+
+Phase 3 (writeup, 2-3 weeks)
+  - Introduction: vocab-not-bottleneck → data-is-lever → "how to add efficiently"
+  - Method: describe demo2 baselines + v3 ablation space
+  - Results: 4 figures + paretoness discussion
+  - Related work: EAGLE3 + continual learning + LoRA + rehearsal
+```
+
+### 15.7 Risks & open questions
+
+1. **Fine-tune 的 lr schedule**：从 mixed 起点 ft 不能用太大 lr（会破坏原权重），要 sweep
+2. **Rehearsal data 泄露风险**：rehearsal 用的是 training split 还是 held-out？要小心 eval 泄露
+3. **Predictor 模型选**：linear regression 够还是要 non-linear？—— MVP 先 linear
+4. **如果 forgetting 很小 (non-math AL Δ < 0.05 across the board)**：paper 要 pivot 到 "multi-domain draft 天然抗遗忘" 这个相反 angle，依然有故事
+
+### 15.8 与 demo2 的关系（self-contained narrative）
+
+```
+demo1 :  single-domain draft (ShareGPT mix), no domain analysis
+demo2 v1: per-run vocab, 6×5 distribution shift matrix — first systematic domain map
+demo2 v2: shared vocab control — vocab not the bottleneck ✓
+demo2 mix_no_math: data is the lever (95% capability, 5% multi-domain bonus) ✓
+────────────────────────────────────────────────────────────────────────
+demo2 v3 (this): given fixed vocab + data is the lever,
+                 how efficiently can we extend a mixed draft to new domain X
+                 with minimal forgetting of original domains?
+```
+
+---
 
 1. `experiments/draft-demo2/` 仅保留一个文档：`README.md`。  
 2. README 结构统一、去重、无历史脚手架残留。  
