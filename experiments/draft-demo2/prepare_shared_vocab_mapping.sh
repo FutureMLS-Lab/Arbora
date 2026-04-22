@@ -4,8 +4,8 @@
 #SBATCH --partition=h200
 #SBATCH --gres=gpu:1
 #SBATCH --nodes=1
-#SBATCH --cpus-per-task=72
-#SBATCH --mem=500G
+#SBATCH --cpus-per-task=192
+#SBATCH --mem=1900G
 #SBATCH --time=1:00:00
 #SBATCH --output=experiments/draft-demo2/logs/prep_vocab_%j.log
 #SBATCH --error=experiments/draft-demo2/logs/prep_vocab_%j.log
