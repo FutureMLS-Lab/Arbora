@@ -13,6 +13,14 @@
 
 ---
 
+## ⭐ 关键 Insight（v1 + v2 实测 + 师兄 confirmed）
+
+1. **EAGLE3 32k draft vocab 不是 distribution shift 的瓶颈**。即使训练集里完全不含某 domain，top-32k 还能 cover 住该 domain 99%+ 的 test token（mix_no_math 不含 math，对 math test tokens coverage = 99.51%；v1 per-run vocab 与 v2 shared vocab 对 AL 的实际差也是 ±0.00）。
+2. **Domain distribution shift 的真正瓶颈是 capability**——specialist 没见过其他 domain 的 token 序列 pattern。shared vocab 能让 math specialist "认得" chat token，但它从没学过 chat 里这些 token 怎么排，AL 依然不涨。vocab 管"认字"，capability 管"造句"，后者才是 bottleneck。
+3. **以后做 domain-aware / data-mix 的 training 消融可以直接变数据**，不用再把 vocab 当潜在混杂变量。这是 mix_no_math（§5）以及未来任何 distribution shift 研究能立起来的前提。
+
+---
+
 ## 2) 当前进度（2026-04-22 早）
 
 ### v1（realistic, per-run vocab） — **已交付**
@@ -226,14 +234,18 @@ mix_no_math 设计见下一节。
 
 ## 5) mix_no_math 消融设计（重点）
 
-### 5.1 研究问题
+### 5.1 研究问题 + H1 / H2 两个对立假设（明确定义）
 
-v1 matrix 里 `mixed → math = 3.10`，比 `chat/code/commonsense/finance → math` 都高。两种可能解释：
+v1 matrix 里 `mixed → math = 3.10`（最右下格），比任何非 math specialist 跑 math 都高（`chat→math = 2.49` / `code→math = 2.31` / `commonsense→math = 2.06` / `finance→math = 2.55`）。**mixed 明显比单域更擅长 math**——两种可能解释：
 
-- **H1：看过 math 数据就行**。mixed 里那 10K math 子集贡献了绝大多数 math 列提升。
-- **H2：多域混合本身更通用**。多域的表征抽象度提升了模型对 math 的泛化，与有没有 math 子集关系不大。
+- **H1（"看过 math 数据就行"假设）**：mixed 对 math 的领先 **主要来自训练集里那 10K math 子集**（即 mixed = chat + code + cs + finance + **math** 各 10K，共 50K）。拿掉那 10K math 数据后，mix 对 math 就没这优势了。
+- **H2（"多域混合自带泛化"假设）**：mixed 强是因为 **训练数据多样性本身提升了模型对未见 domain 的泛化能力**，即使训练时没见过 math，多域混合已经给了足够的结构化表示能力来处理 math 这类"预测性强"的 token 序列。
 
-mix_no_math 就是 H1 vs H2 的 controlled comparison：**只把 mixed 里的 math 子集拿掉**，其它所有变量不变（总 compute、seed、shared vocab mapping、架构、hparams）。
+两个假设**互斥但都有道理**：
+- 支持 H1 的先验：math 文本结构独特（数字/公式/LaTeX），没见过很难猜
+- 支持 H2 的先验：code + finance 里也有大量数字 / 运算；多域的组合能力可能覆盖 math
+
+**mix_no_math 就是 H1 vs H2 的 controlled experiment**：从 mixed 里**只**拿掉那 10K math 子集，其它 4 域补偿到各 12.5K（总量还是 50K，compute 对称），保持所有其它变量不变（seed / shared vocab / 架构 / hparams），训完测 math 列 AL，对比 mixed 行。
 
 ### 5.2 实验对照关系
 
@@ -247,11 +259,21 @@ mix_no_math 就是 H1 vs H2 的 controlled comparison：**只把 mixed 里的 ma
 | `mixed → {chat,code,commonsense,finance}` vs `mix_no_math → {同列}`（**对照**） | 去掉 math 后 4 个非 math 域各增加 2.5K 样本 | 应接近或略升（4 列） |
 | `mix_no_math → math` vs `chat/code/commonsense/finance specialist → math` | 多域混合无 math vs 单域无 math | 看多域混合本身是否对 math 有增益 |
 
-### 5.3 假设 + 判据
+### 5.3 判决规则（明确阈值）
 
-- 若 `mixed → math − mix_no_math → math ≥ 0.5`（即从 3.10 降到 ≤ 2.6），支持 H1：**mixed 对 math 的优势主要来自看过 math 数据**。
-- 若差 < 0.2（几乎无下降），支持 H2：**多域混合本身对 math 有帮助**。
-- 其它 4 列 `|Δ| < 0.1`（几乎不变）时，证明对照干净（非 math 列不被 math 子集影响）。
+定义 `Δ_math ≡ mixed→math − mix_no_math→math`（都取 `figures_v2` 的 v2 数字）。
+
+| `Δ_math` 区间 | 判决 | 解读 |
+|---|---|---|
+| `≥ 0.5`（`mix_no_math→math ≤ 2.60`） | **H1** | mixed 对 math 的优势**主要来自那 10K math 训练数据**；多域混合本身对 math 无独立贡献 |
+| `≤ 0.2`（`mix_no_math→math ≥ 2.90`） | **H2** | **多域混合本身**对 math 就有泛化加成；10K math 数据只是锦上添花 |
+| `0.2 < Δ_math < 0.5` | **混合** | 两种机制都有贡献，权重需进一步实验分解 |
+
+**对照干净性**：非 math 4 列 `|Δ| < 0.1`（去掉 math 后 4 域各多 2.5K 样本，理论上这 4 列不应显著变化）。若某列超 0.1 → 对照污染，解读该列时标注。
+
+**H1 / H2 的直接实战含义**：
+- H1 成立 → 做 domain-adaptive draft 时，**必须在训练集里包含目标 domain**，不能靠"混合大杂烩"替代
+- H2 成立 → 多域训练已经"学会 generalize"，可以不见过目标 domain 也部署——**对生产 deployment 是巨大利好**
 
 ### 5.4 数据 & 训练配置
 
@@ -747,6 +769,44 @@ sbatch --dependency=afterok:<bench_id> experiments/draft-demo2/eval_alpha.sh    
 
 ---
 
+## 14) v2 实验呈现版（汇报用，3 句话讲清楚）
+
+> 当你要把 v2 的 motivation / 设置 / 结果讲给师兄、合作者、或 paper 第一版 draft 时，直接用这节。
+
+### 14.1 Motivation（一段话）
+
+v1 的 6×5 accept_length matrix 看到 specialist 训 draft 有显著的跨域 AL 下降（e.g. math specialist 跑 chat eval 只有 1.58，比 chat specialist 的 2.33 低 32%）。但 v1 的每个 run 用的是**自己训练数据派生的 d2t/t2d vocab mapping**——理论上 math 的 32k 里缺 chat 高频 token，draft 在 chat eval 上**结构上就不可能**预测那部分 token。我们不知道"跨域 AL 下降里有多少来自这个结构性 vocab 不覆盖（structural, fixable with vocab-sharing），有多少来自模型真的没学过别的 domain（capability, fixable only with more data）"。v2 就是答这个分解。
+
+### 14.2 Setup（one-slide summary）
+
+| 项 | v1 (realistic) | **v2 (controlled)** |
+|---|---|---|
+| vocab mapping d2t/t2d | **每 run 用自己训练数据**算 | **所有 6 run 共用**一份（从 mixed 数据派生） |
+| 训练数据 | onlinesd × 6 domain（50K/run） | 同 v1 |
+| 所有其它变量 | 架构 / seed=42 / BS=16 / epoch=6 / lr / ttt=7 | 完全一致 |
+
+**变量只动 vocab mapping 一个**，所以 `AL_v2 - AL_v1` 就是"shared vocab 对 AL 的纯净贡献"。
+
+### 14.3 Result（3 个数）
+
+1. **Mixed 行 byte-identical**（v1 == v2 到 5 位小数）。mixed 的 per-run vocab 就等于 shared vocab（因为 shared 就是从 mixed 派生的）→ 输入完全相同 → seed=42 下训练结果 bit-perfect 复现。**这等于 pipeline 级 sanity check**。
+2. **跨域 AL 几乎不动**：math 行 4 个非对角（→chat/code/cs/finance）实测 Δ 全是 ±0.00（vs 原预测上限 0.09–0.24）。**shared vocab 没把"认得 chat token"的能力转成实际 AL**。
+3. **对角线稳定**：5 个 specialist in-domain diag \|Δ\| < 0.05，shared vocab 没损害 in-domain。
+
+### 14.4 Insight（3 条，已同步到本 README 顶部 ⭐）
+
+1. 32k vocab coverage 不是瓶颈（就算不训 math 数据，top-32k 仍 cover math test tokens 99.5%+）
+2. 跨域 AL drop **100% 归因 capability**（vocab ~0%），specialist 的瓶颈是"没见过其它 domain 的 pattern"
+3. 以后做 distribution shift / data mix 消融可以直接动数据，不用再担心 vocab 混杂 —— **这是 mix_no_math 能立起来的前提**
+
+### 14.5 为什么这 3 条 insight 重要
+
+- 对 **EAGLE3 类 draft 训练**：推翻了"跨域训要特意扩 vocab"的直觉，训练数据 composition 才是关键
+- 对 **部署**：多域混合训的 draft 的通用性主要来自"见过各种 pattern"，不是 "vocab 认得多"
+- 对 **后续研究**：把 vocab 这个潜在 confound 在设计阶段就排除，任何 data-level intervention 的效果都能干净归因
+
+---
+
 ## 附录 A) 验收标准（本 README 对齐版）
 
 1. `experiments/draft-demo2/` 仅保留一个文档：`README.md`。  
@@ -755,3 +815,83 @@ sbatch --dependency=afterok:<bench_id> experiments/draft-demo2/eval_alpha.sh    
 4. runbook 明确说明：`build_matrix.py` 在 6 行（v1/v2）与 7 行（加 mix_no_math）都可直接工作。  
 5. 每个 figure 文件名自描述，无 legacy `alpha_k_*` / `bootstrap_ci` 冗余命名。
 6. §3 核心发现里每个数字都能在 `figures_v1/matrix.csv` / `vocab_coverage_matrix.csv` 里找到对应。
+
+---
+
+## 附录 B) 全部产物清单 & 重要性标注
+
+### B.1 v1 产物（13 文件，`figures_v1/` + `results_v1/`） — ✅ 全部有效
+
+| 文件 | 重要性 | 用途 |
+|---|---|---|
+| `figures_v1/matrix.{png,csv}` | ⭐⭐⭐ **核心** | 6×5 accept_length distribution shift 主图，§3.1 的数据源 |
+| `figures_v1/diag_vs_offdiag.png` | ⭐⭐ | specialist 效应强弱分层（math +90% 等），§3.2 |
+| `figures_v1/asymmetry.png` | ⭐⭐ | math 单向领域证据，§3.4 |
+| `figures_v1/convergence_curves.{png,csv}` + `convergence_summary.csv` | ⭐ | 180 cell 收敛曲线，证明 epoch=6 到 plateau |
+| `figures_v1/per_token_accept_rate.png` | ⭐⭐⭐ **核心** | 主图，修 demo1 `train/acc_k` 三重错位 |
+| `figures_v1/per_token_accept_rate_conditional.png` | ⭐ | 条件链 α_k（`cond_tf` 上界 + `cond_fr_parallel` 实际） |
+| `figures_v1/per_token_accept_rate_95CI.png` | ⭐ | 条件链 + 95% 置信区间 |
+| `figures_v1/accept_length_theo_vs_bench.csv` | ⭐ | theoretical AL vs bench AL sanity（chat→chat +37% 属 surrogate 预期） |
+| `figures_v1/vocab_coverage_matrix.{png,csv}` | ⭐⭐⭐ **核心** | 与 §3.5 / §3.8 / §5.5 的决定性分析 |
+| `results_v1/matrix/*.jsonl` | 数据源 | bench 30 cell 原始输出 |
+| `results_v1/matrix-all/*.jsonl` | 数据源 | bench 180 cell 原始输出（收敛用） |
+| `results_v1/alpha_k/*.json` | 数据源 | 30 个 α_k cell（含 uncond / cond_tf / cond_fr_parallel 三指标） |
+| `checkpoints_v1/<domain>/epoch_*_step_*/` | 数据源 | 6 × 6 epoch 训练 ckpt（可重现 bench/α_k） |
+
+### B.2 v2 产物（11 文件 + 原始 data，`figures_v2/` + `results_v2/`） — ✅ 全部有效
+
+| 文件 | 重要性 | 用途 |
+|---|---|---|
+| `figures_v2/matrix.{png,csv}` | ⭐⭐⭐ **核心** | v2 6×5（mix_no_math 跑完变 7×5），§3.8 数据源 |
+| `figures_v2/diag_vs_offdiag.png` | ⭐⭐ | v1 对照验证 |
+| `figures_v2/asymmetry.png` | ⭐ | math 单向领域验证 |
+| `figures_v2/convergence_curves.*` / `convergence_summary.csv` | ⭐ | v2 收敛验证 |
+| `figures_v2/per_token_accept_rate*.png` (×3) | ⭐⭐ | v2 per-token accept rate，对比 v1 |
+| `figures_v2/accept_length_theo_vs_bench.csv` | ⭐ | v2 sanity |
+| `results_v2/{matrix,matrix-all,alpha_k}/*` | 数据源 | 同 v1 结构 |
+| `checkpoints_v2/<domain>/epoch_*/` | 数据源 | 6 个 domain + 将有 mix_no_math |
+
+**注**：`figures_v2/` **不重复出** `vocab_coverage_matrix.*`——vocab coverage 只取决于训练 jsonl 数据（v1/v2 一致），复用 `figures_v1/vocab_coverage_matrix.png`。
+
+### B.3 mix_no_math 产物（运行中，~14:30 完）
+
+| 文件（预期） | 状态 |
+|---|---|
+| `cache/dataset/onlinesd_mix_no_math_50k_with_resp.jsonl` | ✅ 已生成（§5.5 shortcut 版本，50000 行） |
+| `cache/vocab_mapping/<cache_key>.pt` → shared mapping | ⏳ prep 76178 跑完会 copy |
+| `checkpoints_v2/mix_no_math/epoch_*_step_*/` | ⏳ train 76179 后产生 |
+| `results_v2/matrix-all/train_mix_no_math_epoch_*_*.jsonl` | ⏳ bench 76180 后产生 |
+| `results_v2/alpha_k/mix_no_math__*.json` | ⏳ α_k 76181 后产生 |
+| `figures_v2/matrix.{png,csv}` 更新为 **7×5** | ⏳ 跑完后 §13.2 重出图 |
+
+### B.4 过时 / 可选清理产物
+
+| 产物 | 状态 | 是否清理 |
+|---|---|---|
+| `checkpoints-smoke/` | 2026-04-20 smoke 测试遗留，已无用 | 可以 `rm -rf`，~80MB |
+| `cache/dataset/onlinesd_{d}_5k_smoke.*.jsonl` | smoke 数据 | 可选清理 |
+| 历史 `logs/train_*_7400*.log` / `alpha_*.log` | 旧实验日志 | 保留（调试参考） |
+
+没有找到"过时版本"产物——v1 结果全部对应当前代码产出的 13 个清楚命名文件，没有 legacy alias 残留。
+
+### B.5 重要路径快查
+
+```
+# 6×5 AL matrix 主图
+experiments/draft-demo2/figures_v1/matrix.png   (v1: per-run vocab)
+experiments/draft-demo2/figures_v2/matrix.png   (v2: shared vocab, v2 mix_no_math 后变 7×5)
+
+# per-token accept rate 主图
+experiments/draft-demo2/figures_v1/per_token_accept_rate.png
+
+# vocab coverage matrix (含 mix_no_math 的 7 行版本)
+experiments/draft-demo2/figures_v1/vocab_coverage_matrix.png
+
+# 所有 v1 数字
+experiments/draft-demo2/figures_v1/matrix.csv
+experiments/draft-demo2/figures_v1/vocab_coverage_matrix.csv
+experiments/draft-demo2/figures_v1/convergence_summary.csv
+
+# v1 vs v2 对比（差值表直接见 §3.8）
+experiments/draft-demo2/figures_v1/matrix.csv  对比  experiments/draft-demo2/figures_v2/matrix.csv
+```
