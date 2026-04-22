@@ -229,7 +229,7 @@ math 行 4 个非对角实测 Δ 全是 ±0.00，远低于 vocab 上限预测：
 
 ### v1 vs v2 命名约定
 
-- **v1 (realistic)**：每个 run 用各自 per-run vocab mapping。 
+- **v1 (realistic)**：每个 run 用各自 per-run vocab mapping。
 - **v2 (controlled)**：所有 run 共用 mixed 派生的 shared vocab mapping（F5）。
 
 mix_no_math 设计见下一节。
@@ -595,22 +595,22 @@ v2 / mix_no_math 产物都用同样清楚命名，不会再有旧 alias 冗余�
 
 ## 9) Caveats
 
-1. per-run vocab mapping 会压低 v1 非对角项；v2 的 F5 已用于修正这一混杂。  
-2. α_k 测量采用 sdpa 路径，和训练时 flex_attention 可能存在约 5~10% 差异。  
-3. `cond_fr_parallel` 是 surrogate，不等价于严格单 anchor 链；真实 AL 仍以 bench 为准。  
-4. 语料侧偏置：commonsense 以 MCQ 为主、finance 单源、math 分布较窄。  
+1. per-run vocab mapping 会压低 v1 非对角项；v2 的 F5 已用于修正这一混杂。
+2. α_k 测量采用 sdpa 路径，和训练时 flex_attention 可能存在约 5~10% 差异。
+3. `cond_fr_parallel` 是 surrogate，不等价于严格单 anchor 链；真实 AL 仍以 bench 为准。
+4. 语料侧偏置：commonsense 以 MCQ 为主、finance 单源、math 分布较窄。
 5. 当前为单 seed（统计区间以 95% CI 呈现，但未覆盖跨 seed 方差）。
 
 ---
 
 ## 10) Follow-ups
 
-- **F1**：严格 `cond_fr_chain`（批维单 anchor）；当 `fr_parallel vs bench > 15%` 时触发。  
-- **F2**：`generate_responses.py` 的 id 类型与断点续跑鲁棒性，已完成。  
-- **F3**：prompt fallback 与 benchmarker 抽取逻辑对齐，已完成。  
-- **F4**：`bench_all_ckpts.sh` 失败 cell 汇总与统计，已完成。  
-- **F5**：shared vocab mapping 机制，已完成并用于 v2。  
-- **F6**：多 seed（3 seeds），预计额外约 28h，暂缓。  
+- **F1**：严格 `cond_fr_chain`（批维单 anchor）；当 `fr_parallel vs bench > 15%` 时触发。
+- **F2**：`generate_responses.py` 的 id 类型与断点续跑鲁棒性，已完成。
+- **F3**：prompt fallback 与 benchmarker 抽取逻辑对齐，已完成。
+- **F4**：`bench_all_ckpts.sh` 失败 cell 汇总与统计，已完成。
+- **F5**：shared vocab mapping 机制，已完成并用于 v2。
+- **F6**：多 seed（3 seeds），预计额外约 28h，暂缓。
 - **mix_no_math**：代码已落地，待 v2 完成后追加约 4.3h 跑完。
 
 ---
@@ -655,12 +655,12 @@ sbatch --dependency=afterok:$NEW_BENCH experiments/draft-demo2/eval_alpha.sh
 
 ## 12) 关键事故根因备忘（精简）
 
-1. onlinesd 原始 merged jsonl 不含 assistant turn；必须先 `generate_responses.sh full`。  
-2. compute 节点无外网，sbatch 脚本里写 `HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 TRANSFORMERS_OFFLINE=1`。login 节点能访问 `hf-mirror.com`，分析脚本只要在 import transformers 之前 `os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")` 即可，不要强制 offline。  
-3. ckpt step 不能硬编码，统一通过目录排序取最后一个。  
-4. vocab mapping 会影响非对角项；v2 用 shared mapping 去混杂。  
-5. draft 预测对齐必须走 `target logits` 在 `draft.t2d` 子空间的 argmax。  
-6. 训练开跑后前 30 分钟必须人工确认 acc 非零，尽早发现 prompt-only 数据问题。  
+1. onlinesd 原始 merged jsonl 不含 assistant turn；必须先 `generate_responses.sh full`。
+2. compute 节点无外网，sbatch 脚本里写 `HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 TRANSFORMERS_OFFLINE=1`。login 节点能访问 `hf-mirror.com`，分析脚本只要在 import transformers 之前 `os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")` 即可，不要强制 offline。
+3. ckpt step 不能硬编码，统一通过目录排序取最后一个。
+4. vocab mapping 会影响非对角项；v2 用 shared mapping 去混杂。
+5. draft 预测对齐必须走 `target logits` 在 `draft.t2d` 子空间的 argmax。
+6. 训练开跑后前 30 分钟必须人工确认 acc 非零，尽早发现 prompt-only 数据问题。
 7. SLURM `--wrap` job 在依赖上游被 CANCELLED 后会僵死（§11.b）；不要等它，scancel + 手工 + 重 sbatch。
 
 ---
@@ -809,130 +809,66 @@ v1 的 6×5 accept_length matrix 看到 specialist 训 draft 有显著的跨域 
 
 ---
 
-## 15) v3 Proposal — Continual Domain Adaptation & Forgetting (顶会目标)
+## 15) v3 Proposal — Continual Domain Adaptation: Forgetting vs Data-Efficient Onboarding
 
-> **Motivation**：demo2（v1 + v2 + mix_no_math）已证明 **(a) vocab 不是瓶颈** (§3.9)、**(b) 要加新 domain 必须在训练数据里包含它**，多域混合 generalization 只贡献 5% (§5.9)。顺其自然的下一问：**"要加"**具体怎么加？从 mixed draft 出发，给一个新 domain 多少数据、用什么方法，能在**新 domain 涨幅**与**老 domain 遗忘**之间找到最优？这正是 continual learning × speculative decoding 的交叉蓝海。
+> 结论先行：基于 v1 / v2 / mix_no_math 的主线（vocab 不是瓶颈，capability 才是瓶颈，多域混合对未见域 generalization 很弱），v3 的首选方向是 **Continual Domain Adaptation**。核心问题是：从一个已上线且 **未见 math** 的 `mix_no_math` draft 出发，新增或强化一个 domain（先用 math 作为 prototype）时，如何用**最少数据与最小改动**拿到可接受增益，同时把旧域遗忘控制在可部署范围。
 
-### 15.1 核心研究问题（5 条）
+### 15.1 研究问题（Q1-Q5）
 
 | Q | 问题 | 量化指标 |
 |---|---|---|
-| **Q1 Forgetting** | Mixed → fine-tune `k` 条 math 样本，其他 4 域 AL 掉多少？遗忘曲线形状？ | Non-math mean AL vs k |
-| **Q2 Gain** | Math AL 追上 mixed 的 3.10 / specialist 的 3.24 各需多少 k？ | Gain-match point |
-| **Q3 Pareto** | 不同方法在 `(math gain, non-math retention)` 平面上的 Pareto frontier | Frontier + dominant method per regime |
-| **Q4 Methods** | LoRA (r=4/16/64) / Full-FT / Rehearsal (10%/50%) / EWC / Head-only，谁 Pareto-dominant？ | Cross-method benchmark |
-| **Q5 Predictor** | 能否用 domain 间 `vocab overlap` / `token-KL` / `bench AL cross-transfer` 预测 forgetting 程度？ | Predictor R² |
+| **Q1 Forgetting curve** | mix_no_math → 在 math 上增量训练 k 条后，4 个非 math 域 AL 掉多少？ | Non-math retention vs k |
+| **Q2 Gain curve** | math AL 达到 mixed(3.10) / specialist(v2=3.21) 各需要多少 k？ | Gain-match point |
+| **Q3 Pareto frontier** | math gain 与 non-math retention 的最优权衡在哪里？ | Pareto curve |
+| **Q4 Method dominance** | full-FT / LoRA / rehearsal / EWC / head-only 谁在不同数据区间最优？ | Pareto-dominant method |
+| **Q5 Forgetting predictor** | vocab overlap / token KL 能否预测 forgetting？ | Predictor R² |
 
-### 15.2 实验设计矩阵
+### 15.2 实验矩阵（v3-MVP）
 
-**Baseline（继承 demo2）**：
-- `mix_no_math` ckpt（§5.8 已训完，作起点）
-- 目标：加 math 能力，同时保留 chat/code/commonsense/finance
+固定起点：`mix_no_math`（v2 shared-vocab 协议，D0）
 
-**实验空间**：
+```text
+x 轴: k ∈ {0, 100, 500, 1K, 5K, 10K, 20K, 40K}   (8 档)
+y 轴: method ∈ {full-FT, LoRA-r4, LoRA-r16, rehearsal-10%, rehearsal-50%, head-only}  (6 种)
 
-```
-x 轴  数据量 k ∈ {0, 100, 500, 1K, 5K, 10K, 20K}      (7 档)
-y 轴  方法 ∈ {full-FT, LoRA-r4, LoRA-r16, LoRA-r64,
-              rehearsal-10%, rehearsal-50%, head-only, EWC}  (8 种)
-
-7 × 8 = 56 fine-tune runs
-每 run ~30-60 min（短训）+ 5 eval bench
-共 ~40-50h GPU，gpuh2002 独占 ~6 天，或两节点 3 天
+=> k=0 记 1 个 reference，k>0 为 7 × 6 = 42 runs
+=> 总计 43 runs（另有局部加密/上界对照额外计）
+每 run 评估 5 个域 accept_length（chat/code/commonsense/finance/math）
+=> 主网格 215 AL cells
 ```
 
-**Ablation 分解**（paper 3-4 figure）：
+粗估算力：fine-tune 30~60 min/run，bench 总计约 4h，整体约 **40h GPU**（可 1 周内完成首轮）。
 
-1. **Fig 1 — Forgetting curve**：6×5 small-multiples，每格 `AL(k)` 曲线；红线=from-scratch math specialist 作上界参考
-2. **Fig 2 — Pareto frontier**：x=math gain `Δ_math`，y=non-math retention `mean(Δ_{4 cols})`。每 method 一条曲线连接不同 k 点
-3. **Fig 3 — Method comparison @ k=5K**：固定数据量，bar chart 比 8 method 的 `(math gain, non-math retention, params, FLOPs)`
-4. **Fig 4 — Predictor**：用 v1 已有的 vocab_coverage + 新加的 token KL，回归预测 observed forgetting；R² 散点图
+### 15.3 论文级交付物（4 张主图）
 
-### 15.3 Expected findings（按顶会 narrative 排序）
+1. **Forgetting curve**：non-math AL retention vs k（按 method 分组）
+2. **Pareto frontier**：x=math gain，y=non-math retention（每 method 一条曲线）
+3. **Method comparison @ k=5K**：比较增益/遗忘/可训练参数/FLOPs
+4. **Predictor figure**：vocab overlap + token KL 对 forgetting 的回归散点与 R²
 
-**Headline claim**（tentative，要实验验证）：
-> "For domain-adaptive EAGLE3 drafts, LoRA r=16 with 10% rehearsal at k=5K math samples recovers 85% of full-mix math capability while retaining 95% of non-math AL, at 1.3% parameter cost."
+### 15.4 方向对比与优先级（v3 立项决策）
 
-**可能的惊喜发现**（任意一条命中都是 paper gold）：
-1. **Forgetting 曲线非单调**：某 k 下 non-math AL **反而比 k=0 略高**（side-benefit of continual training as mild regularization）
-2. **LoRA 在 draft model 上比 full-FT 更抗遗忘**（跟 LLM 结论类似但没人在 draft 上测过）
-3. **Rehearsal 的 optimal ratio 约 20-30%**（典型 CL 甜点区）
-4. **Data-efficient inflection**：k≈2K 时 `Δ_math` 达到 80% full-mix，边际收益骤降 → practical recipe
+| 排名 | 方向 | 一句话 | 结论 |
+|---|---|---|---|
+| 🥇 | **A Continual Adaptation** | 新域增益 vs 旧域遗忘的数据效率边界 | **推荐主线** |
+| 🥈 | B Interference Matrix | 5×5 域间协同/冲突图 | 可做补充实验 |
+| 🥉 | C Inference-time Drift | 部署 prompt 漂移鲁棒性 | 偏应用，后续扩展 |
+| 4 | D Scaling Law | per-domain data-size 与 AL 曲线 | 工程量大，信息密度低 |
 
-### 15.4 Theoretical angle（加分项）
+### 15.5 为什么 A 最适合顶会叙事
 
-用已有 `vocab_coverage_matrix` + 新加的 `token KL divergence` 建 predictor：
+1. **自然承接 demo2 主结论**：既然 "要加域必须加该域数据"，下一问就是 "如何更便宜地加"。
+2. **文献空白明显**：draft model continual learning 目前缺系统性 benchmark。
+3. **部署价值直接**：线上需求本质就是持续 onboarding 新域。
+4. **指标可量化且可复现**：retention/gain/Pareto/predictor 都是硬指标。
+5. **投稿弹性高**：NeurIPS / ICLR / MLSys / ACL 均可对齐不同叙事角度。
 
-```
-forgetting_score(domain D | fine-tune on X) = 
-    α × (1 - vocab_overlap(D, X))     # "D 多少 token 在 X vocab 里"
-  + β × KL(P_D || P_X)                 # token 频率分布差
-  + γ × (1 - cross_transfer_AL(D, X))  # v1 matrix 已有数据
-```
+### 15.6 v3 执行入口
 
-若 R² > 0.6，就有 theoretical claim："**forgetting 可由 pre-training representation similarity 预测**，不用跑 fine-tune 就能估算"。
+- 目录：`experiments/draft-demo3/`
+- 计划文档：`experiments/draft-demo3/EXPERIMENT_PLAN.md`
+- 首轮目标：先完成主网格 43-run 中 `k <= 5K` 子集，快速估计 Pareto 形状，再决定是否扩到 10K/20K/40K。
 
-### 15.5 Target venues (preference order)
-
-| Venue | Fit | 投稿窗口 |
-|---|---|---|
-| **NeurIPS** | ML + empirical continual learning，最 fit | 2026 May abstract / Jun full |
-| **ICLR** | representation similarity 角度强则很 fit | 2026 Sep |
-| **MLSys** | deployment-efficient domain adaptation 故事 | 2026 Oct |
-| **ACL / EMNLP** | 如果强调 NLP domain adaptation 角度 | 2026 Feb / Jun |
-
-### 15.6 Runbook skeleton（v3 开始时用）
-
-```
-Phase 0 (data prep, 30 min)
-  - Generate k-shot math subsets (100, 500, 1K, 5K, 10K, 20K) from existing onlinesd_math_50k
-  - Generate rehearsal data (10%, 50% mixed from non-math)
-
-Phase 1 (fine-tune, ~40h GPU)
-  - 56 fine-tune runs (gpuh2002 8-GPU waves, 2 runs/wave × 1h avg ≈ 24 waves ≈ 24h)
-  - Bench each 5 eval domain ≈ 5 × 56 × 5min = 23h
-
-Phase 2 (analysis, ~4h CPU)
-  - Build forgetting curves, Pareto, method comparison, predictor
-  - Generate paper figures
-
-Phase 3 (writeup, 2-3 weeks)
-  - Introduction: vocab-not-bottleneck → data-is-lever → "how to add efficiently"
-  - Method: describe demo2 baselines + v3 ablation space
-  - Results: 4 figures + paretoness discussion
-  - Related work: EAGLE3 + continual learning + LoRA + rehearsal
-```
-
-### 15.7 Risks & open questions
-
-1. **Fine-tune 的 lr schedule**：从 mixed 起点 ft 不能用太大 lr（会破坏原权重），要 sweep
-2. **Rehearsal data 泄露风险**：rehearsal 用的是 training split 还是 held-out？要小心 eval 泄露
-3. **Predictor 模型选**：linear regression 够还是要 non-linear？—— MVP 先 linear
-4. **如果 forgetting 很小 (non-math AL Δ < 0.05 across the board)**：paper 要 pivot 到 "multi-domain draft 天然抗遗忘" 这个相反 angle，依然有故事
-
-### 15.8 与 demo2 的关系（self-contained narrative）
-
-```
-demo1 :  single-domain draft (ShareGPT mix), no domain analysis
-demo2 v1: per-run vocab, 6×5 distribution shift matrix — first systematic domain map
-demo2 v2: shared vocab control — vocab not the bottleneck ✓
-demo2 mix_no_math: data is the lever (95% capability, 5% multi-domain bonus) ✓
-────────────────────────────────────────────────────────────────────────
-demo2 v3 (this): given fixed vocab + data is the lever,
-                 how efficiently can we extend a mixed draft to new domain X
-                 with minimal forgetting of original domains?
-```
-
----
-
-1. `experiments/draft-demo2/` 仅保留一个文档：`README.md`。  
-2. README 结构统一、去重、无历史脚手架残留。  
-3. mix_no_math 已在设计 / 目录 / runbook / follow-up / §5.5 预验证 / §13 next action 中作为一等公民描述。  
-4. runbook 明确说明：`build_matrix.py` 在 6 行（v1/v2）与 7 行（加 mix_no_math）都可直接工作。  
-5. 每个 figure 文件名自描述，无 legacy `alpha_k_*` / `bootstrap_ci` 冗余命名。
-6. §3 核心发现里每个数字都能在 `figures_v1/matrix.csv` / `vocab_coverage_matrix.csv` 里找到对应。
-
----
 
 ## 附录 B) 全部产物清单 & 重要性标注
 
