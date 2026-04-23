@@ -40,51 +40,15 @@ python experiments/draft-demo2/analysis/vocab_coverage_matrix.py \
   --out-dir ./experiments/draft-demo2/figures_v1
 ```
 
-如果你还要统计 `sharegpt_train.jsonl` / `aurora_train.jsonl` / 抽样数据，请用下面这段（同样按 `conversations` 里的 `assistant` 统计，不再猜字段）：
+如果你还要统计 sharegpt / aurora / 你本地抽样数据，直接跑下面脚本（自动扫描 `./cache/dataset`，不需要手改文件名）：
 
 ```bash
-python - <<'PY'
-import json
-from collections import Counter
-from pathlib import Path
-from transformers import AutoTokenizer
-
-tok = AutoTokenizer.from_pretrained("Qwen/Qwen3-4B", use_fast=True)
-files = [
-    Path("./cache/dataset/sharegpt_train.jsonl"),
-    Path("./cache/dataset/aurora_train.jsonl"),         # 按你本地路径改
-    Path("./cache/dataset/your_sampled_train.jsonl"),   # 按你本地路径改
-]
-
-for fp in files:
-    if not fp.exists():
-        print(f"{fp.name}\tSKIP (missing)")
-        continue
-    cnt = Counter()
-    n_rows = 0
-    n_assistant_turns = 0
-    with fp.open("r", encoding="utf-8") as f:
-        for line in f:
-            row = json.loads(line)
-            for turn in row.get("conversations", []):
-                if turn.get("role") == "assistant":
-                    text = turn.get("content", "")
-                    if isinstance(text, str) and text:
-                        cnt.update(tok(text, add_special_tokens=False)["input_ids"])
-                        n_assistant_turns += 1
-            n_rows += 1
-    total = sum(cnt.values())
-    top32 = sum(v for _, v in cnt.most_common(32000))
-    cov = top32 / total if total else 0.0
-    print(
-        f"{fp.name}\trows={n_rows}\tassistant_turns={n_assistant_turns}"
-        f"\tunique={len(cnt)}\ttokens={total}\ttop32k_cov={cov:.4%}"
-    )
-PY
+python experiments/draft-demo2/analysis/vocab_stats_extra_datasets.py \
+  --dataset-dir ./cache/dataset \
+  --tokenizer Qwen/Qwen3-4B
 ```
 
-> 你那条日志里 `python - <<'PY'` 的 here-doc 中间被截断了（`PY` 提前出现），脚本其实没按完整逻辑执行。  
-> 另外 `*_with_resp.jsonl` 的主字段是 `conversations`，不是 `messages/text`。
+这个脚本会优先使用 assistant turn（`conversations/messages`），并兼容 `text/response/output/completion` 字段作为 fallback。
 
 ---
 

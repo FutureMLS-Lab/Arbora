@@ -283,45 +283,10 @@ python experiments/draft-demo2/analysis/vocab_coverage_matrix.py \
   --tokenizer Qwen/Qwen3-4B \
   --out-dir ./experiments/draft-demo2/figures_v1
 
-# B) 额外数据（sharegpt/aurora/抽样）按 conversations+assistant 口径
-python - <<'PY'
-import json
-from collections import Counter
-from pathlib import Path
-from transformers import AutoTokenizer
-
-tok = AutoTokenizer.from_pretrained("Qwen/Qwen3-4B", use_fast=True)
-files = [
-    Path("./cache/dataset/sharegpt_train.jsonl"),
-    Path("./cache/dataset/aurora_train.jsonl"),         # 按你本地路径改
-    Path("./cache/dataset/your_sampled_train.jsonl"),   # 按你本地路径改
-]
-
-for fp in files:
-    if not fp.exists():
-        print(f"{fp.name}\tSKIP (missing)")
-        continue
-    cnt = Counter()
-    n_rows = 0
-    n_assistant_turns = 0
-    with fp.open("r", encoding="utf-8") as f:
-        for line in f:
-            row = json.loads(line)
-            for turn in row.get("conversations", []):
-                if turn.get("role") == "assistant":
-                    text = turn.get("content", "")
-                    if isinstance(text, str) and text:
-                        cnt.update(tok(text, add_special_tokens=False)["input_ids"])
-                        n_assistant_turns += 1
-            n_rows += 1
-    total = sum(cnt.values())
-    top32 = sum(v for _, v in cnt.most_common(32000))
-    cov = top32 / total if total else 0.0
-    print(
-        f"{fp.name}\trows={n_rows}\tassistant_turns={n_assistant_turns}"
-        f"\tunique={len(cnt)}\ttokens={total}\ttop32k_cov={cov:.4%}"
-    )
-PY
+# B) 额外数据（sharegpt/aurora/抽样）自动扫描并统计
+python experiments/draft-demo2/analysis/vocab_stats_extra_datasets.py \
+  --dataset-dir ./cache/dataset \
+  --tokenizer Qwen/Qwen3-4B
 ```
 
 ---
