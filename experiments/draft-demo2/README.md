@@ -13,6 +13,67 @@
 
 ---
 
+## 1.1) 给 GPT Pro 的背景材料是否足够？（结论：够）
+
+**建议直接打包这三份给 GPT Pro：**
+1. 本文件 `experiments/draft-demo2/README.md`（实验主线、数字、结论都在）
+2. `experiments/draft-demo2/GROUP_MEETING_DRAFT.md`（组会口径、术语解释、答辩话术）
+3. 最新 vocab 统计结果（已回填，见下方 §1.3）
+
+只给 README 也能理解 80-90% 背景；若要做“论文 brainstorm 且可执行”，建议 README + 组会稿一起给（vocab 关键统计已在本文）。
+
+## 1.2) 一键统计你当前数据目录里各数据集 vocab 指标（按 demo2 代码口径）
+
+> 用于回答“哪些数据集要看 vocab、各自 unique token 和 top-32k 覆盖率是多少”。  
+> 请优先复用 demo2 已有分析脚本，避免字段口径写错导致 `unique=0 / tokens=0`。
+
+```bash
+# 中国服务器建议先走镜像；若本地已有缓存可改成 HF_HUB_OFFLINE=1
+export HF_ENDPOINT=https://hf-mirror.com
+export HF_HUB_DISABLE_TELEMETRY=1
+
+# onlinesd 主实验：直接复用 demo2 分析脚本（assistant token 口径）
+python experiments/draft-demo2/analysis/vocab_coverage_matrix.py \
+  --dataset-dir ./cache/dataset \
+  --dataset-suffix _50k_with_resp.jsonl \
+  --tokenizer Qwen/Qwen3-4B \
+  --out-dir ./experiments/draft-demo2/figures_v1
+```
+
+如果你还要统计 sharegpt / aurora / 你本地抽样数据，直接跑下面脚本（自动扫描 `./cache/dataset`，不需要手改文件名）：
+
+```bash
+python experiments/draft-demo2/analysis/vocab_stats_extra_datasets.py \
+  --dataset-dir ./cache/dataset \
+  --tokenizer Qwen/Qwen3-4B
+```
+
+这个脚本会优先使用 assistant turn（`conversations/messages`），并兼容 `text/response/output/completion` 字段作为 fallback。
+
+## 1.3) 最新实测 vocab 结果（2026-04-23，已跑通）
+
+### A) onlinesd 各训练集 self top32k 覆盖
+
+| dataset | rows | unique_tokens | total_tokens | self_top32k_cov |
+|---|---:|---:|---:|---:|
+| chat | 49,991 | 54,623 | 40,157,685 | 99.6694% |
+| code | 50,000 | 55,024 | 50,892,619 | 99.8086% |
+| commonsense | 50,000 | 41,569 | 37,347,271 | 99.9461% |
+| finance | 50,000 | 54,230 | 40,061,858 | 99.6959% |
+| math | 50,000 | 21,636 | 50,927,481 | 100.0000% |
+| mixed | 49,998 | 62,344 | 43,891,325 | 99.5586% |
+| mix_no_math | 50,000 | 64,079 | 42,113,906 | 99.4446% |
+
+### B) 额外数据集（自动扫描）
+
+| dataset | rows | assistant_like_texts | unique | tokens | top32k_cov |
+|---|---:|---:|---:|---:|---:|
+| sharegpt_train.jsonl | 120,675 | 424,287 | 98,029 | 131,963,983 | 97.4014% |
+
+> 当前日志里仅检测到 `sharegpt_train.jsonl`，未检测到 aurora / sampled 文件。
+
+---
+
 ## ⭐ 关键 Insight（v1 + v2 + mix_no_math 全实测，advisor confirmed）
 
 1. **EAGLE3 32k draft vocab 不是 distribution shift 的瓶颈**。即使训练集里完全不含某 domain，top-32k 还能 cover 住该 domain 99%+ 的 test token（mix_no_math 不含 math，对 math test tokens coverage = 99.51%；v1 per-run vocab 与 v2 shared vocab 对 AL 的实际差也是 ±0.00）。
