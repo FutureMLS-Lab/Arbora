@@ -56,8 +56,10 @@
 
 #### 口径 B：**数据统计口径（语料中出现过的 unique token 数）**
 - 这个值会随数据分布变化（sharegpt、Aurora、抽样集不一定相同）。
-- 当前仓库没有内置 Aurora 数据文件，不能在仓库内直接给出你那份 Aurora 的唯一 token 数。
-- 你可以现场给出“可复现实验命令”（见附录 A）快速算出三者 unique token，并填入汇报表。
+- 2026-04-23 最新实测（Qwen/Qwen3-4B tokenizer）：
+  - `sharegpt_train.jsonl`: `rows=120675`, `assistant_like_texts=424287`, `unique=98029`, `tokens=131963983`, `top32k_cov=97.4014%`
+  - onlinesd 训练集 self-top32k 覆盖均在 `99.44% ~ 100%` 区间（`mix_no_math=99.4446%`, `math=100.0000%`）
+- 当前日志未检测到 Aurora / sampled 文件，因此这两者仍需按附录 A 命令在你机器上补跑后回填。
 
 #### 组会建议话术（防追问）
 > 在我们框架里，影响训练映射的是 top-32k 的 draft vocab（固定口径）；sharegpt/Aurora/抽样数据的区别主要体现为 top-32k 覆盖率与 token 频率分布差异，而不是“draft vocab size 数字本身不同”。

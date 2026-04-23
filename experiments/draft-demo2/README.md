@@ -18,9 +18,9 @@
 **建议直接打包这三份给 GPT Pro：**
 1. 本文件 `experiments/draft-demo2/README.md`（实验主线、数字、结论都在）
 2. `experiments/draft-demo2/GROUP_MEETING_DRAFT.md`（组会口径、术语解释、答辩话术）
-3. 你后续要发给我的 vocab 统计结果（我会回填到组会稿里）
+3. 最新 vocab 统计结果（已回填，见下方 §1.3）
 
-只给 README 也能理解 80-90% 背景；若要做“论文 brainstorm 且可执行”，建议 README + 组会稿 + 你的最新 vocab 统计一起给。
+只给 README 也能理解 80-90% 背景；若要做“论文 brainstorm 且可执行”，建议 README + 组会稿一起给（vocab 关键统计已在本文）。
 
 ## 1.2) 一键统计你当前数据目录里各数据集 vocab 指标（按 demo2 代码口径）
 
@@ -49,6 +49,28 @@ python experiments/draft-demo2/analysis/vocab_stats_extra_datasets.py \
 ```
 
 这个脚本会优先使用 assistant turn（`conversations/messages`），并兼容 `text/response/output/completion` 字段作为 fallback。
+
+## 1.3) 最新实测 vocab 结果（2026-04-23，已跑通）
+
+### A) onlinesd 各训练集 self top32k 覆盖
+
+| dataset | rows | unique_tokens | total_tokens | self_top32k_cov |
+|---|---:|---:|---:|---:|
+| chat | 49,991 | 54,623 | 40,157,685 | 99.6694% |
+| code | 50,000 | 55,024 | 50,892,619 | 99.8086% |
+| commonsense | 50,000 | 41,569 | 37,347,271 | 99.9461% |
+| finance | 50,000 | 54,230 | 40,061,858 | 99.6959% |
+| math | 50,000 | 21,636 | 50,927,481 | 100.0000% |
+| mixed | 49,998 | 62,344 | 43,891,325 | 99.5586% |
+| mix_no_math | 50,000 | 64,079 | 42,113,906 | 99.4446% |
+
+### B) 额外数据集（自动扫描）
+
+| dataset | rows | assistant_like_texts | unique | tokens | top32k_cov |
+|---|---:|---:|---:|---:|---:|
+| sharegpt_train.jsonl | 120,675 | 424,287 | 98,029 | 131,963,983 | 97.4014% |
+
+> 当前日志里仅检测到 `sharegpt_train.jsonl`，未检测到 aurora / sampled 文件。
 
 ---
 
