@@ -1,11 +1,23 @@
-"""α_k analysis for draft-demo2 (plan §7.3).
+"""Per-token accept-rate analysis for draft-demo2.
 
-Loads ./experiments/draft-demo2/results/alpha_k/<train>__<eval>.json files,
-produces:
-  alpha_k_uncond.png  — unconditional α_k decay curves per (train, eval)
-  alpha_k_cond.png    — conditional α_k decay curves (same layout)
-  alpha_k_sanity.csv  — per-cell table comparing theoretical vs bench accept_length
-  bootstrap_ci.png    — per-cell 95% CI error bars on conditional α_k
+Inputs: ./experiments/draft-demo2/results/alpha_k/<train>__<eval>.json
+        (one file per (train, eval) cell, produced by eval_per_token_accept.py)
+
+Outputs (all names are self-describing — no cryptic α_k abbreviations):
+  per_token_accept_rate.png             — MAIN. Per-step top-1 match rate between
+                                           draft.argmax and target.argmax, measured
+                                           on the eval split in .eval() mode.
+                                           This is demo1's `train/acc_k` computed
+                                           correctly (on eval data, post-training,
+                                           seq-parallel TTT).
+  per_token_accept_rate_conditional.png  — Probability the chain is still correct
+                                           at step k given steps 0..k-1 were all
+                                           correct. Used to derive theoretical AL.
+  per_token_accept_rate_95CI.png         — Same conditional curves with 95%
+                                           binomial CI per cell.
+  accept_length_theo_vs_bench.csv        — Per-cell comparison of theoretical AL
+                                           (from conditional curves) vs sglang
+                                           bench accept_length (sanity check).
 
 Usage:
   python experiments/draft-demo2/analysis/alpha_k_analysis.py \\
@@ -24,8 +36,16 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-TRAIN_ORDER = ["chat", "code", "commonsense", "finance", "math", "mixed"]
+TRAIN_ORDER = [
+    "chat", "code", "commonsense", "finance", "math",
+    "mixed", "mix_no_math",
+]
 EVAL_ORDER = ["chat", "code", "commonsense", "finance", "math"]
+
+
+def effective_train_order(cells):
+    present = {t for (t, _e) in cells}
+    return [t for t in TRAIN_ORDER if t in present]
 
 
 def load_alpha_cells(alpha_dir: Path):
@@ -39,11 +59,15 @@ def load_alpha_cells(alpha_dir: Path):
 
 def load_bench_accept_lengths(bench_dir: Path):
     """Re-use build_matrix to read sglang-reported accept_length for each cell."""
-    from build_matrix import build_matrix, load_results  # type: ignore
+    from build_matrix import (  # type: ignore
+        build_matrix, effective_train_order as bench_order, load_results,
+    )
 
-    m = build_matrix(load_results(bench_dir))
+    results = load_results(bench_dir)
+    train_order = bench_order(results)
+    m = build_matrix(results, train_order)
     out = {}
-    for i, t in enumerate(TRAIN_ORDER):
+    for i, t in enumerate(train_order):
         for j, e in enumerate(EVAL_ORDER):
             v = m[i, j]
             if not np.isnan(v):
@@ -51,12 +75,13 @@ def load_bench_accept_lengths(bench_dir: Path):
     return out
 
 
-def plot_alpha_curves(cells, key: str, out_path: Path, title: str):
-    """6 rows × 5 cols small-multiples of α_k decay."""
-    nrows, ncols = len(TRAIN_ORDER), len(EVAL_ORDER)
+def plot_alpha_curves(cells, key: str, out_path: Path, title: str, train_order=None):
+    """N rows × 5 cols small-multiples of α_k decay."""
+    train_order = train_order or effective_train_order(cells)
+    nrows, ncols = len(train_order), len(EVAL_ORDER)
     fig, axes = plt.subplots(nrows, ncols, figsize=(3 * ncols, 2.2 * nrows),
-                             sharex=True, sharey=True)
-    for i, t in enumerate(TRAIN_ORDER):
+                             sharex=True, sharey=True, squeeze=False)
+    for i, t in enumerate(train_order):
         for j, e in enumerate(EVAL_ORDER):
             ax = axes[i, j]
             c = cells.get((t, e))
@@ -97,20 +122,30 @@ def write_sanity_csv(cells, bench_al, out_path: Path):
                         c.get("n_positions")])
 
 
-def plot_bootstrap(cells, out_path: Path, K: int = 7):
+def plot_bootstrap(cells, out_path: Path, K: int = 7, train_order=None):
     """Show cond α_k mean + coarse CI (binomial) per cell as a small-multiples."""
-    nrows, ncols = len(TRAIN_ORDER), len(EVAL_ORDER)
+    train_order = train_order or effective_train_order(cells)
+    nrows, ncols = len(train_order), len(EVAL_ORDER)
     fig, axes = plt.subplots(nrows, ncols, figsize=(3 * ncols, 2.2 * nrows),
-                             sharex=True, sharey=True)
-    for i, t in enumerate(TRAIN_ORDER):
+                             sharex=True, sharey=True, squeeze=False)
+    for i, t in enumerate(train_order):
         for j, e in enumerate(EVAL_ORDER):
             ax = axes[i, j]
             c = cells.get((t, e))
             if c is None:
                 pass
             else:
-                alphas = c["alpha_k_cond"]
-                totals = c["alpha_k_cond_totals"]
+                # Prefer explicit fr_parallel fields (new schema); fall back
+                # to legacy `alpha_k_cond_totals` for backward-compat with
+                # pre-P0/P1 json files (they won't be around anymore in the
+                # current pipeline, but don't crash if encountered).
+                alphas = c.get("alpha_k_cond_fr_parallel") or c.get("alpha_k_cond")
+                totals = (
+                    c.get("alpha_k_cond_fr_parallel_totals")
+                    or c.get("alpha_k_cond_totals")
+                )
+                if alphas is None or totals is None:
+                    alphas, totals = [], []
                 xs, ys, lo, hi = [], [], [], []
                 for k in range(min(K, len(alphas))):
                     a, n = alphas[k], totals[k]
@@ -156,23 +191,37 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
 
     cells = load_alpha_cells(alpha_dir)
-    print(f"loaded {len(cells)} α_k cells from {alpha_dir}")
+    train_order = effective_train_order(cells)
+    print(f"loaded {len(cells)} α_k cells from {alpha_dir}; rows = {train_order}")
 
-    plot_alpha_curves(cells, "alpha_k_uncond",
-                      out_dir / "alpha_k_uncond.png",
-                      "Unconditional α_k decay per (train, eval)")
-    plot_alpha_curves(cells, "alpha_k_cond",
-                      out_dir / "alpha_k_cond.png",
-                      "Conditional α_k decay per (train, eval)")
-    plot_bootstrap(cells, out_dir / "bootstrap_ci.png")
+    plot_alpha_curves(
+        cells, "alpha_k_uncond",
+        out_dir / "per_token_accept_rate.png",
+        "Per-token accept rate (demo1 bug fix)\n"
+        "top-1 match between draft.argmax and target.argmax at TTT step k, "
+        "measured on eval split in .eval() mode",
+        train_order=train_order,
+    )
+    plot_alpha_curves(
+        cells, "alpha_k_cond",
+        out_dir / "per_token_accept_rate_conditional.png",
+        "Conditional per-token accept rate\n"
+        "probability draft is still correct at step k, given steps 0..k-1 were all correct",
+        train_order=train_order,
+    )
+    plot_bootstrap(cells, out_dir / "per_token_accept_rate_95CI.png",
+                   train_order=train_order)
 
     bench_al = load_bench_accept_lengths(bench_dir) if bench_dir.exists() else {}
-    write_sanity_csv(cells, bench_al, out_dir / "alpha_k_sanity.csv")
+    write_sanity_csv(cells, bench_al, out_dir / "accept_length_theo_vs_bench.csv")
 
-    print(f"wrote {out_dir / 'alpha_k_uncond.png'}")
-    print(f"wrote {out_dir / 'alpha_k_cond.png'}")
-    print(f"wrote {out_dir / 'bootstrap_ci.png'}")
-    print(f"wrote {out_dir / 'alpha_k_sanity.csv'}")
+    for name in [
+        "per_token_accept_rate.png",
+        "per_token_accept_rate_conditional.png",
+        "per_token_accept_rate_95CI.png",
+        "accept_length_theo_vs_bench.csv",
+    ]:
+        print(f"wrote {out_dir / name}")
 
 
 if __name__ == "__main__":

@@ -23,7 +23,11 @@ conda activate specforge
 export CUDA_HOME=/usr/local/cuda-12.8
 export PATH=$CUDA_HOME/bin:$PATH
 export HF_ENDPOINT=https://hf-mirror.com
-export HF_HUB_OFFLINE=${HF_HUB_OFFLINE:-0}
+# gpuh2002 can't resolve external DNS (blocks hf-mirror.com). Force offline —
+# all models already in local HF cache from training.
+export HF_HUB_OFFLINE=1
+export HF_DATASETS_OFFLINE=1
+export TRANSFORMERS_OFFLINE=1
 
 cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
 ROOT_DIR=$(pwd)
@@ -34,11 +38,15 @@ OUT_ROOT="./experiments/draft-demo2/results/alpha_k"
 LOG_DIR="./experiments/draft-demo2/logs"
 mkdir -p "$OUT_ROOT" "$LOG_DIR"
 
-TRAIN_DOMAINS=(chat code commonsense finance math mixed)
+TRAIN_DOMAINS=(chat code commonsense finance math mixed mix_no_math)
 EVAL_DOMAINS=(chat code commonsense finance math)
 NUM_GPUS=$(nvidia-smi --query-gpu=name --format=csv,noheader | wc -l)
 
-# Per-domain prompt counts (matches eval split sizes in plan §2.3).
+# Per-domain α_k prompt counts — deliberately fixed to 200 per domain
+# (NOT the full eval-split sizes from plan §2.3 of 200/364/400/200/400) so
+# every α_k cell uses a comparable sample budget. When doing the sanity check
+# against bench accept_length, note that bench uses the full split sizes
+# (200/364/400/200/400) — the two metrics share the first 200 prompts only.
 declare -A NPROMPTS=(
     [chat]=200
     [code]=200
@@ -67,8 +75,28 @@ run_cell() {
     local OUT="${OUT_ROOT}/${TRAIN}__${EVAL}.json"
     local NP=${NPROMPTS[$EVAL]}
 
-    if [[ -f "$OUT" ]]; then
-        echo "[skip] ${TRAIN}→${EVAL} (exists)"
+    # [codex P1 fix] Schema-aware skip: the file must contain all expected
+    # α_k fields from the current eval_per_token_accept.py output contract
+    # AND n_prompts_used > 0. Old/broken jsons from previous bug versions
+    # (missing cond_tf / cond_fr_parallel, or n_prompts_used=0 from
+    # short-circuit runs) are NOT treated as "done" and will be regenerated.
+    if [[ -f "$OUT" ]] && python - <<PY 2>/dev/null
+import json, sys
+try:
+    d = json.load(open("$OUT"))
+    required = [
+        "alpha_k_uncond", "alpha_k_cond_tf", "alpha_k_cond_fr_parallel",
+        "theoretical_accept_length_fr_parallel",
+    ]
+    for k in required:
+        assert k in d, f"missing {k}"
+    assert d.get("n_prompts_used", 0) > 0, "n_prompts_used is 0"
+    sys.exit(0)
+except Exception:
+    sys.exit(1)
+PY
+    then
+        echo "[skip] ${TRAIN}→${EVAL} (schema-valid cache at $OUT)"
         return 0
     fi
 
@@ -88,7 +116,6 @@ run_cell() {
         --num-prompts "$NP" \
         --max-new-tokens 256 \
         --ttt-length 7 \
-        --max-positions-per-prompt 32 \
         --seed 42 \
         --out "$OUT" \
         > "${LOG_DIR}/alpha_${TRAIN}__${EVAL}.log" 2>&1

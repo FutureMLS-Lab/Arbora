@@ -35,12 +35,13 @@ set -euo pipefail
 DOMAIN="${1:-}"
 if [[ -z "$DOMAIN" ]]; then
     echo "Usage: sbatch $0 <domain>"
-    echo "  <domain> ∈ {chat, code, commonsense, finance, math, mixed}"
+    echo "  <domain> ∈ {chat, code, commonsense, finance, math, mixed, mix_no_math}"
+    echo "  (mix_no_math is the ablation — see README §ablation)"
     exit 1
 fi
 
 case "$DOMAIN" in
-    chat|code|commonsense|finance|math|mixed) ;;
+    chat|code|commonsense|finance|math|mixed|mix_no_math) ;;
     *) echo "ERROR: unknown domain '$DOMAIN'"; exit 1 ;;
 esac
 
@@ -59,7 +60,16 @@ export TORCHINDUCTOR_CACHE_DIR=./cache/compiled_kernels
 cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
 
 # --- Paths --------------------------------------------------------------------
-TRAIN_DATA="./cache/dataset/onlinesd_${DOMAIN}_50k.jsonl"
+# Prefer the _with_resp jsonl (produced by generate_responses.sh full) — the
+# original 50K.jsonl is prompt-only and causes loss=0 (see git log c86d1d9..).
+# Fall back to the original only if _with_resp is missing, so this script stays
+# usable if upstream fills in responses some other day.
+TRAIN_DATA="./cache/dataset/onlinesd_${DOMAIN}_50k_with_resp.jsonl"
+if [[ ! -f "$TRAIN_DATA" ]]; then
+    echo "WARN: $TRAIN_DATA missing — falling back to prompt-only jsonl."
+    echo "      loss will be 0 unless upstream added assistant turns."
+    TRAIN_DATA="./cache/dataset/onlinesd_${DOMAIN}_50k.jsonl"
+fi
 OUTPUT_DIR="./experiments/draft-demo2/checkpoints/${DOMAIN}"
 LOG_DIR="./experiments/draft-demo2/logs"
 mkdir -p "$LOG_DIR" "$OUTPUT_DIR"
@@ -95,7 +105,6 @@ torchrun --standalone --nproc_per_node 8 scripts/train_eagle3.py \
     --ttt-length 7 \
     --chat-template qwen \
     --cache-dir ./cache \
-    --cache-key "onlinesd_${DOMAIN}_50k" \
     --embedding-key model.embed_tokens.weight \
     --tp-size 1 \
     --target-model-backend sglang \
