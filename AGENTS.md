@@ -1,0 +1,298 @@
+# AGENTS.md — SpecForge 服务器环境与操作手册
+
+本文给"接手 SpecForge 仓库的其他实验/项目"做参考，整理自 `experiments/draft-demo1/` 与 `experiments/draft-demo2/` 的实战配置。**所有路径、节点名、参数都是仓库里脚本验证过的真实值**，可直接 copy。
+
+---
+
+## 1. 集群与硬件
+
+| 项 | 值 |
+|---|---|
+| 调度器 | SLURM |
+| Account | `hmt03` |
+| Partition | `h200` |
+| 训练节点 | `gpuh2001`（demo2 训练默认） / `gpuh2002`（demo1 训练 + 所有 bench/α_k） |
+| 单节点 GPU | 8 × H200（每卡 ~141GB 显存） |
+| CPU / Mem | `--cpus-per-task=192`，`--mem=1900G` |
+| 项目根目录 | `/data/home/chuyi2024/rw/speculative-decoding/SpecForge` |
+| Conda | `/data/home/chuyi2024/miniconda3`，环境名 `specforge` |
+| CUDA | `/usr/local/cuda-12.8` |
+
+> **关键差异**：`gpuh2002` **没有出网 DNS**，访问不到 `hf-mirror.com`；compute 节点上的脚本必须强制 HF 离线。`gpuh2001` 与 login 节点能走 HF 镜像。
+
+---
+
+## 2. SLURM 头部模板
+
+所有 sbatch 脚本统一用下面这套头部（按用途调 `--time` 与 `--gres`）：
+
+```bash
+#!/bin/bash
+#SBATCH --job-name=<your-job>
+#SBATCH --account=hmt03
+#SBATCH --partition=h200
+#SBATCH --nodes=1
+#SBATCH --nodelist=gpuh2002          # 训练可改 gpuh2001；要让 SLURM 自选就删这行
+#SBATCH --gres=gpu:8                 # α_k / bench 用 8；prepare_vocab 之类用 1
+#SBATCH --cpus-per-task=192
+#SBATCH --mem=1900G
+#SBATCH --time=12:00:00
+#SBATCH --output=experiments/<exp>/logs/<name>_%j.log
+#SBATCH --error=experiments/<exp>/logs/<name>_%j.log
+```
+
+经验时长：训练 50K × 6 epoch ≈ 2.3h / domain；ShareGPT 120K × 6 epoch ≈ 5–6h；bench matrix（30 cell）≈ 1.5h；bench all-ckpts（180 cell）≈ 3.5h；α_k（30 cell）≈ 2.7h。
+
+---
+
+## 3. 环境激活（脚本头里固定写）
+
+### 训练节点（gpuh2001 或登录节点能联网时）
+
+```bash
+eval "$(/data/home/chuyi2024/miniconda3/bin/conda shell.bash hook)"
+conda activate specforge
+export CUDA_HOME=/usr/local/cuda-12.8
+export PATH=$CUDA_HOME/bin:$PATH
+export HF_ENDPOINT=https://hf-mirror.com         # 走国内镜像
+export HF_HUB_OFFLINE=${HF_HUB_OFFLINE:-0}       # 缓存命中后可设 1
+export NCCL_IB_DISABLE=0
+export NCCL_NET_GDR_LEVEL=5
+export NCCL_P2P_LEVEL=NVL
+export TORCHINDUCTOR_CACHE_DIR=./cache/compiled_kernels
+cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
+```
+
+### Bench / α_k 节点（gpuh2002，必须全离线）
+
+```bash
+eval "$(/data/home/chuyi2024/miniconda3/bin/conda shell.bash hook)"
+conda activate specforge
+export CUDA_HOME=/usr/local/cuda-12.8
+export PATH=$CUDA_HOME/bin:$PATH
+export HF_ENDPOINT=https://hf-mirror.com   # 兜底，但下面三个 offline 才是关键
+export HF_HUB_OFFLINE=1
+export HF_DATASETS_OFFLINE=1
+export TRANSFORMERS_OFFLINE=1
+cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
+```
+
+> 模型/数据集预先在能联网的节点上预热到 `~/.cache/huggingface` 或仓库里的 `./cache/`，gpuh2002 才能读到。
+
+---
+
+## 4. 目录约定
+
+```text
+SpecForge/
+├── cache/
+│   ├── dataset/                    # 训练/eval jsonl 都放这里
+│   │   ├── sharegpt_train.jsonl                  # demo1 用
+│   │   ├── onlinesd_<domain>_50k.jsonl           # demo2 prompt-only
+│   │   ├── onlinesd_<domain>_50k_with_resp.jsonl # demo2 训练真用这份
+│   │   └── onlinesd_eval_<domain>.jsonl          # demo2 eval split
+│   ├── bench_data/                 # mtbench / gsm8k / math500 缓存
+│   └── compiled_kernels/           # TorchInductor cache
+├── configs/
+│   └── qwen3-4b-eagle3.json        # draft 模型架构配置
+├── scripts/
+│   └── train_eagle3.py             # 通用训练入口
+├── benchmarks/
+│   └── bench_eagle3.py             # 通用 bench 入口
+└── experiments/<exp_name>/
+    ├── train.sh                    # sbatch 训练脚本
+    ├── bench_*.sh                  # sbatch bench 脚本
+    ├── analysis/                   # 出图 / 解析脚本
+    ├── checkpoints/<domain>/epoch_<e>_step_<s>/   # SpecForge 写出格式
+    ├── results/                    # bench / α_k 输出 jsonl
+    ├── figures/                    # 出图
+    └── logs/                       # SLURM stdout/stderr
+```
+
+> SpecForge 的 ckpt 命名是 `epoch_<e>_step_<s>/`，**不要硬编码 step**；统一用 `ls -d epoch_*_step_* | sort -V | tail -1` 取最后一个。
+
+---
+
+## 5. 训练（基于 demo1 / demo2 实测稳定的一组超参）
+
+```bash
+torchrun --standalone --nproc_per_node 8 scripts/train_eagle3.py \
+    --target-model-path Qwen/Qwen3-4B \
+    --draft-model-config ./configs/qwen3-4b-eagle3.json \
+    --train-data-path "$TRAIN_DATA" \
+    --output-dir "$OUTPUT_DIR" \
+    --num-epochs 6 \
+    --batch-size 2 \                  # 8 卡 × 2 = effective BS 16
+    --learning-rate 1e-4 \            # 与 BS=16 配套（BS=8 时用 5e-5）
+    --weight-decay 0.01 \             # demo1 之后必加，避免过拟合
+    --max-length 4096 \
+    --warmup-ratio 0.03 \
+    --max-grad-norm 0.5 \
+    --ttt-length 7 \
+    --chat-template qwen \
+    --cache-dir ./cache \
+    --embedding-key model.embed_tokens.weight \
+    --tp-size 1 \
+    --target-model-backend sglang \
+    --build-dataset-num-proc 64 \
+    --dataloader-num-workers 4 \
+    --dist-timeout 60 \
+    --log-interval 50 \
+    --save-interval 3125 \            # 50K × 6 epoch 时 = 1 ckpt/epoch
+    --seed 42 \
+    --report-to tensorboard           # 必加！demo1 用 none 把 acc_0~acc_6 漏掉了
+```
+
+**经验**：
+- `effective BS = batch_size × num_gpus`，LR 与 BS 线性同比缩放。
+- `save-interval` 按 "1 ckpt / epoch" 来设：`steps_per_epoch = N // effective_BS`。
+- `--report-to tensorboard` **必须开**，否则 tqdm 会覆盖逐 token acc。
+- `--seed 42` 用于消融对照，必须固定。
+
+---
+
+## 6. Benchmark（speculative decoding 实测 accept length）
+
+```bash
+CUDA_VISIBLE_DEVICES=$GPU \
+python benchmarks/bench_eagle3.py \
+    --model-path Qwen/Qwen3-4B \
+    --speculative-draft-model-path "$CKPT_DIR" \
+    --speculative-algorithm EAGLE3 \
+    --speculative-num-steps 3 \
+    --speculative-eagle-topk 1 \           # 链式优于树形（topk>1 accept length 反降）
+    --speculative-num-draft-tokens 4 \
+    --dtype bfloat16 \
+    --port $((31000 + GPU)) \              # 多 GPU 并行时端口必须分开
+    --tp-size 1 \
+    --config-list "1,3,1,4" \              # BS,steps,topk,draft_tokens
+    --benchmark-list mtbench gsm8k math500 \
+    --output-dir "$RESULTS_DIR" \
+    --name "$TAG"
+```
+
+要 baseline（target-only）就把 `--config-list` 设成 `"1,0,0,0"`，**只需在任一 ckpt 上跑一次**，结果与 draft ckpt 无关。
+
+**8 卡并行 wave 模式**（参考 `bench_all_ckpts.sh`）：
+```bash
+PIDS=()
+for g in $(seq 0 7); do
+    bench_one $g "${CKPTS[$((i+g))]}" &
+    PIDS+=($!)
+done
+for pid in "${PIDS[@]}"; do wait "$pid" || true; done
+```
+
+> bench 不要 `set -e`+裸 wait — 任一 ckpt 挂了会把整波拽掉。用 `wait pid || true` 兜底，并把失败 cell 写进 `failures.log`。
+
+---
+
+## 7. α_k offline 测量（per-token accept rate）
+
+`bench_eagle3.py` 给的是 accept_length；要看逐 token α_k 必须额外跑：
+
+```bash
+torchrun --standalone --nproc_per_node 1 --master_port $((29500+GPU)) \
+    experiments/<exp>/analysis/eval_per_token_accept.py \
+    --target Qwen/Qwen3-4B \
+    --draft "$CKPT" \
+    --eval-jsonl "./cache/dataset/onlinesd_eval_${EVAL}.jsonl" \
+    --train-domain "$TRAIN" \
+    --eval-domain "$EVAL" \
+    --num-prompts 200 \
+    --max-new-tokens 256 \
+    --ttt-length 7 \
+    --seed 42 \
+    --out "results/alpha_k/${TRAIN}__${EVAL}.json"
+```
+
+**坑**：`HFEagle3TargetModel.from_pretrained` 内部调 `get_tp_group()`，**必须** `torchrun` 起，不能裸 `python`。每个并行进程要不同 `--master_port`。
+
+---
+
+## 8. 单一 domain demo（demo1 风格）端到端
+
+```bash
+sbatch experiments/<exp>/train.sh
+squeue -u $USER
+tail -f experiments/<exp>/logs/train_*.log
+sbatch experiments/<exp>/bench_all.sh        # 训练完后或排依赖也行
+python experiments/<exp>/analysis/parse_train_acc.py logs/train_<jid>.log
+python experiments/<exp>/analysis/compare_results.py results/
+python experiments/<exp>/analysis/visualize_results.py results/
+```
+
+## 9. 多 domain matrix（demo2 风格）端到端
+
+```bash
+# 1) 数据：登录节点拉 prompt-only jsonl
+python experiments/<exp>/prepare_data.py
+bash   experiments/<exp>/preflight.sh             # 无 GPU 数据完整性检查
+
+# 2) 补 assistant response（必须！prompt-only 训练 loss 会全 0）
+sbatch experiments/<exp>/generate_responses.sh full   # ~56 min
+
+# 3) 训练 6/7 个 domain
+for d in chat code commonsense finance math mixed; do
+    sbatch experiments/<exp>/train.sh "$d"
+done
+
+# 4) bench
+sbatch experiments/<exp>/bench_matrix.sh        # 6×5 final ckpt
+sbatch experiments/<exp>/bench_all_ckpts.sh     # 6×6×5 收敛曲线
+
+# 5) α_k
+sbatch experiments/<exp>/eval_alpha.sh
+
+# 6) 出图
+python experiments/<exp>/analysis/build_matrix.py        results/matrix --out figures/matrix.png --csv figures/matrix.csv
+python experiments/<exp>/analysis/diag_vs_offdiag.py     results/matrix --out-dir figures
+python experiments/<exp>/analysis/convergence_curves.py  results/matrix-all --out-dir figures
+python experiments/<exp>/analysis/alpha_k_analysis.py    results/alpha_k --bench-dir results/matrix --out-dir figures
+python experiments/<exp>/analysis/vocab_coverage_matrix.py --alpha-dir results/alpha_k --bench-dir results/matrix --out-dir figures
+```
+
+---
+
+## 10. 常见事故与排查
+
+| 症状 | 根因 / 修法 |
+|---|---|
+| 训练 `acc=0`、`loss=0` | jsonl 是 prompt-only，缺 assistant turn → 先跑 `generate_responses.sh full` |
+| bench `accept_length ≈ 1.0` | ckpt 没训好或加载失败 → `grep WARN logs/bench_*.log` |
+| α_k cell 秒挂 | gpuh2002 DNS 抽风访问不到 HF → 确认三个 `*_OFFLINE=1` 都设了 |
+| 模型 / 数据找不到 | gpuh2002 没出网 → 先在登录节点用镜像预热 `~/.cache/huggingface` |
+| analysis 脚本卡 HEAD 请求 | login 节点 DNS 抽风 → `HF_HUB_OFFLINE=1 python ...` 跳过探测 |
+| 某 ckpt step 数对不上 | 不要硬编码 step；统一 `ls epoch_*_step_* \| sort -V \| tail -1` |
+| `sbatch --wrap` job 永久 PD，`Command=(null)` | SLURM 僵尸 job：上游 `--dependency` 被 cancel → `scancel` 整条断链 + 手工执行 wrap 内动作 + 重新无依赖 sbatch |
+| `set -euo pipefail` 下一个 cell 挂掉整波退出 | 改成 `if python ...; then ... else 记录失败 fi`，`wait $pid \|\| true` |
+| port 冲突 | bench/α_k 多进程必须 `--port $((31000+GPU))` / `--master_port $((29500+GPU))` |
+
+---
+
+## 11. 提交前 checklist
+
+1. `sbatch` 脚本头里 `--account=hmt03 --partition=h200` 都写了。
+2. compute 节点（gpuh2002）脚本三个 `*_OFFLINE=1` 都设了；登录/gpuh2001 上的脚本只设 `HF_ENDPOINT`。
+3. `cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge` 写在脚本里（绝对路径，避免被 sbatch cwd 影响）。
+4. 训练参数：`--seed 42`、`--report-to tensorboard`、`--weight-decay 0.01` 都写了。
+5. 不硬编码 ckpt step；用 `find_final_ckpt()` 取最后一个 `epoch_*_step_*`。
+6. log 写到 `experiments/<exp>/logs/`，`mkdir -p` 在脚本里做。
+7. 跑大任务前先做 preflight（无 GPU 数据检查）+ smoke run（5K × 3 epoch ~15 min 验证 acc 非零）。
+8. 训练开跑前 30 分钟必须人工 `grep "acc=" logs/train_*.log` 确认 acc 非零。
+
+---
+
+## 12. 关键文件速查
+
+| 用途 | 参考脚本 |
+|---|---|
+| 单 domain SLURM 训练（demo1 / sharegpt）| `experiments/draft-demo1/train.sh` |
+| 单 domain SLURM 训练（demo2 / onlinesd）| `experiments/draft-demo2/train.sh` |
+| 多 domain bench 矩阵 | `experiments/draft-demo2/bench_matrix.sh` |
+| 全 ckpt 收敛曲线 bench | `experiments/draft-demo2/bench_all_ckpts.sh` |
+| α_k offline 测量 | `experiments/draft-demo2/eval_alpha.sh` |
+| 数据补 assistant turn | `experiments/draft-demo2/generate_responses.sh` |
+| 共享 vocab mapping（消除 vocab 混杂）| `experiments/draft-demo2/prepare_shared_vocab_mapping.sh` |
+| 无 GPU 数据完整性检查 | `experiments/draft-demo2/preflight.sh` |
+| Smoke 训练（5K × 3ep 验证 pipeline）| `experiments/draft-demo2/train_smoke.sh` |
