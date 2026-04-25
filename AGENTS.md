@@ -1,8 +1,17 @@
-# AGENTS.md — SpecForge 服务器环境与操作手册
+# AGENTS.md — 集群实验工程与 AI Agent 操作通用手册
 
-本文给"接手 SpecForge 仓库的其他实验/项目"做参考，整理自 `experiments/draft-demo1/` 与 `experiments/draft-demo2/` 的实战配置。**所有路径、节点名、参数都是仓库里脚本验证过的真实值**，可直接 copy。
+本文件分四部分：
+
+- **Part A（§1–§3）**：hmt03 集群上**任何**深度学习项目都通用的基础设施模板（SLURM、conda、CUDA、网络、NCCL、目录约定）。新项目直接复用，不必重写。
+- **Part B（§4–§12）**：以 **SpecForge** (`experiments/draft-demo1/`、`experiments/draft-demo2/`) 为**已落地的具体实例**填充的训练 / bench / 评估命令、事故表和文件速查。所有路径、节点名、参数都是本仓库脚本验证过的真实值。**接入新项目（如 Aurora）时，本部分的命令需要按新项目重写；但目录组织、wave 分发、preflight+smoke 等模式可以照搬**。
+- **Part C（§13）**：AI Agent（Claude Code / Codex / Cursor 等）在本仓库执行多步任务时的元规则。**完全跨项目通用**，新项目接入时一字不改。
+- **Part D（§14）**：新项目接入流程模板 + Aurora 的 onboarding stub。要做的下一步实验在这里追加。
 
 ---
+
+# Part A — 集群基础设施（通用，跨项目复用）
+
+> 以下 §1–§3 是 hmt03 集群本身的属性，与具体项目无关。新项目接入时直接抄用，**只需要把 `cd <project_root>` 与 `conda activate <env>` 两处替换为新项目自己的值**。
 
 ## 1. 集群与硬件
 
@@ -14,9 +23,9 @@
 | 训练节点 | `gpuh2001`（demo2 训练默认） / `gpuh2002`（demo1 训练 + 所有 bench/α_k） |
 | 单节点 GPU | 8 × H200（每卡 ~141GB 显存） |
 | CPU / Mem | `--cpus-per-task=192`，`--mem=1900G` |
-| 项目根目录 | `/data/home/chuyi2024/rw/speculative-decoding/SpecForge` |
-| Conda | `/data/home/chuyi2024/miniconda3`，环境名 `specforge` |
+| Conda 安装位置 | `/data/home/chuyi2024/miniconda3`（项目无关，env 名各项目自定）|
 | CUDA | `/usr/local/cuda-12.8` |
+| 项目根目录约定 | `/data/home/<user>/rw/<sub>/<project>`（SpecForge: `.../speculative-decoding/SpecForge`；Aurora: 见 §14.2 待填）|
 
 > **关键差异**：`gpuh2002` **没有出网 DNS**，访问不到 `hf-mirror.com`；compute 节点上的脚本必须强制 HF 离线。`gpuh2001` 与 login 节点能走 HF 镜像。
 
@@ -80,6 +89,10 @@ cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
 > 模型/数据集预先在能联网的节点上预热到 `~/.cache/huggingface` 或仓库里的 `./cache/`，gpuh2002 才能读到。
 
 ---
+
+# Part B — 项目实例：SpecForge（draft-demo1 / draft-demo2）
+
+> 以下 §4–§12 是 SpecForge 这一具体项目的训练 / bench / α_k 命令与事故表。**接入新项目时，整段需要按新项目重写**（命令、参数、数据路径、bench 工具都不一样）。但**模式**可以照抄：目录树骨架、`find_final_ckpt()` 取最新 ckpt、wave 8 卡分发、preflight+smoke 两阶段验证、SLURM 僵尸 job 修复——这些通用模式新项目继续用。
 
 ## 4. 目录约定
 
@@ -299,6 +312,10 @@ python experiments/<exp>/analysis/vocab_coverage_matrix.py --alpha-dir results/a
 
 ---
 
+# Part C — AI Agent 操作纪律（通用，跨项目一字不改）
+
+> §13 完整套用到任何在本集群上工作的 AI agent（Claude Code / Codex / Cursor / Aider 等），新项目接入时**禁止改动这一部分**。如确需新增规则，应在原仓库（`ryanw0608/specforge-1`）改完后，所有 downstream 项目同步拉取。
+
 ## 13. AI Agent 在本仓库的操作纪律
 
 > 本节面向 Claude Code / Codex / Cursor 等 AI 助手在本仓库执行多步任务时的元规则。规则均提炼自本仓库实测的失败案例（包括本文件的诞生过程），每条都有可追的事故根因。
@@ -386,4 +403,90 @@ python experiments/<exp>/analysis/vocab_coverage_matrix.py --alpha-dir results/a
 > 总结一句：**质量不来自"试图一次写完"，质量来自"结构先于内容、工具先于对话、增量先于一气呵成"。** 这三条不冲突，而且彼此强化。
 >
 > **反向自检**：如果遵守本节规则导致输出**变短、变浅、变粗、跳过推理或校对**，那就是**误用了规则**，立刻回退到原写法。本节只优化"产出形式与传输通道"，**绝不与"思考深度、信息密度、校对严谨度"做任何交易**——发现自己在做这种交易，就是 misapplying，停手回退。
+
+---
+
+# Part D — 新项目接入流程（含 Aurora stub）
+
+## 14. 接入新项目的标准流程
+
+新项目（任何深度学习训练 / 推理框架）第一次在 hmt03 集群上落地时，按下面步骤：
+
+### 14.1 Onboarding 必答清单
+
+**每一项都要有具体答案**；缺任何一项就不算 ready，不能进入全量训练。先在登录节点把答案写完整，再开始动手写脚本。
+
+| # | 项 | 你的答案 | 备注 |
+|---|---|---|---|
+| 1 | 项目名 + GitHub URL | _填_ | |
+| 2 | 一句话用途 | _填_ | 训练什么 / 推理什么 / 输出什么 |
+| 3 | 项目根（绝对路径）| _填_ | 推荐 `/data/home/<user>/rw/<sub>/<project>` |
+| 4 | Conda env 名 | _填_ | 一项目一 env，避免依赖污染 |
+| 5 | Python / PyTorch / CUDA 版本 | _填_ | 锁定可复现 |
+| 6 | 训练入口脚本（相对项目根）| _填_ | 例如 `scripts/train.py` |
+| 7 | 训练必填参数 | _填_ | data path / output dir / epochs / BS / lr / seed / 精度 / log dest |
+| 8 | 评估入口脚本 | _填_ | |
+| 9 | 评估指标定义 | _填_ | 量化定义"什么是好"、"什么是差" |
+| 10 | 数据来源与格式 | _填_ | HF / 本地 / 自有 cache；jsonl / NetCDF / Zarr / parquet |
+| 11 | 数据是否需要预处理 | _填_ | 例如 SpecForge 的 `generate_responses.sh` 补 assistant turn |
+| 12 | Checkpoint 命名规则 | _填_ | 用于 `find_final_ckpt()`；务必按目录排序取最新，**不要硬编码 step** |
+| 13 | 分布式协议 | _填_ | torchrun / deepspeed / accelerate / FSDP / horovod / ... |
+| 14 | 是否依赖 HF Hub | _填_ | 依赖则需先在登录节点预热 cache，gpuh2002 离线模式才能命中 |
+| 15 | 单 run 经验时长 | _填_ | 用于 `--time` 估算与 sbatch 时长设置 |
+
+### 14.2 Aurora（待接入，stub）
+
+- repo: <https://github.com/microsoft/aurora>
+- 用途：Foundation model for Earth System Forecasting（天气 / 气候建模）
+- 状态：**未接入**——本节是占位 + 接入预案，下一步动手时填实
+
+接入时与 SpecForge 的预期差异（用于提前规划）：
+
+| 维度 | SpecForge | Aurora（预期）|
+|---|---|---|
+| 模型类型 | LLM speculative decoding（draft + target）| Earth System foundation model（端到端预测）|
+| 数据格式 | jsonl 对话（`conversations` schema）| 大概率 NetCDF / Zarr / HDF5（多变量时空网格）|
+| 数据 IO | 文本 tokenize，CPU bound 后变 GPU bound | 多变量大文件 reader，**I/O bound**，可能要 prefetch / async loader 优化 |
+| 评估指标 | accept length / α_k / speedup | RMSE / ACC / CRPS / 时空一致性 / 极端事件命中 |
+| HF 依赖 | 强（target = Qwen3-4B 走 HF cache）| 可能弱或无（Aurora 自己发 checkpoint，不一定走 HF） |
+| 推理时延敏感性 | 高（speculative 加速本身就是目的）| 低（离线推理为主，关注精度与稳定性）|
+| 训练目标 | next-token + soft cross-entropy（teacher distillation）| 大概率 next-step 多变量回归（MSE / huber / weighted CRPS）|
+| 数据集大小级别 | jsonl 50K~120K 行（GB 级）| ERA5 等可达 TB 级，存储与读取策略要重新设计 |
+
+接入时**直接复用**（不需要重写）：
+
+- Part A 全部（§1–§3：SLURM 模板 / conda 模板 / NCCL / 离线模式）
+- Part C 全部（§13：AI agent 操作纪律）
+- "preflight + smoke" 两阶段验证范式（§9 / §11.7）
+- "wave 8 卡分发" 模板（§6）
+- "ckpt 命名按目录排序取最新，不硬编码 step" 原则（§4 / §11.5）
+- SLURM 僵尸 job 修复套路（§10）
+
+接入时**必须重写**（按 Aurora 实际情况）：
+
+- §4 目录树（按 Aurora repo 实际结构 + 实验产出物结构）
+- §5 训练命令（按 Aurora 训练入口 + 它的 dataloader / optimizer / scheduler 选项）
+- §6 / §7 评估命令（Aurora 没有 bench_eagle3 / α_k 概念，按它的 forecast & verify 接口写）
+- §10 事故表（去掉 SpecForge 特有：`prompt-only loss=0`、`vocab mapping`、`accept_length≈1`；加 Aurora 特有：可能的 NetCDF 读卡顿、grid resolution mismatch、归一化失配等）
+- §12 关键文件速查（重新指向 Aurora 自己的训练 / 评估 / 数据准备脚本）
+
+### 14.3 推荐落地步骤（Aurora 或任何新项目）
+
+1. **复制 AGENTS.md 到新项目 repo 根**，把 `# AGENTS.md ...` 标题留作通用名，不要换成项目专名（这样跨项目可以 diff 同步 Part A/C）。
+2. **填 §14.1 onboarding 清单**：登录节点上文字落地，未填完不动手。
+3. **基于清单答案重写 Part B**：先写 §4 目录树（创建 `experiments/<exp>/{logs,results,figures,checkpoints,analysis}/`），再写 §5 训练命令（按入口脚本 + 必填参数），再写 §6 / §7 评估命令。
+4. **写 preflight 脚本**（无 GPU，~10s 数据完整性检查）+ smoke 训练脚本（小数据 / 短时长，~15min 验证 pipeline 连通），跑通它们后才允许跑全量。
+5. **全量开跑后 30 分钟内人工检查**：grep loss / metric 看是否非零、是否在合理量级。任何异常立刻 cancel，不要让坏 run 烧 GPU 时长。
+6. **回填 §10 事故表**：每次踩坑写一行进事故表（症状 + 根因 + 修法），避免下次重复踩。
+7. **每次大变更 commit + push**：参照 §13.7（写完即提交）。
+
+### 14.4 Aurora 接入时优先要确认的 3 个问题
+
+下次开 Aurora session 时，先查清楚下面三件事，再动手写脚本：
+
+1. **Aurora 的 checkpoint 是否走 HF Hub？** 若走，登录节点先 `huggingface-cli download` 预热到 `~/.cache/huggingface`；若不走，确认下载脚本在 gpuh2002 上是否可达（多半要在 gpuh2001 / 登录节点先拉好）。
+2. **训练数据有多大、什么格式？** ERA5 全量是 TB 级别，要先确认是用预切片小集合 demo 还是全量；如果是 NetCDF，确认 `xarray` / `netCDF4` / `zarr` 是否在 conda env 里、能否多 worker 读。
+3. **Aurora 自带的 evaluation harness 长什么样？** 看 repo 里是否有官方 evaluation 脚本（类似 SpecForge 的 `bench_eagle3.py`），优先用官方再 wrap，不要自己造轮子。
+
+确认完这三个后，§14.1 清单的 15 项基本能填齐，可以正式动手。
 
