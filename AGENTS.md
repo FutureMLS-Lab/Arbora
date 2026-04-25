@@ -296,3 +296,65 @@ python experiments/<exp>/analysis/vocab_coverage_matrix.py --alpha-dir results/a
 | 共享 vocab mapping（消除 vocab 混杂）| `experiments/draft-demo2/prepare_shared_vocab_mapping.sh` |
 | 无 GPU 数据完整性检查 | `experiments/draft-demo2/preflight.sh` |
 | Smoke 训练（5K × 3ep 验证 pipeline）| `experiments/draft-demo2/train_smoke.sh` |
+
+---
+
+## 13. AI Agent 在本仓库的操作纪律
+
+> 本节面向 Claude Code / Codex / Cursor 等 AI 助手在本仓库执行多步任务时的元规则。规则不是为了"省事"或"少思考"，恰恰相反——它们是**在大 context、长产出场景下保住输出质量与连贯性**的前提条件。规则均提炼自本仓库实测的失败案例（包括本文件的诞生过程），每条都有可追的事故根因。
+
+### 13.1 长内容（≥ 100 行的 md / 代码 / 配置）必须经工具参数落盘，不走对话正文
+
+把整篇内容塞进 `Write` 的 `content` 参数或 `Edit` 的 `new_string` 提交，不要在 assistant user-visible text 里把正文逐 token 流式吐出来。
+- 原理：tool call 参数是**一次性序列化提交**，不存在生成中途的 idle 窗口；user-visible 长正文是流式 token，任意一段较长 thinking 或停顿都可能被判 stream idle、连接中断、partial response 被截断。
+- 质量影响：**正向**——工具参数提交意味着内容在落盘时已经完整成型，不会因为中断而留半成品；user 也不会被巨长的对话块淹没，更聚焦关键决策。
+- 适用：md 文档、长 patch、sbatch / shell 脚本、json/yaml 配置。
+- 不适用：给 user 的简短总结、决策说明、状态更新——这些就该走对话正文。
+
+### 13.2 大 context + 长 thinking + 长正文是"三毒"，绝不能同时叠加
+
+读了 10+ 文件后，下一步只允许从下面两条选一：
+1. **立刻进 tool call**（Read / Write / Bash / Edit），让 token 流持续输出；
+2. **先用 1–3 句话把骨架 commit 出来**（章节列表 / 函数签名 / 数据流图），再开始填充正文。把"思考"显式落到 token 流里，避免 hidden thinking 阶段超时。
+- 反面教材：本文件第一次和第二次生成时，都走了"读够 14 个文件 → 长 thinking → 紧接着输出 ~300 行 markdown"的路径，两次都被 stream idle 截断。第三次把 thinking 压成"已经摸清了，开始写"一句话 + 直接进 Write，才一次过。
+- 质量影响：**正向**——预先 commit 骨架本来就是长文档/复杂代码的高质量写法；规则只是把"做事顺序"摆正。
+
+### 13.3 调研类任务及早收口
+
+读到第 6–8 个文件时主动评估：剩下的信息是否还在带来 marginal value？
+- 经验线：单任务调研 file read 超过 ~8 次仍未动手，**大概率是在过度收集**。继续读不是在变 thorough，而是在让 context 继续膨胀，挤压后续生成预算。
+- 解法：要么 commit 当前结论开始动手，要么把还需要查的子问题派给 `Agent` 子代理（`subagent_type=Explore` 或 `general-purpose`），让子代理在隔离 context 里读完后只回主对话**摘要**，不污染主 context。
+- 质量影响：**正向**——主 context 越干净，后续生成的连贯性和准确性越高。"Reading more" ≠ "knowing more"。
+
+### 13.4 超长产出（≥ 1000 行级）拆成 Write 骨架 + 多次 Edit 填充
+
+单次 ~300 行 markdown 一次 Write 是安全的；但 1000 行以上的代码 / 配置 / 文档建议：
+1. `Write` 出空骨架（空函数体、章节标题、TODO 占位）；
+2. 用多次 `Edit` 逐段填实，每次 Edit 只动一段 / 一个函数。
+- 每次 tool call 都是一个 idle 计时器重置点，也是一个独立的 review / 重试单元。
+- 质量影响：**正向**——分段填充天然支持局部反复打磨，比一次性"屏蔽外界压一气写完"质量更高、更易自审。
+
+### 13.5 重试时必须换策略，不要原样重发
+
+如果一次 stream idle / partial response 失败：第二次**改路径**，不要把同一段长 prefix + 长正文再喂一次。
+- 错的做法：用户喊"继续啊"→ 把刚才那段还没吐完的正文重头开始再吐 → 大概率挂在同一处。
+- 对的做法：把前言压到 0–1 句，正文搬进工具参数提交（13.1），或骨架优先（13.2 / 13.4）。
+- 本文件的事故链就是反例：前两次都是同样路径触发同样失败，第三次显式换路径才一次过。重试不是"再试一遍"，是**找出这一次失败的局部最优解**。
+
+### 13.6 工具调用的并行 / 串行判断
+
+- **可并行**：彼此无数据依赖的 Read / Bash / Search → 同一条 message 里多个 tool 块并发。
+- **必串行**：后一步参数依赖前一步输出（比如先 `ls epoch_*` 再 `cp $LAST ...`）。
+- 这条不是性能优化，是**减少不必要的 round-trip 等待**，等于减少 idle 时间。
+
+### 13.7 写完即提交，不要把"已完成的工作"留在内存里
+
+文档/代码写完应**立即** `git add && git commit`，不要拖到下一轮交互。
+- 原因：下一轮的 context、thinking、tool 失败都可能丢上一轮的产出（即便文件已落盘，session 状态可能丢失）；commit 是工作成果的真正持久化点。
+- 本仓库示例：本文件写完后立即 commit + push 到 `claude/create-agents-documentation-XbQNE`，而不是等"用户说没问题再 commit"——后者会让任何中间事故都需要重做。
+- 例外：用户明确说"先看看"或仍在迭代设计阶段，则不 commit。
+
+---
+
+> 总结一句：**质量不来自"试图一次写完"，质量来自"结构先于内容、工具先于对话、增量先于一气呵成"。** 这三条不冲突，而且彼此强化。
+
