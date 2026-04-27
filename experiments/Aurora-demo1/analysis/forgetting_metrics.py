@@ -6,15 +6,20 @@ where traffic was D in round R. Within each segment, compute:
 
   - peak_R: max AL on D's eval (frozen bench) during this round
   - end_R:  AL on D's eval at the last snapshot inside this segment
-  - drop_R_to_next_D: AL on D's eval right at the start of D's next visit,
-                     measuring how much was forgotten while training on other domains
 
-Final summary:
-  - forgetting[D] = peak_round1 - return_round2  (positive = forgetting)
-  - recovery[D]   = peak_round2 - return_round2  (positive = re-learned)
-  - vs_baseline[D] = max(peak_round1, peak_round2) - baseline_static_AL[D]
+Final summary (per domain):
+  - forgetting[D]      = peak_round1 - return_round2  (positive = forgetting)
+  - recovery[D]        = peak_round2 - return_round2  (positive = re-learned)
+  - vs_baseline_round1[D]   = end_round1 - baseline_round1_AL[D]
+                              (online round-1 end vs offline-shuffle 150K)
+  - vs_baseline_round1_2[D] = peak_round2 - baseline_round1_2_AL[D]
+                              (online round-2 peak vs offline-shuffle 300K)
 
-Bootstrap 95% CI for each metric.
+The two `vs_baseline_*` columns are equal-data controls: each compares the
+online sequential trajectory at a checkpoint to a static draft trained on
+EXACTLY the same samples but offline-shuffled (no temporal/sequential structure).
+
+Bootstrap 95% CI for each metric, aggregated across domains.
 """
 
 from __future__ import annotations

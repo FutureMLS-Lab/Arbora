@@ -109,5 +109,7 @@ echo
 echo "=============================================="
 echo "Preflight OK. Next:"
 echo "  1. python experiments/Aurora-demo1/tools/build_traffic_segments.py"
-echo "  2. sbatch experiments/Aurora-demo1/train_baseline.sh"
+echo "  2. sbatch --nodelist=gpuh2001 experiments/Aurora-demo1/train_baseline.sh round1_2"
+echo "  3. sbatch --nodelist=gpuh2002 --cpus-per-task=24 --mem=800G \\"
+echo "         experiments/Aurora-demo1/train_baseline.sh round1"
 echo "=============================================="

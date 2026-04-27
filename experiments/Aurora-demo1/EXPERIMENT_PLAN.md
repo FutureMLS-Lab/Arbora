@@ -152,9 +152,11 @@ merged_train_data.jsonl` —— Aurora 自家的混合数据。我们必须 `exp
 bash experiments/Aurora-demo1/setup_aurora.sh
 bash experiments/Aurora-demo1/preflight.sh
 
-# Phase 0.5
+# Phase 0.5（两条 baseline，并行最优）
 python experiments/Aurora-demo1/tools/build_traffic_segments.py
-sbatch experiments/Aurora-demo1/train_baseline.sh
+sbatch --nodelist=gpuh2001 experiments/Aurora-demo1/train_baseline.sh round1_2
+sbatch --nodelist=gpuh2002 --cpus-per-task=24 --mem=800G \
+       experiments/Aurora-demo1/train_baseline.sh round1
 
 # Phase 1（baseline 出来后）
 sbatch experiments/Aurora-demo1/static_refs_bench.sh
