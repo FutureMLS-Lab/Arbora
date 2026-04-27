@@ -71,7 +71,11 @@ if [[ ! -f "$COMBINED_DATA" ]]; then
         [[ "$N" -eq "$PER_DOMAIN_SAMPLES" ]] || { echo "FATAL: $d has only $N (want $PER_DOMAIN_SAMPLES)"; rm -rf "$TMP_DIR"; exit 1; }
         echo "  ${d}: ${N} samples"
     done
-    cat "$TMP_DIR"/*.jsonl | shuf --random-source=/dev/urandom > "$COMBINED_DATA"
+    # Use a deterministic shuffle so this jsonl is reproducible across reruns
+    # (and across machines). The seed source is a fixed-key SHA stream.
+    SHUF_SEED_KEY="aurora-demo1-baseline-5x50k-v1"
+    cat "$TMP_DIR"/*.jsonl | shuf --random-source=<(openssl enc -aes-256-ctr -pass "pass:${SHUF_SEED_KEY}" -nosalt < /dev/zero 2>/dev/null) \
+        > "$COMBINED_DATA"
     rm -rf "$TMP_DIR"
     TOTAL=$(wc -l < "$COMBINED_DATA")
     echo "Combined: $TOTAL samples → $COMBINED_DATA"

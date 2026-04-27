@@ -6,7 +6,7 @@
 #SBATCH --gres=gpu:8
 #SBATCH --cpus-per-task=192
 #SBATCH --mem=1900G
-#SBATCH --time=06:00:00
+#SBATCH --time=08:00:00
 #SBATCH --output=experiments/Aurora-demo1/logs/snapshot_bench_%j.log
 #SBATCH --error=experiments/Aurora-demo1/logs/snapshot_bench_%j.log
 
@@ -30,6 +30,10 @@ RESULTS_ROOT="$EXP_DIR/results"
 EVAL_DIR="$REPO_ROOT/cache/dataset"
 
 EVAL_DOMAINS=(chat code commonsense finance math)
+# Per-domain eval N (matches demo2 bench_matrix.sh / onlinesd:N:domain registry key)
+declare -A EVAL_N=(
+    [chat]=200 [code]=364 [commonsense]=400 [finance]=200 [math]=400
+)
 
 cd "$REPO_ROOT"
 mkdir -p "$RESULTS_ROOT"
@@ -81,8 +85,9 @@ bench_one() {
     IFS='|' read -r run_tag iter_name eval_d rep iter_dir <<< "$cell"
     local out_dir="$RESULTS_ROOT/$run_tag/${iter_name}__eval-${eval_d}__rep${rep}"
     mkdir -p "$out_dir"
-    local eval_file="$EVAL_DIR/onlinesd_eval_${eval_d}.jsonl"
-    echo "GPU=$gpu  run=$run_tag iter=$iter_name eval=$eval_d rep=$rep"
+    local n="${EVAL_N[$eval_d]}"
+    [[ -n "$n" ]] || { echo "WARN: no EVAL_N for $eval_d" >&2; return 0; }
+    echo "GPU=$gpu  run=$run_tag iter=$iter_name onlinesd:${n}:${eval_d} rep=$rep"
     CUDA_VISIBLE_DEVICES="$gpu" \
     python benchmarks/bench_eagle3.py \
         --model-path Qwen/Qwen3-4B \
@@ -95,7 +100,7 @@ bench_one() {
         --port $((31000 + gpu)) \
         --tp-size 1 \
         --config-list "1,5,1,6" \
-        --benchmark-list "$eval_file" \
+        --benchmark-list "onlinesd:${n}:${eval_d}" \
         --output-dir "$out_dir" \
         --name "${run_tag}__${iter_name}__${eval_d}__rep${rep}" \
         > "$EXP_DIR/logs/bench_${run_tag}_${iter_name}_${eval_d}_rep${rep}_gpu${gpu}.log" 2>&1 \

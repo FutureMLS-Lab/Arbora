@@ -72,6 +72,9 @@ def main() -> int:
                     help="Samples per (domain, round) segment. Default 30000.")
     ap.add_argument("--domains", type=str, nargs="*", default=list(DOMAINS),
                     help=f"Domain list to process (default: {DOMAINS})")
+    ap.add_argument("--force", action="store_true",
+                    help="Overwrite existing segment jsonls (default: fail-fast if any "
+                         "round{R}/<domain>.jsonl already exists)")
     args = ap.parse_args()
 
     pool_dir = args.cache_dir / "merged"
@@ -94,7 +97,22 @@ def main() -> int:
         pools[d] = (p, n)
         print(f"  {d:12s}  pool={n:>7d}  need={needed:>7d}  ok")
 
+    # Fail-fast on existing outputs (silent overwrite is a P1 footgun for reproducibility).
     args.out_dir.mkdir(parents=True, exist_ok=True)
+    existing = []
+    for r in range(1, args.segments + 1):
+        for d in args.domains:
+            p = args.out_dir / f"round{r}" / f"{d}.jsonl"
+            if p.exists():
+                existing.append(p)
+    if existing and not args.force:
+        print("FATAL: refusing to overwrite existing segment files. Use --force to override:",
+              file=sys.stderr)
+        for p in existing[:10]:
+            print(f"  {p}", file=sys.stderr)
+        if len(existing) > 10:
+            print(f"  ... ({len(existing) - 10} more)", file=sys.stderr)
+        return 1
 
     total_written = 0
     for d, (p, n) in pools.items():

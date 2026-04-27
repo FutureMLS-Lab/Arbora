@@ -24,12 +24,15 @@ import sys
 from pathlib import Path
 
 # Patterns we recognize for the metric fields. SGLang has changed format across
-# versions; these regex are forgiving and look for `key=value` or `key: value`.
+# versions; these regex are forgiving and accept:
+#   * key=value, key: value, key=, "key": v, 'key': v
+#   * optional spec_ prefix (request_logger emits 'spec_accept_length' in the
+#     pinned commit 0f2df937; older builds use bare 'accept_length').
 KEYS = {
-    "accept_length": re.compile(r"accept[_ ]length[\s=:]+([0-9]+\.?[0-9]*)"),
-    "output_tokens": re.compile(r"(?:output[_ ]tokens|completion_tokens|num_output_tokens)[\s=:]+([0-9]+)"),
-    "prompt_tokens": re.compile(r"(?:prompt[_ ]tokens|input_tokens|num_input_tokens)[\s=:]+([0-9]+)"),
-    "latency_s":     re.compile(r"(?:e2e_latency|latency)[\s=:]+([0-9]+\.?[0-9]*)"),
+    "accept_length": re.compile(r"['\"]?(?:spec_)?accept[_ ]length['\"]?[\s=:,]+([0-9]+\.?[0-9]*)"),
+    "output_tokens": re.compile(r"['\"]?(?:output[_ ]tokens|completion_tokens|num_output_tokens)['\"]?[\s=:,]+([0-9]+)"),
+    "prompt_tokens": re.compile(r"['\"]?(?:prompt[_ ]tokens|input_tokens|num_input_tokens)['\"]?[\s=:,]+([0-9]+)"),
+    "latency_s":     re.compile(r"['\"]?(?:e2e_latency|latency)['\"]?[\s=:,]+([0-9]+\.?[0-9]*)"),
 }
 
 TS_PATTERNS = [
@@ -116,8 +119,15 @@ def main() -> int:
             req_idx += 1
 
     if not rows:
-        print(f"WARN: scanned {n_lines} lines, found 0 requests with accept_length. "
-              f"Check that SGLang log level was 2.", file=sys.stderr)
+        print(f"FATAL: scanned {n_lines} lines, found 0 requests with accept_length. "
+              f"Check that SGLang log level was 2 and that the regex matches your "
+              f"SGLang version's request log format.", file=sys.stderr)
+        # Still write an empty CSV so downstream scripts can detect emptiness explicitly.
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        with args.out.open("w", newline="") as f:
+            csv.DictWriter(f, fieldnames=["req_idx", "t_unix", "accept_length",
+                                          "output_tokens", "prompt_tokens", "latency_s"]).writeheader()
+        return 2
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with args.out.open("w", newline="") as f:

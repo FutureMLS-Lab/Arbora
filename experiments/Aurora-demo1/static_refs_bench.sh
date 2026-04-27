@@ -35,6 +35,10 @@ if [[ -z "$BASELINE_DRAFT" || ! -f "$BASELINE_DRAFT/config.json" ]]; then
 fi
 
 EVAL_DOMAINS=(chat code commonsense finance math)
+# Match demo2's onlinesd eval split sizes (see experiments/draft-demo2/bench_matrix.sh)
+declare -A EVAL_N=(
+    [chat]=200 [code]=364 [commonsense]=400 [finance]=200 [math]=400
+)
 
 cd "$REPO_ROOT"
 mkdir -p "$RESULTS_DIR"
@@ -58,9 +62,9 @@ bench_one() {
     local gpu="$1" eval_d="$2"
     local out_dir="$RESULTS_DIR/baseline__${eval_d}"
     mkdir -p "$out_dir"
-    local eval_file="$EVAL_DIR/onlinesd_eval_${eval_d}.jsonl"
-    [[ -f "$eval_file" ]] || { echo "WARN: missing $eval_file" >&2; return 0; }
-    echo "GPU=$gpu  baseline @ $eval_d"
+    local n="${EVAL_N[$eval_d]}"
+    [[ -n "$n" ]] || { echo "WARN: no EVAL_N for $eval_d" >&2; return 0; }
+    echo "GPU=$gpu  baseline @ onlinesd:${n}:${eval_d}"
     CUDA_VISIBLE_DEVICES="$gpu" \
     python benchmarks/bench_eagle3.py \
         --model-path Qwen/Qwen3-4B \
@@ -73,7 +77,7 @@ bench_one() {
         --port $((31000 + gpu)) \
         --tp-size 1 \
         --config-list "1,5,1,6" \
-        --benchmark-list "$eval_file" \
+        --benchmark-list "onlinesd:${n}:${eval_d}" \
         --output-dir "$out_dir" \
         --name "baseline__${eval_d}" \
         > "$EXP_DIR/logs/static_baseline_${eval_d}_gpu${gpu}.log" 2>&1 \

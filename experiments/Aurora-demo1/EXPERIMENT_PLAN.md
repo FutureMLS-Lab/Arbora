@@ -61,8 +61,13 @@ round2: math → code → commonsense → finance → chat
 |---|---|
 | 训练命令 | SpecForge 的 `scripts/train_eagle3.py`（demo2 验证过的同一管道）|
 | draft_config | Aurora 的 `examples/qwen3-4b-external-with-draft/draft_config.json`（hidden=2560, heads=20/4, layers=1, ttt=5）|
-| 数据 | `cache/dataset/aurora_baseline_5x50k_shuffled.jsonl`（按 50K/domain 取 head + cat + shuf）|
+| 数据 | `cache/dataset/aurora_baseline_5x50k_shuffled.jsonl`（确定性 shuffle，固定 key）|
 | 时长预算 | demo2 50K×6epoch 是 1.5h，本次 250K×5epoch ≈ 7.5h on 8×H200 |
+
+**关键副作用**：`aurora_baseline_5x50k_shuffled.jsonl` 同时被 Phase 3 当作 Aurora trainer 的
+`dataset.train_data_path`（即 offline-side bootstrap dispatch 数据）。Aurora 是
+"offline dataset dispatch + online callback" 双源训练，两边并行。我们用同一份 5-domain
+shuffled 数据做 bootstrap，避免单 domain（如 round1/math）作为 seed 时的预热偏置。
 
 ## 3. 三个硬约束
 

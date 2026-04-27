@@ -87,6 +87,15 @@ fi
 # 8. Required scripts in main repo
 [[ -f "$REPO_ROOT/scripts/train_eagle3.py" ]] || fail "scripts/train_eagle3.py missing"
 [[ -f "$REPO_ROOT/benchmarks/bench_eagle3.py" ]] || fail "benchmarks/bench_eagle3.py missing"
+[[ -f "$REPO_ROOT/benchmarks/benchmarker/onlinesd.py" ]] || \
+    fail "benchmarks/benchmarker/onlinesd.py missing (needed for onlinesd:N:domain bench)"
+
+# 9. Bootstrap seed (only required pre-Phase 3, not pre-Phase 0.5; warn-only)
+BOOTSTRAP="$REPO_ROOT/cache/dataset/aurora_baseline_5x50k_shuffled.jsonl"
+if [[ ! -f "$BOOTSTRAP" ]]; then
+    warn "bootstrap seed $BOOTSTRAP not yet built — will be created by train_baseline.sh"
+    warn "Phase 3 (run_aurora_sequential.sh) will block until this exists"
+fi
 
 echo
 echo "=============================================="
