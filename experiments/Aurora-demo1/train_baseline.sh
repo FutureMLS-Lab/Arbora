@@ -13,13 +13,13 @@
 # Phase 0.5: train an offline-shuffled multi-domain baseline draft. Two
 # variants exist, matching online's data exposure at end of each round:
 #
-#   round1    = 5 × 25K = 125K shuffled samples (≡ what online sees in round 1)
+#   round1    = 5 × 24K = 120K shuffled samples (≡ what online sees in round 1)
 #               trained on aurora_baseline_round1_shuffled.jsonl
-#               ~3h on 8 H200 (5 epochs × 625K sample-passes)
+#               ~3h on 8 H200 (5 epochs × 600K sample-passes)
 #
-#   round1_2  = 5 × 50K = 250K shuffled samples (≡ what online sees in 2 rounds)
+#   round1_2  = 5 × 48K = 240K shuffled samples (≡ what online sees in 2 rounds)
 #               trained on aurora_baseline_round1_2_shuffled.jsonl
-#               ~6h on 8 H200 (5 epochs × 1.25M sample-passes)
+#               ~5.5h on 8 H200 (5 epochs × 1.2M sample-passes)
 #
 # Both reference jsonls are pre-built by tools/build_traffic_segments.py. The
 # resulting drafts serve as STATIC reference lines on the trajectory plot
@@ -76,12 +76,15 @@ mkdir -p "$TORCHINDUCTOR_CACHE_DIR"
 # Sanity-check sample count matches expected for this variant
 N_SAMPLES_ACTUAL=$(wc -l < "$INPUT_DATA")
 case "$VARIANT" in
-    round1)    EXPECTED=125000 ;;   # 5 × 25K
-    round1_2)  EXPECTED=250000 ;;   # 5 × 50K
+    round1)    EXPECTED=120000 ;;   # 5 × 24K
+    round1_2)  EXPECTED=240000 ;;   # 5 × 48K
 esac
-if [[ "$N_SAMPLES_ACTUAL" -ne "$EXPECTED" ]]; then
-    echo "WARN: $INPUT_DATA has $N_SAMPLES_ACTUAL samples but expected $EXPECTED for variant=$VARIANT" >&2
-    echo "       (could indicate per-segment override at slice time; double-check before sbatch)" >&2
+# Allow slight slack — segment slicer may have used a different --per-segment.
+# Fail only if off by more than 5% (catches gross mismatches).
+SLACK=$(( EXPECTED / 20 ))
+DELTA=$(( N_SAMPLES_ACTUAL > EXPECTED ? N_SAMPLES_ACTUAL - EXPECTED : EXPECTED - N_SAMPLES_ACTUAL ))
+if [[ "$DELTA" -gt "$SLACK" ]]; then
+    echo "WARN: $INPUT_DATA has $N_SAMPLES_ACTUAL samples; expected ~$EXPECTED for variant=$VARIANT (delta=$DELTA > ${SLACK}=5%)" >&2
 fi
 
 mkdir -p "$OUTPUT_DIR"

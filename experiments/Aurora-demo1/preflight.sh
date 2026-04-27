@@ -38,7 +38,7 @@ for d in "${DOMAINS[@]}"; do
     F="$REPO_ROOT/cache/dataset/onlinesd_${d}_50k_with_resp.jsonl"
     [[ -f "$F" ]] || fail "missing $F (demo2 should have generated it)"
     N=$(wc -l < "$F")
-    [[ "$N" -ge 50000 ]] || fail "$F only has $N lines (need ≥50K for 2×25K rounds)"
+    [[ "$N" -ge 48000 ]] || fail "$F only has $N lines (need ≥48K for 2×24K rounds)"
     echo "  OK $F ($N lines)"
 done
 

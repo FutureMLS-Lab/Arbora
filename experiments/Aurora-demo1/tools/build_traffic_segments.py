@@ -15,16 +15,16 @@ are demo2's domain-grouped 50K subsets, NOT pre-shuffled. To guarantee
 non-overlapping AND uncorrelated round1/round2 segments, this script applies
 a deterministic per-domain shuffle BEFORE slicing.
 
-Outputs (default --segments 2 --per-segment 25000, fits the 50K pool exactly):
+Outputs (default --segments 2 --per-segment 24000, leaves buffer in ~50K pool):
 
   Per-segment traffic jsonls (Aurora online run consumes these one at a time):
-    cache/dataset/aurora_segments/round1/{chat,code,commonsense,finance,math}.jsonl  (25K each)
-    cache/dataset/aurora_segments/round2/{chat,code,commonsense,finance,math}.jsonl  (25K each)
+    cache/dataset/aurora_segments/round1/{chat,code,commonsense,finance,math}.jsonl  (24K each)
+    cache/dataset/aurora_segments/round2/{chat,code,commonsense,finance,math}.jsonl  (24K each)
 
   Baseline assemblies (Phase 0.5 trains static drafts on these — control variable
   = same data online sees, only shuffle order differs):
-    cache/dataset/aurora_baseline_round1_shuffled.jsonl     (5 × 25K = 125K, round1 cat'd + shuffled)
-    cache/dataset/aurora_baseline_round1_2_shuffled.jsonl   (5 × 50K = 250K, round1+round2 cat'd + shuffled)
+    cache/dataset/aurora_baseline_round1_shuffled.jsonl     (5 × 24K = 120K, round1 cat'd + shuffled)
+    cache/dataset/aurora_baseline_round1_2_shuffled.jsonl   (5 × 48K = 240K, round1+round2 cat'd + shuffled)
 
   Bootstrap seed (Aurora trainer's `dataset.train_data_path`; minimal so the
   online callback dominates training signal):
@@ -124,9 +124,11 @@ def main() -> int:
     ap.add_argument("--out-dir", type=Path, default=Path("cache/dataset/aurora_segments"))
     ap.add_argument("--baseline-out-dir", type=Path, default=Path("cache/dataset"))
     ap.add_argument("--segments", type=int, default=2)
-    ap.add_argument("--per-segment", type=int, default=25000,
-                    help="Samples per (domain, round) segment. Default 25000 fits "
-                         "exactly in a 50K demo2 pool with 0 leftover (2×25K=50K).")
+    ap.add_argument("--per-segment", type=int, default=24000,
+                    help="Samples per (domain, round) segment. Default 24000 leaves "
+                         "a small buffer in the demo2 ~50K pools (the '50k' filename "
+                         "is approximate; chat pool is 49991, others vary slightly). "
+                         "2×24K=48K used, ≥2K buffer per pool.")
     ap.add_argument("--bootstrap-per-domain", type=int, default=200)
     ap.add_argument("--domains", type=str, nargs="*", default=list(DOMAINS))
     ap.add_argument("--pool-template", type=str,
