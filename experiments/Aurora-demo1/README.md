@@ -4,7 +4,87 @@
 training-serving 闭环，量化两个已知弱点：cold-start AL 上升慢，以及 online ceiling
 是否低于 shuffle-pretrain。
 
-详细方案见 [EXPERIMENT_PLAN.md](EXPERIMENT_PLAN.md)。
+详细方案见 [EXPERIMENT_PLAN.md](EXPERIMENT_PLAN.md)。codex review prompt 见
+[CODEX_REVIEW_PROMPT.md](CODEX_REVIEW_PROMPT.md)。
+
+## 当前进度（2026-04-27）
+
+| Phase | 状态 | 备注 |
+|---|---|---|
+| Phase 0：setup_aurora.sh | ✅ 完成 | aurora env (python=3.12) + `_sglang` fork @ `0f2df937` + sglang.patch 全装好；HF cache 复用 demo2 已有的 `~/.cache/huggingface/hub/models--Qwen--Qwen3-4B` (7.6GB) |
+| Phase 0：preflight.sh | ✅ 通过 | 三个 onlinesd jsonl + math eval（400 行）齐；leakage 检查 0 重叠；HF cache 命中 |
+| Phase 0.5：retrain init drafts | ⏳ 等队列 | 三个 sbatch 已（或将）进入 H200 队列；目前两节点都被 jhli + intern003 占着，等释放 |
+| Phase 1：static_refs_bench | ⏳ 待 | Phase 0.5 全 done 后跑 |
+| Phase 2：smoke run | ⏳ 待 | Phase 1 done 后必跑（强制校准 hot-swap / event_log / 端口）|
+| Phase 3-5：Run-Unseen / Included / Oracle | ⏳ 待 | smoke 通过后 sbatch |
+| Phase 6：snapshot bench wave | ⏳ 待 | 三个 run 都 done 后跑 |
+| Phase 7：analysis 出图 | ⏳ 待 | 登录节点 |
+
+## 立即下一步（按顺序提交即可）
+
+### 1. 排队 Phase 0.5 三个重训作业（不阻塞 shell）
+
+```bash
+cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
+
+# 一次性丢三个进队列；H200 一空就跑（如果两节点同时空，会并行两个）
+JOB_CHAT=$(sbatch --parsable experiments/Aurora-demo1/train_init_drafts.sh chat)
+JOB_MIX=$(sbatch  --parsable experiments/Aurora-demo1/train_init_drafts.sh mixed)
+JOB_MATH=$(sbatch --parsable experiments/Aurora-demo1/train_init_drafts.sh math)
+echo "Phase 0.5 jobs: chat=$JOB_CHAT mixed=$JOB_MIX math=$JOB_MATH"
+
+# 监控
+squeue -u $USER -t PENDING,RUNNING
+```
+
+每个 job 1.5h（8×H200 单节点）；如果 jhli + intern003 释放掉两个节点，前两个会并行 → Phase 0.5 总长 ~3h；都串行 ~4.5h。
+
+### 2. 三个全 COMPLETED 后，软链 + 静态参考线
+
+```bash
+bash experiments/Aurora-demo1/prepare_initial_drafts.sh           # 软链 + 架构 sanity（20/4 head）
+sbatch experiments/Aurora-demo1/static_refs_bench.sh              # Phase 1，~30 min
+```
+
+### 3. Smoke run（**必跑**，不能跳）
+
+```bash
+sbatch --time=01:00:00 experiments/Aurora-demo1/run_aurora_unseen.sh smoke 42
+# 等 ~1h，看 logs/aurora_unseen_smoke_*.log；通过判据见 EXPERIMENT_PLAN.md §5 Phase 2
+# 任何一项 fail 立即停下来排查，不要进 Phase 3
+```
+
+### 4. 三个 full run（串行；H200 两节点空闲时可手工并行）
+
+```bash
+sbatch experiments/Aurora-demo1/run_aurora_unseen.sh   full 42   # ~4h
+sbatch experiments/Aurora-demo1/run_aurora_included.sh full 42   # ~4h
+sbatch experiments/Aurora-demo1/run_aurora_oracle.sh   full 42   # ~2h
+```
+
+> 两节点并行（手工）：`sbatch --nodelist=gpuh2001 ... unseen` + `sbatch --nodelist=gpuh2002 ... included` 同时提，省 4h。
+
+### 5. Snapshot bench wave + 分析
+
+```bash
+sbatch experiments/Aurora-demo1/snapshot_bench_wave.sh                     # Phase 6 ~2h
+python experiments/Aurora-demo1/analysis/al_trajectory.py \
+    --trajectory-csv experiments/Aurora-demo1/results/al_trajectory.csv \
+    --static-refs   experiments/Aurora-demo1/results/static_refs/static_refs.csv \
+    --out experiments/Aurora-demo1/figures/al_trajectory.png \
+    --csv experiments/Aurora-demo1/figures/al_trajectory.csv
+python experiments/Aurora-demo1/analysis/al_vs_exposure.py \
+    --csv experiments/Aurora-demo1/figures/al_trajectory.csv \
+    --out experiments/Aurora-demo1/figures/al_vs_exposure.png
+python experiments/Aurora-demo1/analysis/cold_start_metrics.py \
+    --csv experiments/Aurora-demo1/figures/al_trajectory.csv \
+    --out experiments/Aurora-demo1/figures/cold_start_summary.md \
+    --bootstrap 1000
+python experiments/Aurora-demo1/analysis/alpha_k_per_snapshot.py \
+    --checkpoints-root experiments/Aurora-demo1/checkpoints \
+    --eval-jsonl /data/home/chuyi2024/rw/speculative-decoding/SpecForge/cache/dataset/onlinesd_eval_math.jsonl \
+    --out experiments/Aurora-demo1/figures/alpha_k_final.png
+```
 
 ## 目录
 
@@ -35,48 +115,6 @@ experiments/Aurora-demo1/
 ├── results/                       # bench jsonl + run_meta + static_refs.csv
 ├── figures/                       # 出图
 └── logs/                          # SLURM stdout/stderr
-```
-
-## 快速开始
-
-```bash
-cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
-
-# Phase 0
-bash experiments/Aurora-demo1/setup_aurora.sh
-bash experiments/Aurora-demo1/preflight.sh
-
-# Phase 0.5 — 必做（demo2 ckpt 因 head count 不兼容不能直接用）
-for d in chat mixed math; do
-  sbatch --wait experiments/Aurora-demo1/train_init_drafts.sh "$d"
-done
-bash experiments/Aurora-demo1/prepare_initial_drafts.sh
-
-# Phase 1
-sbatch --wait experiments/Aurora-demo1/static_refs_bench.sh
-
-# Phase 2 smoke 必做
-sbatch --wait experiments/Aurora-demo1/run_aurora_unseen.sh smoke 42
-
-# Phase 3-5 — 可串行也可两节点并行（见下）
-sbatch --wait experiments/Aurora-demo1/run_aurora_unseen.sh full 42
-sbatch --wait experiments/Aurora-demo1/run_aurora_included.sh full 42
-sbatch --wait experiments/Aurora-demo1/run_aurora_oracle.sh full 42
-
-# Phase 6
-sbatch --wait experiments/Aurora-demo1/snapshot_bench_wave.sh
-
-# Phase 7
-python experiments/Aurora-demo1/analysis/al_trajectory.py \
-    --results-dir experiments/Aurora-demo1/results \
-    --static-refs experiments/Aurora-demo1/results/static_refs/static_refs.csv \
-    --out experiments/Aurora-demo1/figures/al_trajectory.png \
-    --csv experiments/Aurora-demo1/figures/al_trajectory.csv \
-    --ci 0.95
-python experiments/Aurora-demo1/analysis/cold_start_metrics.py \
-    --csv experiments/Aurora-demo1/figures/al_trajectory.csv \
-    --out experiments/Aurora-demo1/figures/cold_start_summary.md \
-    --bootstrap 1000
 ```
 
 ## 两节点并行（可选，省 ~7h）

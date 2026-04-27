@@ -1,5 +1,11 @@
 # Aurora-demo1: Cold-start & Domain-shift AL 轨迹实验
 
+> **执行状态**：Phase 0（setup + preflight）已完成（aurora env @ python 3.12，
+> `_sglang` fork 钉到 commit `0f2df9370a1de1b4fb11b071d39ab3ce2287a350`，
+> Aurora 自带的 `patches/sglang/v0.5.8.post1/sglang.patch` 已 apply）。Phase 0.5 三
+> 个重训作业等 H200 队列释放（gpuh2001 + gpuh2002 当前都被占）。运行命令见
+> [README.md "立即下一步"](README.md#立即下一步按顺序提交即可)。
+
 ## 1. 目的
 
 复现 Aurora（`togethercomputer/aurora`，arXiv:2602.06932，"When RL Meets Adaptive Speculative Training"）的 online speculator training-serving 闭环，量化两个已知弱点：
@@ -53,70 +59,35 @@ Aurora `run.sh` 默认 `SPEC_NUM_STEPS=5, SPEC_EAGLE_TOPK=1, SPEC_DRAFT_TOKENS=6
 
 ## 6. 时长预算
 
-| 阶段 | 时长 | 资源 |
-|---|---|---|
-| Phase 0：setup_aurora.sh + preflight.sh | ~1h | 登录节点 |
-| **Phase 0.5：重训 chat/mixed/math 三个 init drafts** | **~5h** | 8×H200 串行 |
-| Phase 1：static refs 重测（spec config (5,1,6)）| ~30 min | 8×H200 wave |
-| Phase 2：smoke run（强制校准）| ~1h | 8×H200 |
-| Phase 3：Run-Unseen seed=42 | 4h | 8×H200 |
-| Phase 4：Run-Included seed=42 | 4h | 8×H200 |
-| Phase 5：Run-Oracle seed=42 | 2h | 8×H200 |
-| Phase 5.5：N=2 扩展（仅 trigger 时）| +8h | optional |
-| Phase 6：snapshot bench wave | ~2h | 8×H200 wave |
-| Phase 7：analysis 出图 | ~30 min | 登录节点 |
-| **N=1 合计** | **~20h** | |
-| **N=2 合计** | **~31h** | |
+| 阶段 | 时长（串行）| 时长（两节点并行）| 资源 |
+|---|---|---|---|
+| Phase 0：setup_aurora.sh + preflight.sh | ~1h | ~1h | 登录节点（出网） |
+| **Phase 0.5：重训 chat/mixed/math 三个 init drafts** | **~4.5h** | **~3h**（chat/mixed 并行 + math 后跟）| 8×H200 |
+| Phase 1：static refs 重测（spec config (5,1,6)）| ~30 min | ~30 min | 8×H200 wave |
+| Phase 2：smoke run（强制校准）| ~1h | ~1h | 8×H200 |
+| Phase 3：Run-Unseen seed=42 | 4h | 4h | 8×H200 |
+| Phase 4：Run-Included seed=42 | 4h | 与 Phase 3 并行 | 8×H200 第 2 节点 |
+| Phase 5：Run-Oracle seed=42 | 2h | 2h（Phase 3/4 完后）| 8×H200 |
+| Phase 5.5：N=2 扩展（仅 trigger 时）| +8h | +4h | optional |
+| Phase 6：snapshot bench wave | ~2h | ~2h | 8×H200 wave |
+| Phase 7：analysis 出图 | ~30 min | ~30 min | 登录节点 |
+| **N=1 合计** | **~19.5h** | **~14h** | |
+| **N=2 合计** | **~30h** | **~19h** | |
 
 ## 7. 端到端执行
 
-```bash
-# Phase 0
-bash experiments/Aurora-demo1/setup_aurora.sh
-bash experiments/Aurora-demo1/preflight.sh
+完整命令清单见 [README.md "立即下一步"](README.md#立即下一步按顺序提交即可)。
 
-# Phase 0.5
-for d in chat mixed math; do
-  sbatch --wait experiments/Aurora-demo1/train_init_drafts.sh "$d"
-done
-bash experiments/Aurora-demo1/prepare_initial_drafts.sh
-
-# Phase 1
-sbatch --wait experiments/Aurora-demo1/static_refs_bench.sh
-
-# Phase 2
-sbatch --wait --time=01:00:00 experiments/Aurora-demo1/run_aurora_unseen.sh smoke
-
-# Phase 3-5
-sbatch --wait experiments/Aurora-demo1/run_aurora_unseen.sh full 42
-sbatch --wait experiments/Aurora-demo1/run_aurora_included.sh full 42
-sbatch --wait experiments/Aurora-demo1/run_aurora_oracle.sh full 42
-
-# Phase 5.5 (only if cold_start_metrics.py --check-n2-trigger says yes)
-# sbatch --wait experiments/Aurora-demo1/run_aurora_unseen.sh full 1337
-# sbatch --wait experiments/Aurora-demo1/run_aurora_included.sh full 1337
-
-# Phase 6
-sbatch --wait experiments/Aurora-demo1/snapshot_bench_wave.sh
-
-# Phase 7
-python experiments/Aurora-demo1/analysis/al_trajectory.py \
-    --results-dir experiments/Aurora-demo1/results \
-    --static-refs experiments/Aurora-demo1/results/static_refs/static_refs.csv \
-    --out experiments/Aurora-demo1/figures/al_trajectory.png \
-    --csv experiments/Aurora-demo1/figures/al_trajectory.csv \
-    --ci 0.95
-python experiments/Aurora-demo1/analysis/al_vs_exposure.py \
-    --csv experiments/Aurora-demo1/figures/al_trajectory.csv \
-    --out experiments/Aurora-demo1/figures/al_vs_exposure.png
-python experiments/Aurora-demo1/analysis/cold_start_metrics.py \
-    --csv experiments/Aurora-demo1/figures/al_trajectory.csv \
-    --out experiments/Aurora-demo1/figures/cold_start_summary.md \
-    --bootstrap 1000
-python experiments/Aurora-demo1/analysis/alpha_k_per_snapshot.py \
-    --snapshots experiments/Aurora-demo1/checkpoints/{unseen_seed42,included_seed42,oracle_seed42}/iter_FINAL \
-    --out experiments/Aurora-demo1/figures/alpha_k_final.png
-```
+要点：
+- Phase 0.5 三个重训用 `sbatch --parsable`（不阻塞 shell）一次性提交，让 SLURM 排
+  队；如果 H200 两节点同时空，会自动并行两个 domain。
+- Phase 2 smoke 必跑且必须人工 review 通过判据（见 §5 Phase 2）后再进 Phase 3。
+- Phase 3+4 在 H200 两节点空闲时可手工指定 `--nodelist` 并行：
+  ```bash
+  sbatch --nodelist=gpuh2001 experiments/Aurora-demo1/run_aurora_unseen.sh full 42
+  sbatch --nodelist=gpuh2002 experiments/Aurora-demo1/run_aurora_included.sh full 42
+  ```
+  Aurora 是 single-node 自包含，跨节点无 IPC 需求，路径走 NFS 共享 FS，无冲突。
 
 ## 8. 待问师兄的 2 个问题
 
