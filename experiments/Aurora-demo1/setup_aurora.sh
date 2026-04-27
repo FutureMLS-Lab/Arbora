@@ -107,11 +107,18 @@ fi
 
 # --- 6. Pre-warm HF cache for Qwen3-4B (so gpuh2002 can read offline later) ---
 cd "$REPO_ROOT"
-echo "Pre-warming Qwen3-4B HF cache ..."
-python -c "from transformers import AutoModelForCausalLM, AutoTokenizer; \
-    AutoTokenizer.from_pretrained('Qwen/Qwen3-4B', cache_dir='$REPO_ROOT/cache'); \
-    AutoModelForCausalLM.from_pretrained('Qwen/Qwen3-4B', cache_dir='$REPO_ROOT/cache', torch_dtype='bfloat16')" \
-    || echo "WARN: HF prefetch failed; verify network or rerun on a networked node"
+QWEN_CACHE_DIR="$HOME/.cache/huggingface/hub/models--Qwen--Qwen3-4B"
+if [[ -d "$QWEN_CACHE_DIR/snapshots" ]] && [[ -n "$(find "$QWEN_CACHE_DIR/snapshots" -name '*.safetensors' -size +100M 2>/dev/null)" ]]; then
+    QWEN_CACHE_SIZE=$(du -sh "$QWEN_CACHE_DIR" 2>/dev/null | cut -f1)
+    echo "Qwen3-4B already cached at $QWEN_CACHE_DIR ($QWEN_CACHE_SIZE); skipping prefetch."
+else
+    echo "Pre-warming Qwen3-4B HF cache (using hf_transfer for parallel chunks)..."
+    HF_HUB_ENABLE_HF_TRANSFER=1 python -c "
+from transformers import AutoModelForCausalLM, AutoTokenizer
+AutoTokenizer.from_pretrained('Qwen/Qwen3-4B')
+AutoModelForCausalLM.from_pretrained('Qwen/Qwen3-4B', dtype='bfloat16')
+" || echo "WARN: HF prefetch failed; verify network or rerun on a networked node"
+fi
 
 # --- 7. Sanity: required example files exist ---
 WITH_DRAFT_DIR="$VENDOR_DIR/examples/qwen3-4b-external-with-draft"
