@@ -27,8 +27,23 @@ import numpy as np
 
 
 def find_final_iter(run_dir: Path) -> Path | None:
-    iters = sorted(run_dir.glob("iter_*"), key=lambda p: int(p.name.split("_")[1]))
-    return iters[-1] if iters else None
+    """Aurora writes checkpoints under run_dir/checkpoints/<subdir>/. We don't assume
+    the subdir naming pattern (could be iter_N, step_N, ckpt_N, ...) — sort by the
+    last contiguous run of digits in the name; fall back to mtime."""
+    import re
+    ckpts_root = run_dir / "checkpoints"
+    if not ckpts_root.exists():
+        return None
+    candidates = [p for p in ckpts_root.iterdir() if p.is_dir() and (p / "config.json").exists()]
+    if not candidates:
+        return None
+
+    def _step(p: Path) -> tuple[int, float]:
+        m = re.search(r"(\d+)(?!.*\d)", p.name)
+        step = int(m.group(1)) if m else 0
+        return step, p.stat().st_mtime
+
+    return sorted(candidates, key=_step)[-1]
 
 
 def run_eval(repo_root: Path, target: str, draft: Path, eval_jsonl: Path,
@@ -76,17 +91,19 @@ def main() -> int:
     out_dir = args.out_dir or (args.checkpoints_root.parent / "results" / "alpha_k")
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # Discover final snapshots: pick the seed=42 run for each base (oracle has no seed-suffix variation).
+    # Discover final snapshots: pick the seed=42 run for each base, exclude smoke.
     targets = {}
     for base in ("unseen", "included", "oracle"):
-        candidates = list(args.checkpoints_root.glob(f"{base}_*"))
+        candidates = [
+            c for c in args.checkpoints_root.glob(f"{base}_seed*")
+            if "smoke" not in c.name
+        ]
         if not candidates:
             continue
-        # prefer "*_seed42" if present, else first
         chosen = next((c for c in candidates if c.name.endswith("_seed42")), candidates[0])
         final = find_final_iter(chosen)
         if final is None:
-            print(f"WARN: no iter_* under {chosen}", file=sys.stderr)
+            print(f"WARN: no checkpoint subdir under {chosen}/checkpoints/", file=sys.stderr)
             continue
         targets[base] = (chosen, final)
 

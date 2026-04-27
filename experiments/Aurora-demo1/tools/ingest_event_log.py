@@ -57,21 +57,26 @@ def parse_bench_jsonl(path: Path) -> dict | None:
 
 
 def load_event_log(run_dir: Path) -> dict[int, dict]:
-    """Returns iter -> event row, if event_log.jsonl exists."""
-    log = run_dir / "event_log.jsonl"
+    """Returns iter -> event row, if event_log.jsonl exists.
+
+    Search both locations: run_dir/event_log.jsonl and run_dir/checkpoints/event_log.jsonl
+    (Aurora may place it under either depending on version).
+    """
     out: dict[int, dict] = {}
-    if not log.exists():
-        return out
-    for line in log.read_text().splitlines():
-        line = line.strip()
-        if not line:
+    for candidate in (run_dir / "event_log.jsonl", run_dir / "checkpoints" / "event_log.jsonl"):
+        if not candidate.exists():
             continue
-        try:
-            rec = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if "iter" in rec:
-            out[int(rec["iter"])] = rec
+        for line in candidate.read_text().splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if "iter" in rec:
+                out[int(rec["iter"])] = rec
+        break  # first match wins
     return out
 
 
@@ -95,7 +100,11 @@ def main() -> int:
     args = ap.parse_args()
 
     rows: list[dict] = []
-    run_dirs = sorted(d for d in args.checkpoints_root.iterdir() if d.is_dir())
+    # exclude smoke runs from trajectory aggregation
+    run_dirs = sorted(
+        d for d in args.checkpoints_root.iterdir()
+        if d.is_dir() and "smoke" not in d.name
+    )
 
     for run_dir in run_dirs:
         run_tag = run_dir.name
@@ -126,7 +135,8 @@ def main() -> int:
                 continue
 
             ev = event_log.get(iter_num or -1, {})
-            iter_dir = run_dir / iter_name
+            # Aurora writes ckpts under run_dir/checkpoints/<iter_name>/
+            iter_dir = run_dir / "checkpoints" / iter_name
             t_unix = ev.get("t_unix") or (iter_dir.stat().st_mtime if iter_dir.exists() else None)
             run_start_unix = meta.get("run_start_unix")
             wall_clock_min = (

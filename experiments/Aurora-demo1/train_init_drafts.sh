@@ -6,7 +6,7 @@
 #SBATCH --gres=gpu:8
 #SBATCH --cpus-per-task=192
 #SBATCH --mem=1900G
-#SBATCH --time=03:00:00
+#SBATCH --time=04:00:00
 #SBATCH --output=experiments/Aurora-demo1/logs/train_init_%x_%j.log
 #SBATCH --error=experiments/Aurora-demo1/logs/train_init_%x_%j.log
 
@@ -47,7 +47,9 @@ fi
 export NCCL_IB_DISABLE=0
 export NCCL_NET_GDR_LEVEL=5
 export NCCL_P2P_LEVEL=NVL
-export TORCHINDUCTOR_CACHE_DIR=./cache/compiled_kernels
+# Per-job cache to avoid lock contention when multiple Phase 0.5 jobs run concurrently
+export TORCHINDUCTOR_CACHE_DIR="$REPO_ROOT/cache/compiled_kernels/${SLURM_JOB_ID:-local}_${DOMAIN}"
+mkdir -p "$TORCHINDUCTOR_CACHE_DIR"
 
 # --- Sanity ---
 [[ -f "$AURORA_DRAFT_CFG" ]] || { echo "FATAL: missing $AURORA_DRAFT_CFG; run setup_aurora.sh"; exit 1; }

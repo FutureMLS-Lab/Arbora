@@ -37,11 +37,17 @@ export HF_DATASETS_OFFLINE=1
 export TRANSFORMERS_OFFLINE=1
 
 # Discover snapshots: each cell = (run_dir, iter_dir, eval_name, rep)
+# Aurora writes ckpts to $out_dir/checkpoints/<subdir>/.  We DO NOT match *_smoke*
+# tags here — smoke runs are diagnostic only and must not pollute the trajectory.
 declare -a CELLS=()
-for run_dir in "$CKPT_ROOT"/{unseen,included,oracle}_*; do
+for run_dir in "$CKPT_ROOT"/{unseen,included,oracle}_seed*; do
     [[ -d "$run_dir" ]] || continue
+    # safety: skip anything containing "smoke" even if seed is in the name
+    case "$(basename "$run_dir")" in *smoke*) continue ;; esac
     run_tag=$(basename "$run_dir")
-    for iter_dir in "$run_dir"/iter_*; do
+    aurora_ckpt_root="$run_dir/checkpoints"
+    [[ -d "$aurora_ckpt_root" ]] || { echo "WARN: $aurora_ckpt_root missing for $run_tag"; continue; }
+    for iter_dir in "$aurora_ckpt_root"/*; do
         [[ -d "$iter_dir" && -f "$iter_dir/config.json" ]] || continue
         iter_name=$(basename "$iter_dir")
         for eval_name in math500 mtbench gsm8k; do

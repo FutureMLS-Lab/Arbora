@@ -62,7 +62,19 @@ sbatch experiments/Aurora-demo1/run_aurora_included.sh full 42   # ~4h
 sbatch experiments/Aurora-demo1/run_aurora_oracle.sh   full 42   # ~2h
 ```
 
-> 两节点并行（手工）：`sbatch --nodelist=gpuh2001 ... unseen` + `sbatch --nodelist=gpuh2002 ... included` 同时提，省 4h。
+> **两节点并行（手工）**：在 sbatch 命令上加 `--nodelist=gpuh2001`/`gpuh2002`：
+> ```bash
+> sbatch --nodelist=gpuh2001 experiments/Aurora-demo1/run_aurora_unseen.sh   full 42 &
+> sbatch --nodelist=gpuh2002 experiments/Aurora-demo1/run_aurora_included.sh full 42 &
+> ```
+> 节省 4h。两 run 都是 single-node 自包含，无跨节点 IPC。
+>
+> **重跑同一 (run_name, seed)**：脚本对已有非空 `checkpoints/<tag>/checkpoints/`
+> 默认 fail-fast，避免新旧 snapshot 混入轨迹。如确实要 force：
+> ```bash
+> sbatch --export=ALL,FORCE=1 experiments/Aurora-demo1/run_aurora_unseen.sh full 42
+> ```
+> 旧产物会被归档到 `<tag>.bak.<timestamp>/`，不会丢。
 
 ### 5. Snapshot bench wave + 分析
 
@@ -122,18 +134,17 @@ experiments/Aurora-demo1/
 hmt03 上 `gpuh2001` 与 `gpuh2002` 都是 8×H200 节点；Aurora 单 run 是 single-node 自包含，
 没有跨节点通信需求。HF cache 走 NFS，gpuh2002 无出网 DNS 也能读。
 
-并行触发方式（Phase 3+4 同时提交）：
+并行触发方式（Phase 3+4 同时提交，节点通过 sbatch `--nodelist` 指定，**不是脚本参数**）：
 
 ```bash
-sbatch experiments/Aurora-demo1/run_aurora_unseen.sh full 42 gpuh2001 &
-sbatch experiments/Aurora-demo1/run_aurora_included.sh full 42 gpuh2002 &
+sbatch --nodelist=gpuh2001 experiments/Aurora-demo1/run_aurora_unseen.sh   full 42 &
+sbatch --nodelist=gpuh2002 experiments/Aurora-demo1/run_aurora_included.sh full 42 &
 wait
-sbatch --wait experiments/Aurora-demo1/run_aurora_oracle.sh full 42 gpuh2001
+sbatch --nodelist=gpuh2001 experiments/Aurora-demo1/run_aurora_oracle.sh   full 42
 ```
 
-每个 sbatch 脚本接受第三个参数 `<nodelist>`，默认空（让 SLURM 自选）。
-
-Phase 0.5 的三个 domain 重训也可类似 ping-pong 跨节点跑，~5h → ~3h。
+Phase 0.5 的三个 domain 重训也可类似 ping-pong 跨节点跑，~5h → ~3h（同样
+通过 sbatch `--nodelist` 指定节点）。
 
 **N=1 总预算**：串行 ~20h / 两节点并行 ~13h。
 
