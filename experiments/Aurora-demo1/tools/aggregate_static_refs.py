@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Aggregate Phase 1 static_refs bench output into a single CSV.
+"""Aggregate Phase 1 static_refs bench output (baseline draft × 5 eval domains)
+into a single CSV used as reference lines in trajectory plots.
 
-Scans results/static_refs/<ckpt>__<eval>/results_*.jsonl, extracts mean accept_length
-per (ckpt, eval), writes a wide CSV used as parameter-line source by analysis/.
+Scans results/static_refs/baseline__<eval>/results_*.jsonl, extracts mean
+accept_length per (ckpt='baseline', eval_domain), writes a CSV.
 """
 
 from __future__ import annotations
@@ -17,23 +18,18 @@ from statistics import mean, stdev
 
 
 def parse_bench_jsonl(path: Path) -> tuple[float, float, int] | None:
-    """Read bench_eagle3 output: returns (mean_AL, std_AL, num_samples)."""
     try:
         rec = json.loads(path.read_text())
     except Exception:
         return None
-    # bench_eagle3 schema: {"model": ..., "<bench_name>": [{"metrics":[{"accept_length": ...}, ...]}]}
-    bench_entries = []
-    for k, v in rec.items():
-        if isinstance(v, list):
-            bench_entries.extend(v)
-    if not bench_entries:
-        return None
     als: list[float] = []
-    for entry in bench_entries:
-        for m in entry.get("metrics") or []:
-            if "accept_length" in m:
-                als.append(float(m["accept_length"]))
+    for v in rec.values():
+        if not isinstance(v, list):
+            continue
+        for entry in v:
+            for m in entry.get("metrics") or []:
+                if "accept_length" in m:
+                    als.append(float(m["accept_length"]))
     if not als:
         return None
     return mean(als), (stdev(als) if len(als) > 1 else 0.0), len(als)
@@ -56,7 +52,6 @@ def main() -> int:
         if not jsonls:
             print(f"WARN: {cell} has no results_*.jsonl", file=sys.stderr)
             continue
-        # Take the most recent
         parsed = parse_bench_jsonl(Path(jsonls[-1]))
         if parsed is None:
             print(f"WARN: failed to parse {jsonls[-1]}", file=sys.stderr)
@@ -72,17 +67,17 @@ def main() -> int:
         })
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
+    if not rows:
+        print("WARN: no rows to write", file=sys.stderr)
+        return 1
     with args.out.open("w", newline="") as f:
-        if not rows:
-            print("WARN: no rows to write", file=sys.stderr)
-            return 1
         w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
         w.writeheader()
         w.writerows(rows)
 
     print(f"Wrote {len(rows)} rows -> {args.out}")
     for r in rows:
-        print(f"  {r['ckpt']:8s}  {r['eval']:8s}  AL={r['AL_mean']:.3f}±{r['AL_std']:.3f}  (n={r['n_samples']})")
+        print(f"  {r['ckpt']:12s}  {r['eval']:12s}  AL={r['AL_mean']:.3f}±{r['AL_std']:.3f}  (n={r['n_samples']})")
     return 0
 
 

@@ -42,6 +42,8 @@ def main() -> int:
     ap.add_argument("--specforge-root", type=Path, required=True)
     ap.add_argument("--spec-config", type=int, nargs=4, required=True,
                     help="(BS, num_steps, topk, num_draft_tokens)")
+    ap.add_argument("--extra", action="append", default=[],
+                    help="Free-form 'key=value' entries appended to meta JSON. May repeat.")
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
 
@@ -83,6 +85,13 @@ def main() -> int:
     yaml_path = args.aurora_vendor / "examples" / "qwen3-4b-external-with-draft" / "config.yaml"
     if yaml_path.exists():
         meta["aurora_config_yaml"] = yaml_path.read_text()
+
+    # Free-form extras (e.g., traffic_sequence=...)
+    for pair in args.extra:
+        if "=" not in pair:
+            continue
+        k, v = pair.split("=", 1)
+        meta[k.strip()] = v.strip()
 
     args.out.write_text(json.dumps(meta, indent=2, ensure_ascii=False))
     print(f"Wrote {args.out}", file=sys.stderr)

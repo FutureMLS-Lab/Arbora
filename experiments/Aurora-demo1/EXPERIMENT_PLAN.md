@@ -1,112 +1,196 @@
-# Aurora-demo1: Cold-start & Domain-shift AL 轨迹实验
+# Aurora-demo1: Sequential domain shift & catastrophic forgetting
 
-> **执行状态**：Phase 0（setup + preflight）已完成（aurora env @ python 3.12，
-> `_sglang` fork 钉到 commit `0f2df9370a1de1b4fb11b071d39ab3ce2287a350`，
-> Aurora 自带的 `patches/sglang/v0.5.8.post1/sglang.patch` 已 apply）。Phase 0.5 三
-> 个重训作业等 H200 队列释放（gpuh2001 + gpuh2002 当前都被占）。运行命令见
-> [README.md "立即下一步"](README.md#立即下一步按顺序提交即可)。
+> **执行状态（2026-04-27）**：Phase 0 setup + preflight 已完成。原 Phase 0.5 三个
+> per-domain 重训作业被废弃（设计变更）；新 Phase 0.5 是 ONE 多 domain shuffle baseline 训练。
 
-## 1. 目的
+## 1. Research questions
 
-复现 Aurora（`togethercomputer/aurora`，arXiv:2602.06932，"When RL Meets Adaptive Speculative Training"）的 online speculator training-serving 闭环，量化两个已知弱点：
+复现 Aurora（`togethercomputer/aurora`，arXiv:2602.06932）的 online speculator
+training-serving 闭环，回答两个问题：
 
-1. **Cold-start AL 上升慢**：从一个未见过该 domain 的 draft 起步，AL 要花多久爬到合理水平？
-2. **Online 训练 ceiling 是否低于 shuffle-pretrain**：在线学久了能否追上一个一开始就在该 domain 上训过的 specialist draft？
+1. **Online RL 训练在 sequential domain shift 下会不会出现 catastrophic forgetting？**
+   即：trainer 在 domain A 训出来的能力，被切到 B/C/D 后是否衰减；切回 A 时能否恢复。
+2. **Online 训练的 ceiling 是否低于 randomly shuffled multi-domain offline pretrained
+   draft？** 即：等量数据下，"先 shuffle 训完静态部署" 是否优于 "online 顺序学"。
 
-为下一步算法改动（更快 cold-start / 更高 ceiling）准备 baseline。
+## 2. 实验设计（一张图回答）
 
-## 2. 核心实验
+**ONE Aurora online run，random init，sequential traffic 2 轮，全程实时 + 离线 bench AL。**
 
-| 实验 | Init draft | Online traffic | 用意 |
-|---|---|---|---|
-| **Exp-A Run-Unseen** | `init_drafts/chat`（Aurora 架构重训）| math 流量 | 测 cold-start：从完全没见过 math 的 draft 开始 |
-| **Exp-B Run-Included** | `init_drafts/mixed`（Aurora 架构重训，含 10K math 样本）| math 流量 | 测 ceiling：从一个见过点 math 的 draft 开始 |
-| **Exp-C Run-Oracle** | `init_drafts/math`（Aurora 架构重训）| math 流量 | 测 specialist 上限：online RL 能否再涨过 specialist 起点 |
+### 2.1 Init draft
 
-三条 AL 轨迹叠在同一张 wall-clock 图上 + Phase 1 同环境重测的 static refs（chat/mixed/math 各自 init 时的 AL）作参考线。
+**完全随机初始化**，不在任何 domain 上 pretrain。Aurora 的 `external-with-draft` 模式
+本身支持：不设 `DRAFT_MODEL` 环境变量时，trainer 从 `draft_config.json` 架构现造一个
+random-init draft 写到 `$OUTPUT_DIR/scratch_draft_model/`，SGLang 等它出来再 load。
 
-## 3. 两个硬阻塞（已确认）
+→ live AL trace **从 ~1.0 起步**，正如参考图所示。
 
-### 3.1 Draft 架构不兼容 → 必须重训 init drafts
+### 2.2 Traffic 2 轮 sequential
 
-| 字段 | demo2 SpecForge | Aurora |
-|---|---:|---:|
-| `num_attention_heads` | **32** | **20** |
-| `num_key_value_heads` | **8** | **4** |
+```
+round1: math → code → commonsense → finance → chat
+round2: math → code → commonsense → finance → chat
+```
 
-demo2 ckpt 不能直接 load 进 Aurora。**Phase 0.5 用 SpecForge `train_eagle3.py` + Aurora 的 `draft_config.json` 重训 chat / mixed / math 三个 draft**（每 ~1.5h on 8×H200，串行 ~5h）。
+| 项 | 值 |
+|---|---|
+| 每段 sample 数 | 30,000 serving requests |
+| 总 sample | 10 段 × 30K = 300,000 |
+| 数据来源 | `cache/dataset/merged/merged_<domain>_train_shuffled.jsonl`（demo2 onlinesd 全量预 shuffle pool）|
+| 不重样保证 | round1 取 pool [0:30K]，round2 取 pool [30K:60K]；各 pool ≥ 60K（finance 68K 刚好够，其他都 ≥ 100K）|
+| 切换机制 | 每段一次独立的 `send_requests.sh` 调用，结束自动起下一段；Aurora trainer 全程不重启 |
 
-### 3.2 Spec config 默认 (5,1,6) ≠ demo2 (3,1,4) → 静态参考线必须重测
+### 2.3 测量
 
-Aurora `run.sh` 默认 `SPEC_NUM_STEPS=5, SPEC_EAGLE_TOPK=1, SPEC_DRAFT_TOKENS=6`。demo2 历史数字（chat→math=2.49 / mixed→math=3.10 / math→math=3.24）来自 (3,1,4)，**完全不可比**。**Phase 1 在 Aurora env 下用 (5,1,6) 重测三个 static ckpt**，得到本实验唯一有效的参考线。
+**两层 AL 数据 → 一张主图（参考用户的"Per-Request AL"参考图）**：
 
-## 4. 主终点 & 统计
+1. **Live training trace**（蓝色实线）：SGLang `--log-requests --log-requests-level 2`
+   输出每个 completed request 的 `accept_length`。`tools/parse_sglang_log.py` 提取，
+   按 request_index 画连续曲线。**这就是图里波动剧烈的那条 Training 线**。
+2. **Frozen-checkpoint eval lines**（虚线，多色）：trainer 每 500 步 dump snapshot 到
+   `output_dir/checkpoints/<iter_name>/`。Phase 6 wave bench 把每个 snapshot × 5 eval
+   domain × 2 reps 都跑一遍，画在主图上作 "step_X" 那种水平线参考。
+3. **Static baseline reference**（点线）：Phase 0.5 的 shuffle multi-domain pretrained
+   draft 在 5 个 eval 上的 AL，5 条点状水平线，回答 "online vs offline shuffle pretrain"。
 
-- **Primary endpoint**：AL on `cache/dataset/onlinesd_eval_math.jsonl`，spec config `(BS=1, steps=5, topk=1, num_draft_tokens=6)`。
-- **Secondary**：AL on mtbench/gsm8k；end-to-end throughput（tok/s）& median latency；α₀..α₅ 分解。
-- **重复**：默认 N=1（seed=42）跑通 → 若 Exp-A vs Exp-B 末端差 < 0.15 触发 N=2（加 seed=1337）。
-- **判据**（替代固定阈值）：
-  - `T_catchup` = Exp-A 达到 `mean(Exp-B[t<10min])` 的 wall_clock_min
-  - `ceiling_gap` = `mean(Exp-B[t>180]) − mean(Exp-C[t>60])`，bootstrap 95% CI
-  - `init_importance` = `mean(Exp-B 末端) − mean(Exp-A 末端)`，95% CI
+### 2.4 Baseline draft（Phase 0.5）
 
-## 5. 硬件 & Aurora 模式
+**ONE** offline pretrained draft：5 domain × 50K = 250K samples，shuffled，5 epochs。
 
-8×H200 单节点，`external-with-draft` 模式：
-- GPU 0–3：trainer（`TRAIN_GPUS=4`）
-- GPU 4–7：SGLang serving（`SGLANG_GPUS="4,5,6,7"`, `SGLANG_TP_SIZE=4`）
-- mooncake：`protocol: tcp`（hmt03 无 RDMA NIC 也跑得了）
+| 组件 | 值 |
+|---|---|
+| 训练命令 | SpecForge 的 `scripts/train_eagle3.py`（demo2 验证过的同一管道）|
+| draft_config | Aurora 的 `examples/qwen3-4b-external-with-draft/draft_config.json`（hidden=2560, heads=20/4, layers=1, ttt=5）|
+| 数据 | `cache/dataset/aurora_baseline_5x50k_shuffled.jsonl`（按 50K/domain 取 head + cat + shuf）|
+| 时长预算 | demo2 50K×6epoch 是 1.5h，本次 250K×5epoch ≈ 7.5h on 8×H200 |
 
-## 6. 时长预算
+## 3. 三个硬约束
 
-| 阶段 | 时长（串行）| 时长（两节点并行）| 资源 |
-|---|---|---|---|
-| Phase 0：setup_aurora.sh + preflight.sh | ~1h | ~1h | 登录节点（出网） |
-| **Phase 0.5：重训 chat/mixed/math 三个 init drafts** | **~4.5h** | **~3h**（chat/mixed 并行 + math 后跟）| 8×H200 |
-| Phase 1：static refs 重测（spec config (5,1,6)）| ~30 min | ~30 min | 8×H200 wave |
-| Phase 2：smoke run（强制校准）| ~1h | ~1h | 8×H200 |
-| Phase 3：Run-Unseen seed=42 | 4h | 4h | 8×H200 |
-| Phase 4：Run-Included seed=42 | 4h | 与 Phase 3 并行 | 8×H200 第 2 节点 |
-| Phase 5：Run-Oracle seed=42 | 2h | 2h（Phase 3/4 完后）| 8×H200 |
-| Phase 5.5：N=2 扩展（仅 trigger 时）| +8h | +4h | optional |
-| Phase 6：snapshot bench wave | ~2h | ~2h | 8×H200 wave |
-| Phase 7：analysis 出图 | ~30 min | ~30 min | 登录节点 |
-| **N=1 合计** | **~19.5h** | **~14h** | |
-| **N=2 合计** | **~30h** | **~19h** | |
+### 3.1 Architecture 一致
 
-## 7. 端到端执行
+draft_config 必须用 Aurora 的（20/4 heads），demo2 默认的 32/8 头 ckpt **不能直接用**。
+Phase 0.5 baseline 训练显式指定 Aurora 的 draft_config.json。
 
-完整命令清单见 [README.md "立即下一步"](README.md#立即下一步按顺序提交即可)。
+### 3.2 Spec config 一致
 
-要点：
-- Phase 0.5 三个重训用 `sbatch --parsable`（不阻塞 shell）一次性提交，让 SLURM 排
-  队；如果 H200 两节点同时空，会自动并行两个 domain。
-- Phase 2 smoke 必跑且必须人工 review 通过判据（见 §5 Phase 2）后再进 Phase 3。
-- Phase 3+4 在 H200 两节点空闲时可手工指定 `--nodelist` 并行：
-  ```bash
-  sbatch --nodelist=gpuh2001 experiments/Aurora-demo1/run_aurora_unseen.sh full 42
-  sbatch --nodelist=gpuh2002 experiments/Aurora-demo1/run_aurora_included.sh full 42
-  ```
-  Aurora 是 single-node 自包含，跨节点无 IPC 需求，路径走 NFS 共享 FS，无冲突。
+bench 全部用 Aurora 默认 `(BS=1, num_steps=5, topk=1, num_draft_tokens=6)` —— bench
+config-list `"1,5,1,6"`。demo2 历史的 `(1,3,1,4)` 不可比。
 
-## 8. 待问师兄的 2 个问题
+### 3.3 Traffic data 必须 pin 到 onlinesd domain pool
 
-1. **磁盘 snapshot dump 频率字段**：`config.yaml` 里 `decode.weight_sync_interval=50` 是 mooncake **RAM 同步**，磁盘 dump 间隔似乎在另一个字段。
-2. **SpecForge 训出的 ckpt 当 init draft 是否需要额外文件**？担心 `t2d.pt` / `d2t.pt` mapping、`generation_config.json` 等 hidden 要求。
+Aurora 自带的 `send_requests.sh` 默认 `DATASET=$ROOT_DIR/datasets/onlinesd/merged/
+merged_train_data.jsonl` —— Aurora 自家的混合数据。我们必须 `export DATASET=...`
+覆盖到我们 sliced 的 `aurora_segments/round{R}/{domain}.jsonl`。否则整个实验失效。
 
-> **建议给师兄的一句话消息**：
-> "师兄，要在 `qwen3-4b-external-with-draft` 模式下用一个 SpecForge 训出来（同样 draft_config.json 架构）的 EAGLE3 ckpt 当 init draft，做 traffic-shift 实验。两个问题：(1) 磁盘 snapshot dump 频率配在哪个字段？(2) init draft 路径是不是只要 `DRAFT_MODEL=/path/to/ckpt` 就行，对 ckpt 目录里要包含什么文件有没有 hidden 要求？"
+## 4. 时间预算
 
-## 9. 核心交付物
+| 阶段 | 时长 | 资源 |
+|---|---|---|
+| Phase 0：setup_aurora.sh + preflight.sh | ~1h | 登录节点（已完成）|
+| **Phase 0.5：baseline 训练** | **~7.5h** | 8×H200 |
+| Phase 1：static refs bench（baseline × 5 eval）| ~30 min | 8×H200 |
+| Phase 2：smoke run（10 segments × 1K request = 10K total）| ~1h | 8×H200 |
+| Phase 3：full sequential run（10 × 30K = 300K request）| ~4h | 8×H200 |
+| Phase 6：snapshot bench wave（~50 snapshots × 5 evals × 2 reps = 500 cells）| ~3.3h | 8×H200 |
+| Phase 7：analysis（出主图 + 遗忘量化）| ~10 min | 登录节点 |
+| **N=1 合计** | **~17h** | |
 
-`experiments/Aurora-demo1/figures/`：
+> N=2 可选扩展：再跑一遍 Phase 3（seed=1337）+ 再 bench wave，加 ~7-8h。仅当 N=1 出现
+> "趋势但 CI 跨 0" 才触发。
+
+## 5. 端到端执行
+
+详见 [README.md "立即下一步"](README.md#立即下一步按顺序提交即可)。
+
+总流程（按顺序）：
+```bash
+# Phase 0（已完成）
+bash experiments/Aurora-demo1/setup_aurora.sh
+bash experiments/Aurora-demo1/preflight.sh
+
+# Phase 0.5
+python experiments/Aurora-demo1/tools/build_traffic_segments.py
+sbatch experiments/Aurora-demo1/train_baseline.sh
+
+# Phase 1（baseline 出来后）
+sbatch experiments/Aurora-demo1/static_refs_bench.sh
+
+# Phase 2 smoke 必跑
+sbatch experiments/Aurora-demo1/run_aurora_sequential.sh smoke 42
+
+# Phase 3 full
+sbatch experiments/Aurora-demo1/run_aurora_sequential.sh full 42
+
+# Phase 6
+sbatch experiments/Aurora-demo1/snapshot_bench_wave.sh
+
+# Phase 7
+python experiments/Aurora-demo1/tools/parse_sglang_log.py \
+    --log experiments/Aurora-demo1/logs/aurora_sequential_seed42_<jobid>.log \
+    --out experiments/Aurora-demo1/results/sequential_seed42/live_trace.csv \
+    --fallback-mtime
+python experiments/Aurora-demo1/analysis/sequential_trajectory.py \
+    --live-csv     experiments/Aurora-demo1/results/sequential_seed42/live_trace.csv \
+    --frozen-csv   experiments/Aurora-demo1/results/frozen_eval_trajectory.csv \
+    --timeline-csv experiments/Aurora-demo1/results/sequential_seed42/traffic_timeline.csv \
+    --baseline-static-csv experiments/Aurora-demo1/results/static_refs/static_refs.csv \
+    --out experiments/Aurora-demo1/figures/sequential_trajectory.png
+python experiments/Aurora-demo1/analysis/forgetting_metrics.py \
+    --frozen-csv     experiments/Aurora-demo1/results/frozen_eval_trajectory.csv \
+    --timeline-csv   experiments/Aurora-demo1/results/sequential_seed42/traffic_timeline.csv \
+    --baseline-static-csv experiments/Aurora-demo1/results/static_refs/static_refs.csv \
+    --out experiments/Aurora-demo1/figures/forgetting_summary.md
+```
+
+## 6. 主要交付物
 
 | 文件 | 内容 |
 |---|---|
-| `al_trajectory.png` | x=wall_clock_min, y=AL@math500，3 曲线（unseen/included/oracle）+ 95% CI 阴影 + 3 条 static refs 参考水平线 |
-| `al_vs_exposure.png` | 副图：x=n_samples_ingested |
-| `al_trajectory.csv` | 原始 (run, seed, iter, t_unix, wall_clock_min, n_samples, AL_math500, AL_mtbench, AL_gsm8k, throughput_tok_s) |
-| `static_refs.csv` | Phase 1 重测的 chat/mixed/math × 3 eval AL |
-| `cold_start_summary.md` | T_catchup / ceiling_gap / init_importance + bootstrap 95% CI |
-| `alpha_k_final.png` | 三个 final snapshot 的 α₀..α₅ 分解 |
-| `run_meta.json` × N | 每个 run 的复现元数据 |
+| `figures/sequential_trajectory.png` | **主图**：live AL trace（连续曲线，从 ~1.0 起爬）+ 选中 4 个 frozen checkpoint 的 5-eval bench 横线 + 5 条 baseline 静态参考线 + 10 个 traffic segment 颜色背景 |
+| `figures/forgetting_summary.md` | 每个 domain 的 (peak_round1, end_round1, return_round2, peak_round2, forgetting, recovery, vs_baseline) 表 + 跨 domain bootstrap 95% CI |
+| `results/sequential_seed42/run_meta.json` | 复现元数据（git commit / sglang version / yaml dump / port allocation / traffic seq）|
+| `results/sequential_seed42/traffic_timeline.csv` | 10 个 segment 的 (start_unix, end_unix, exit_code, n_samples) |
+| `results/sequential_seed42/live_trace.csv` | 每个 request 的 (req_idx, t_unix, accept_length, output_tokens, prompt_tokens) |
+| `results/frozen_eval_trajectory.csv` | snapshot × eval × rep 的 AL_mean/AL_std |
+| `results/static_refs/static_refs.csv` | baseline draft × 5 eval 的 AL_mean |
+
+## 7. 主要解读路径
+
+读图流程（按主图从左到右）：
+1. **起点 (req_idx≈0)**：live AL ≈ 1.0（random draft，一个 token 都不接）
+2. **Round1 math 段**：AL 应迅速上升（数据丰富，模型快速学 math）
+3. **切到 Round1 code**：AL 应抖动 / 下降 / 重新爬（domain shift 冲击）
+4. **……round1 走完……**
+5. **Round2 math 段开始（关键）**：
+   - 如果 AL 立刻接近 round1 的 math peak → **几乎无 forgetting**（参数仍记得）
+   - 如果 AL 大幅低于 round1 peak → **catastrophic forgetting**
+   - round2 重训能不能完全恢复 round1 peak → **recovery rate**
+6. **跟 baseline 静态线对比**：online 末端 > baseline 线 → online 训值得花算力；< 则 offline shuffle 更好
+
+## 8. 已知风险 & 监控点
+
+- **Aurora trainer 在 traffic 切换时是否抗住**：每段切换有 `kill -0 training_pid` liveness
+  check；如训练进程在切段中死，整 run abort 并报段号。
+- **Random init AL 起点**：参考图从 1.0 起爬到 ~2.5 用了 ~5K request；预计我们也是这个量级。
+  smoke 的 ~10K request × 10 段 × 1K 应该足以观察到第一段开始爬升的形状。
+- **snapshot 落盘**：Aurora 真实 dump 子目录命名（iter_N / step_N / ckpt_N）由 Aurora
+  trainer 决定；我们的 scan 代码用 "任何含 config.json 的子目录" 兼容。
+- **磁盘空间**：~50 snapshots × ~2 GB（draft 全量）= 100 GB，加上 SGLang log（log
+  level 2 较大）~5-10 GB。preflight 检查 100 GB 空闲。
+
+## 9. 与原计划的差异 & 废弃产物
+
+原 plan 设计 3 个独立 Aurora run（unseen / included / oracle，单 traffic = math），
+不能回答 sequential forgetting 问题。本次彻底重写。废弃：
+- `train_init_drafts.sh`（替换为 `train_baseline.sh`）
+- `prepare_initial_drafts.sh`（不再需要）
+- `run_aurora_{unseen,included,oracle}.sh`（替换为 `run_aurora_sequential.sh`）
+- `analysis/{al_trajectory,al_vs_exposure,cold_start_metrics}.py`（替换为
+  `sequential_trajectory.py` + `forgetting_metrics.py`）
+
+`init_drafts_train/chat/` 那次完成的 80776 训练（5 epoch × 50K chat）保留在 disk 当
+debug 用 ckpt，新设计不依赖。
+
+## 10. Reviewer 入口
+
+代码 review 见 [CODEX_REVIEW_PROMPT.md](CODEX_REVIEW_PROMPT.md)。

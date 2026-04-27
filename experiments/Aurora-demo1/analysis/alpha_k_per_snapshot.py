@@ -91,21 +91,21 @@ def main() -> int:
     out_dir = args.out_dir or (args.checkpoints_root.parent / "results" / "alpha_k")
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # Discover final snapshots: pick the seed=42 run for each base, exclude smoke.
+    # Discover final snapshots: pick the seed=42 sequential run, exclude smoke.
+    candidates = [
+        c for c in args.checkpoints_root.glob("sequential_seed*")
+        if "smoke" not in c.name
+    ]
     targets = {}
-    for base in ("unseen", "included", "oracle"):
-        candidates = [
-            c for c in args.checkpoints_root.glob(f"{base}_seed*")
-            if "smoke" not in c.name
-        ]
-        if not candidates:
-            continue
-        chosen = next((c for c in candidates if c.name.endswith("_seed42")), candidates[0])
-        final = find_final_iter(chosen)
-        if final is None:
-            print(f"WARN: no checkpoint subdir under {chosen}/checkpoints/", file=sys.stderr)
-            continue
-        targets[base] = (chosen, final)
+    if not candidates:
+        print("WARN: no sequential_seed* runs found", file=sys.stderr)
+        return 1
+    chosen = next((c for c in candidates if c.name.endswith("_seed42")), candidates[0])
+    final = find_final_iter(chosen)
+    if final is None:
+        print(f"WARN: no checkpoint subdir under {chosen}/checkpoints/", file=sys.stderr)
+        return 1
+    targets["sequential"] = (chosen, final)
 
     if not targets:
         print("FATAL: no final snapshots discovered", file=sys.stderr)
@@ -126,17 +126,14 @@ def main() -> int:
             continue
         alpha_data[base] = data
 
-    # Plot grouped bars: alpha_k_cond_tf for each run
+    # Plot bars: alpha_k_cond_tf for the sequential final snapshot
     fig, ax = plt.subplots(figsize=(10, 5))
-    colors = {"unseen": "C0", "included": "C1", "oracle": "C2"}
     K = args.ttt_length
-    width = 0.25
     xs = np.arange(K + 1)
-    for j, (base, data) in enumerate(alpha_data.items()):
+    for base, data in alpha_data.items():
         ys = data.get("alpha_k_cond_tf") or data.get("alpha_k_uncond") or []
         ys = ys[: K + 1] + [0.0] * max(0, K + 1 - len(ys))
-        ax.bar(xs + (j - 1) * width, ys, width=width, color=colors.get(base, "gray"),
-               label=f"Run-{base.title()}")
+        ax.bar(xs, ys, color="C0", label=f"Sequential final ({base})")
     ax.set_xticks(xs)
     ax.set_xticklabels([f"α_{k}" for k in range(K + 1)])
     ax.set_ylabel("Per-step accept rate (teacher-forced, conditional)")

@@ -1,168 +1,205 @@
-# Codex review prompt — `experiments/Aurora-demo1/`
+# Codex review prompt — `experiments/Aurora-demo1/` (sequential redesign)
 
-把整段贴给 codex（或任何会跑代码 + 浏览仓库的 review agent）。
+把整段贴给 codex（或任何会读仓库 + 跑命令的 review agent）。
 
 ---
 
 ## 角色与目标
 
-你是一位资深 ML 工程师 + HPC 运维，正在 review 一个**尚未真正在 8×H200 上跑通**
-的小型实验脚手架（仅完成 Phase 0 setup + preflight，Phase 0.5 起的所有作业都还
-没启动）。我需要你在我们把 ~20h GPU 时间烧出去**之前**，找出会让实验失败、结果
-失真、或浪费 wall-clock 的 bug。
+你是资深 ML 工程师 + HPC 运维。我刚做完一次大改造：把 Aurora-demo1 的实验设计从
+"3 个独立 Aurora run / 单 math traffic" 彻底改成 "ONE Aurora run / sequential 2 轮
+domain shift / random init / 全程实时 + 离线 bench AL"，对应 commit 在分支
+`claude/aurora-domain-shift-test-JjgrA` 上（最新一次 commit 是这次重写）。
 
-**实验背景一句话**：复现 `togethercomputer/aurora`（arXiv:2602.06932，online
-speculator training-serving 闭环）在 Qwen3-4B + EAGLE3 上的两个已知弱点
-——cold-start AL 上升慢、online ceiling 是否低于 shuffle-pretrain。三个 4h 的
-Aurora online run × 3 个 init draft × math traffic，trainer 通过 mooncake 把
-draft 权重 hot-swap 给 sglang serving；snapshot bench wave 离线测每个 iter 的
-AL，画 AL vs wall-clock 轨迹。
+我马上要烧 ~17h GPU 时间跑这个。Phase 0 setup 已成功，Phase 0.5+ 都还没启动。请你
+在 sbatch 之前找出会让实验失败、数据失真、或浪费 wall-clock 的 bug。
+
+## 实验上下文（一句话）
+
+复现 Aurora（`togethercomputer/aurora`，arXiv:2602.06932）的 online speculator
+training-serving 闭环，研究两件事：(1) sequential domain shift 下的 catastrophic
+forgetting；(2) online RL ceiling 是否低于 randomly shuffled multi-domain offline
+pretrained draft。Aurora 论文一作是用户师兄。
 
 ## 仓库 & 范围
 
 - 仓库：`ryanw0608/SpecForge-1`，分支 `claude/aurora-domain-shift-test-JjgrA`。
 - **review 范围**：`experiments/Aurora-demo1/` 全部，**不要**改动其它路径。
   - 设计文档：`README.md`、`EXPERIMENT_PLAN.md`
-  - sbatch 脚本：`setup_aurora.sh`、`preflight.sh`、`train_init_drafts.sh`、
-    `prepare_initial_drafts.sh`、`static_refs_bench.sh`、`_run_aurora_core.sh`、
-    `run_aurora_{unseen,included,oracle}.sh`、`snapshot_bench_wave.sh`
-  - python 工具：`tools/{stable_id,dump_run_meta,ingest_event_log,
-    aggregate_static_refs}.py`
-  - 分析：`analysis/{al_trajectory,al_vs_exposure,cold_start_metrics,
+  - sbatch 脚本：`setup_aurora.sh`、`preflight.sh`、`train_baseline.sh`、
+    `static_refs_bench.sh`、`_run_aurora_core.sh`、`run_aurora_sequential.sh`、
+    `snapshot_bench_wave.sh`
+  - python 工具：`tools/{build_traffic_segments,parse_sglang_log,stable_id,
+    dump_run_meta,ingest_event_log,aggregate_static_refs}.py`
+  - 分析：`analysis/{sequential_trajectory,forgetting_metrics,
     alpha_k_per_snapshot}.py`
 - **不要**修改 SpecForge 主仓的其它代码（`scripts/train_eagle3.py` /
-  `benchmarks/bench_eagle3.py` 等）；你可以 *引用* 它们的接口约束，但前提是它们
-  已经 demo2 验证过、**默认正确**。
+  `benchmarks/bench_eagle3.py` 等）；它们 demo2 已验证。
 
-## 上下文常识（避免无的放矢）
+## 关键设计点（请务必理解后再 review）
 
-- 集群：HMT03，8×H200 单节点（gpuh2001 / gpuh2002，NFS 共享文件系统），SLURM
-  调度，account=hmt03，partition=h200。
-- conda env：
-  - `specforge` —— SpecForge 主仓的训练 / bench env（demo2 已验证可用）
-  - `aurora` —— Aurora vendor 自带的 env（Python 3.12 + uv，via
-    `tools/build_conda.sh` 流程；setup_aurora.sh 模仿了它）
-  - **关键**：`run_aurora_*.sh` 用 aurora env，`train_init_drafts.sh` 与
-    `static_refs_bench.sh` 与 `snapshot_bench_wave.sh` 用 specforge env。
-- gpuh2002 没有出网 DNS，HF / pip 必须走 OFFLINE；gpuh2001 + login 节点能走
-  hf-mirror.com。
-- demo2 的 ckpt 因 head count 不兼容（32/8 vs Aurora 20/4）**不能**直接给 Aurora
-  当 init draft；必须 Phase 0.5 用 SpecForge 的 `train_eagle3.py` 配 Aurora 的
-  `draft_config.json` 重训。
-- Aurora 默认 spec config (steps=5, topk=1, draft_tokens=6)，与 demo2 的
-  (3,1,4) **完全不可比**；所有静态参考线在 Phase 1 同环境重测。
-- 主终点 = AL on `cache/dataset/onlinesd_eval_math.jsonl` @ `(1,5,1,6)`。
+1. **Init draft = random**。Aurora 的 `examples/qwen3-4b-external-with-draft/run.sh`
+   不设 `DRAFT_MODEL` 环境变量时，trainer 自己用 `draft_config.json` 架构现造一个
+   random-init draft 写到 `$OUTPUT_DIR/scratch_draft_model/`。我们 `_run_aurora_core.sh`
+   显式 `unset DRAFT_MODEL` 触发这个分支。验证：live AL 应从 ~1.0 起步。
+2. **Traffic = 10 段 sequential**。math → code → commonsense → finance → chat 重复 2 轮。
+   每段一次独立 `send_requests.sh` 调用（30K samples），结束自动起下一段；Aurora
+   trainer 全程不重启。两轮的同 domain 段使用 pool 不同位置（round1=[0:30K], round2=
+   [30K:60K]），保证不重样。
+3. **Live AL trace** 通过把 SGLang 默认 `--log-requests-level 0` sed-patch 成 `level 2`
+   实现（patch 复制到 `cache/aurora_runsh_patched_<jobid>.sh`，跑完删除）。
+4. **Frozen eval bench** 在 Phase 6 由 `snapshot_bench_wave.sh` 跑，所有 snapshot ×
+   5 eval domain × 2 reps = ~500 cells。
+5. **Baseline = ONE offline draft**，不是 3 个。5 domain × 50K = 250K shuffled，5 epoch。
+   用 SpecForge 的 `train_eagle3.py`（demo2 验证过）+ Aurora 的 `draft_config.json`。
+6. **架构必须 20/4 heads**（Aurora 默认）。SpecForge demo2 的 32/8 头 ckpt 不能用。
+7. **Spec config (1, 5, 1, 6)**，bench 全部用这个。
 
 ## 我特别担心的（请重点查）
 
-1. **端口分配 race**：`_run_aurora_core.sh` 用 `SLURM_JOB_ID % 100 * 10` 偏移
-   sglang/callback/mooncake/ray 端口。如果两个并发作业的 JOBID 相差恰好是 100
-   的倍数，端口会撞。请评估冲突概率 + 建议更稳的方案（hash？随机？JOBID %
-   prime？）。
-2. **TORCHINDUCTOR_CACHE_DIR 共享**：多个并发训练作业写同一个
-   `./cache/compiled_kernels`，可能互相覆盖编译产物或锁文件冲突。
-3. **set -euo pipefail 与 `||` fallback 的相互作用**：
-   `static_refs_bench.sh` / `snapshot_bench_wave.sh` 内 `bench_one ... || echo
-   FAIL >> failures.log` 形式是否真能容忍单 cell 失败？
-4. **`prepare_initial_drafts.sh` 内嵌 python heredoc 的环境变量传递** —— `LINK_ROOT`
-   是否真的传进 python 子进程？
-5. **`_run_aurora_core.sh` 的 watchdog 子进程是否被 trap 正确清理**？训练正常
-   退出后 watchdog 还会不会 leak？
-6. **OmegaConf 字段名**：所有 `dataset.train_data_path=...` /
-   `decode.speculative_num_steps=5` 等覆盖与 `vendor/aurora/examples/qwen3-4b-
-   external-with-draft/config.yaml` 的实际字段是否一致？字段拼错 OmegaConf 是
-   silent ignore（不报错），训练会用默认值跑、出错且不知道原因。**请逐字段核对
-   `config.yaml`**。
-7. **`send_requests.sh` 真实接受的 CLI 参数**：我假设它接受
-   `--server-url / --num-workers / --max-tokens / --temperature / --no-shuffle`，
-   请去 `vendor/aurora/examples/qwen3-4b-external-with-draft/send_requests.sh`
-   核对一下，错了就告诉我正确名字（不要直接改 wrapper —— 我要先看 cat 输出再
-   决定）。
-8. **bench 输出 schema**：`tools/aggregate_static_refs.py` 与
-   `tools/ingest_event_log.py` 都假设 `bench_eagle3.py` 输出形如
-   `{"<bench_name>": [{"metrics": [{"accept_length": ...}, ...]}]}`。请去
-   `benchmarks/bench_eagle3.py` 找实际写出格式（demo2 跑通的那种），如不同请指
-   出怎么改 parser。
-9. **Bootstrap CI 的随机数种子**：`cold_start_metrics.py` 里 `default_rng(42)`
-   被多次调用且每次重新创建——这意味着 bootstrap 可重复，但所有判据用同一种子
-   也会引入相关性。是不是 problem？
-10. **`alpha_k_per_snapshot.py` 调 demo2 的 `eval_per_token_accept.py`**：请
-    确认 demo2 该脚本接受我用的所有 CLI flag（`--target / --draft / --eval-jsonl
-    / --train-domain / --eval-domain / --num-prompts / --max-new-tokens /
-    --ttt-length / --seed / --out`），尤其 `--ttt-length 5` 是不是有效。
-11. **Aurora 的磁盘 dump 频率**：`config.yaml` 有 `decode.weight_sync_interval=
-    50`（mooncake RAM 同步）。我们想要的是磁盘上 `outputs/<run>/iter_*/` 的写
-    出频率——这个字段并未明确暴露。请翻一遍 `vendor/aurora/aurora/` 找出真正
-    的字段名（可能在 `train_entry.py` 或 `aurora/training/*.py` 里 hardcoded
-    或来自另一个 OmegaConf key）。如找到，告诉我字段名 + 推荐值（每 5 min 一个
-    snapshot 折算成 step 应该是多少）。
-12. **数据 leakage 检查的 robust 性**：`tools/stable_id.py` 用
-    `sha1(first_user_turn).hexdigest()[:16]`。多 turn 对话只取第一条 user 是不
-    是太弱（可能两条不同样本第一句相同）？是否应改用整段 `conversations`
-    json.dumps(sort_keys) 哈希？
-13. **`train_init_drafts.sh` 的 SLURM `--time=03:00:00`** 对比预算 1.5h 是不是
-    太紧（如果集群 IO 慢、HF 解码慢，可能超时被砍）？
-14. **HF_HUB_OFFLINE conditional on gpuh2002**：在
-    `_run_aurora_core.sh` / `train_init_drafts.sh` / `static_refs_bench.sh` 各处
-    用了 `[[ "$host" == gpuh2002* ]]` 判断；hostname 可能是 `gpuh2002.hmt03` 或
-    `gpuh2002` 或别的形式。请验证模式匹配是否覆盖所有 case；如有疑问建议 fallback
-    到 `nslookup` 失败检测。
-15. **idempotence**：跑到一半失败重跑，是否会破坏已有产物？尤其
-    `prepare_initial_drafts.sh` 的 `ln -sfn`，`setup_aurora.sh` 的 git checkout
-    detached head，`run_aurora_*.sh` 的 output_dir 已存在情况。
+### 数据流 / 一致性
 
-## 请勿浪费时间检查
+1. **Traffic dataset 是否真的 pin 到我们的 jsonl**：`_run_aurora_core.sh` 内
+   `export DATASET=$segments_dir/${seg}.jsonl` 后调用 `bash $example/send_requests.sh`
+   不带 `--dataset` 参数。Aurora 上游的 `send_requests.sh` 默认 `DATASET=$ROOT_DIR/
+   datasets/onlinesd/merged/merged_train_data.jsonl`，会优先读环境变量吗？请去
+   `vendor/aurora/examples/qwen3-4b-external-with-draft/send_requests.sh` 看具体的
+   `DATASET="${DATASET:-...}"` 写法验证。如果他用的是 `${DATASET:-default}` 我们的
+   export 会赢；如果是直接赋值 `DATASET=default` 那就被覆盖。
+2. **build_traffic_segments.py 的 sliced 不重样保证**：round1 = pool[0:30K]，round2 =
+   pool[30K:60K]。请验证我对 finance（68K pool）的边界处理：round1 拿 [0:30K]，
+   round2 拿 [30K:60K]，剩 [60K:68K] 浪费。这是 OK 的（user 已确认 60K 不到 68K 没用完）。
+3. **Aurora `dataset.train_data_path` override** 我设成 `${seg_paths[0]}` （first
+   segment 的 jsonl）作为 trainer seed bootstrap data。但实际训练信号是 SGLang
+   callback 来的 accept/reject。这个 seed jsonl 必须存在但内容只是占位。verify 这个
+   理解对：去看 `vendor/aurora/aurora/train_entry.py` 找 `train_data_path` 的用法，
+   确认 trainer 实际是否从这里读。
+4. **每个 segment 后 trainer 是否会重置 dataset cursor**：`send_requests.sh` 退出时是
+   否 trigger trainer flush？trainer 是 callback-driven 还是 streaming-from-dataset？
+   核对 Aurora 的实际行为，避免段切换时丢样本。
 
-- 代码风格 / 命名习惯（accept whatever the existing code uses）。
+### 路径 / scan 假设
+
+5. **iter_* 子目录命名**：Aurora 实际写到 `output_dir/checkpoints/<sub>/`，但 `<sub>`
+   的命名（iter_500 / step_500 / ckpt_500）我们没确认。`snapshot_bench_wave.sh` 用
+   `for iter_dir in $aurora_ckpt_root/*; do [[ -f $iter_dir/config.json ]]; done`
+   兼容任意命名。请验证这个 fallback 在 Aurora 的实际命名下还能 sort_by_step 正确
+   （`analysis/forgetting_metrics.py` 用 `re.search(r"(\d+)(?!.*\d)", name)` 抽尾部
+   连续数字段当 step 排序键）。
+
+### 端口 / 资源 race
+
+6. **sed-patch run.sh 的 race condition**：我们用 `cache/aurora_runsh_patched_${SLURM_JOB_ID}.sh`
+   per-job 路径，多并发作业不会撞。但如果同一 jobid 重跑会覆盖（idempotent，不算 bug）。
+   verify。
+7. **port 分配**：`SLURM_JOB_ID % 1000 * 10 + base` 然后 `_pick_free_port` 探测 100 槽。
+   并发时 collision 概率极低。verify。
+8. **每段 send_requests.sh 之间是否有 idle gap**：foreground 调用，前一个退出后立刻
+   起下一个。但 send_requests.sh 头部有 `pkill -f send_user_requests.py` —— 第二段会
+   把第一段的残留进程杀掉，哪怕已退出。OK。但 SGLang 服务端是否会 idle 太久导致
+   inactive timeout 而崩？trainer 是否会 idle 等待时崩？这是不可知的，建议 smoke 看。
+
+### 观测 / 数据完整性
+
+9. **parse_sglang_log.py 的 regex 鲁棒性**：SGLang 不同版本的 log 格式不同。我们 pin
+   到 commit `0f2df937`（v0.5.8.post1 + Aurora patch）。请去 `vendor/aurora/_sglang/`
+   找实际的 log line 长啥样（`grep -r "accept_length" python/sglang/srt/...` 能定位）。
+   确认我们的 regex 抓得到 `accept_length=N`，且能区分 prefill / decode 阶段。
+10. **timeline 与 live trace 的 t_unix 对齐**：`_run_aurora_core.sh` 用 `date +%s`
+    作 segment 边界；`parse_sglang_log.py` 从 log 行内 timestamp 抽。两个 t_unix
+    源是否在同一时区 / 同一时钟？SLURM 节点时间是 UTC 还是本地？verify。
+11. **traffic_timeline.csv 的列**：`seg_idx,segment,jsonl,start_unix,end_unix,exit_code,n_samples`。
+    `analysis/sequential_trajectory.py` 期望这些列名。verify analysis/forgetting_metrics.py
+    也用一致的 column names。
+
+### 训练 / SLURM
+
+12. **train_baseline.sh time 限**：`#SBATCH --time=10:00:00`，预算 7.5h，余量 2.5h。
+    建议 2x 预算（15h）保险？还是 OK？对照 demo2 是怎么设的（应该也是 ~10h）。
+13. **save_interval=500 vs 数据吞吐**：300K serving requests / batch_size 2 / 12 workers
+    → 大约多少 trainer steps？save_interval=500 是不是产出 ~50 snapshots 这个目标
+    达成？verify by reading Aurora trainer's step counting logic.
+14. **snapshot_bench_wave.sh time**：`#SBATCH --time=06:00:00`，预算 3.3h。如果 wave
+    数变多（>40）会超时。建议加 buffer 到 8h？
+
+### Idempotence / 失败 recovery
+
+15. **rerun 同 run_tag 的 fail-fast**：`_run_aurora_core.sh` 检测
+    `$out_dir/checkpoints/` 非空就 abort，除非 `FORCE=1`。verify 这个检测对部分跑成
+    的状态（trainer 启了 SGLang 但还没 dump 任何 snapshot）也工作正常。
+16. **build_traffic_segments.py 重跑**：会覆盖现有 segment jsonl 还是 fail-fast？
+    verify。
+
+### 行为预期
+
+17. **AL 起点 ≈ 1.0 验证**：参考图显示 random init 训练初期 AL 在 1.0 平台一段时间然后
+    爬升。验证 Aurora 的 scratch 模式真的产出 random-init draft（不是从 HF cache 加载
+    一个被忽略的随机 ckpt）。这关系到论文复现核心。
+
+## 不要浪费时间检查
+
+- 代码风格 / 命名习惯。
 - 类型注解完备性。
-- doc string 长度。
-- demo2 已经验证过的 SpecForge 主仓代码。
+- demo2 已验证过的 SpecForge 主仓代码。
+- `setup_aurora.sh` / `preflight.sh` 中已经在 cluster 上跑通的部分（HF cache 预热、
+  conda env 创建等）。
 
 ## 输出格式
 
 按严重性分组：
 
 ### 🔴 P0 — Will break the run / corrupt results
-对每条：文件:行号、问题描述（≤2 句）、建议修复（diff 或 ≤5 行 patch
-描述）、为什么严重。
+对每条：文件:行号、问题描述（≤2 句）、建议修复（diff 或 ≤5 行 patch 描述）、严重性原因。
 
-### 🟡 P1 — Wastes time or leaves silent fallbacks
-对每条：同上格式，但额外注明 "wall-clock 浪费量级" 或 "失真表现形式"。
+### 🟡 P1 — Wastes time / leaves silent fallbacks
+同上格式 + "wall-clock 浪费量级" 或 "失真表现形式"。
 
 ### 🟢 P2 — Improvements / nice-to-have
-简短描述即可。
+简短描述。
 
 ### 🤔 Questions back to me
-你需要我澄清的设计问题（例如 "Phase 5 oracle 跑 2h 是不是太短" 之类）。
+你需要我澄清的设计问题。
 
-## 一些你可能用得上的命令
+## 一些可能用得上的命令
 
 ```bash
-# 拉分支
 git fetch origin
 git checkout claude/aurora-domain-shift-test-JjgrA
 
-# 看 Aurora vendor（Phase 0 后已 clone 到本地，但 review 时如果 vendor/ 是空的
-# 可以直接读 GitHub）
-ls experiments/Aurora-demo1/vendor/aurora/examples/qwen3-4b-external-with-draft/
-cat experiments/Aurora-demo1/vendor/aurora/examples/qwen3-4b-external-with-draft/config.yaml
-cat experiments/Aurora-demo1/vendor/aurora/examples/qwen3-4b-external-with-draft/run.sh
+# Aurora 上游文件（已 clone 到本地，但 review 环境若没有可在 GitHub 上读）
+cat experiments/Aurora-demo1/vendor/aurora/examples/qwen3-4b-external-with-draft/{run.sh,send_requests.sh,config.yaml,draft_config.json}
+ls experiments/Aurora-demo1/vendor/aurora/aurora/training/
+grep -rn 'save_interval\|train_data_path\|callback' experiments/Aurora-demo1/vendor/aurora/aurora/
 
-# 看 demo2 的对应脚本（作为 SpecForge 主仓的 ground truth）
-cat experiments/draft-demo2/bench_all_ckpts.sh
-cat scripts/train_eagle3.py     # 训练入口的 CLI 接口
-cat benchmarks/bench_eagle3.py  # bench 输出 schema
+# SGLang fork
+grep -rn 'accept_length\|--log-requests' experiments/Aurora-demo1/vendor/aurora/_sglang/python/sglang/srt/
+
+# demo2 ground truth
+cat experiments/draft-demo2/{train.sh,bench_all_ckpts.sh}
+cat scripts/train_eagle3.py | head -100
+cat benchmarks/bench_eagle3.py | head -100
+
+# 我们的脚本结构
+nl -ba experiments/Aurora-demo1/_run_aurora_core.sh
+nl -ba experiments/Aurora-demo1/run_aurora_sequential.sh
+nl -ba experiments/Aurora-demo1/train_baseline.sh
+nl -ba experiments/Aurora-demo1/snapshot_bench_wave.sh
+nl -ba experiments/Aurora-demo1/static_refs_bench.sh
+nl -ba experiments/Aurora-demo1/preflight.sh
+
+# Python 工具
+nl -ba experiments/Aurora-demo1/tools/{build_traffic_segments,parse_sglang_log,stable_id,dump_run_meta,ingest_event_log,aggregate_static_refs}.py
+nl -ba experiments/Aurora-demo1/analysis/{sequential_trajectory,forgetting_metrics,alpha_k_per_snapshot}.py
 ```
 
-如果 `vendor/aurora/` 在 review 环境里没 clone，所有 Aurora 文件可以从
+如果 `vendor/aurora/` 在 review 环境里没 clone，所有 Aurora 上游文件可以从
 `https://github.com/togethercomputer/aurora` 在线读。
 
 ## 完成后
 
 - 不要直接 push fix —— 我会 review 你的发现后由我手动 patch。
-- 如果某个发现需要去看 Aurora 自己的源码才能确认，告诉我**你看了哪个文件的哪一
-  段**，我去验证。
-- 如果你发现一个看起来很严重但其实是误报的（例如 demo2 已经处理过的边界
-  case），也请明确说"看起来像 P0 但其实 demo2 已处理"，附证据。
+- 如果发现要先看 Aurora 自己的源码才能确认，告诉我**你看了哪个文件的哪一段**，我去验证。
+- 如果一个发现看起来很严重但其实是误报（demo2 已处理 / Aurora 上游已处理），明确说"看
+  起来像 P0 但其实 demo2 / Aurora 上游已处理"，附证据。
 
 谢谢。

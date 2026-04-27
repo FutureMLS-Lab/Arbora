@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
-"""Join (a) Aurora trainer event_log.jsonl, (b) snapshot bench results, (c) run_meta.json
-into a single wide CSV consumed by analysis/al_trajectory.py.
+"""Aggregate Phase 6 frozen-checkpoint bench output into one wide CSV.
+
+For sequential design we have ONE Aurora run per seed. Each cell of the bench
+wave wrote to:
+    results/<run_tag>/<iter_name>__eval-<domain>__rep<R>/results_*.jsonl
 
 Output schema (one row per (run_tag, iter, eval, rep)):
-    run_tag,seed,iter,t_unix,run_start_unix,wall_clock_min,n_samples_ingested,
-    n_updates_done,accept_count,reject_count,eval,rep,AL_mean,AL_std,n_bench_samples,
-    throughput_tok_s,latency_ms,init_draft_path,git_commit_specforge,git_commit_aurora
+    run_tag, seed, iter, iter_name, t_unix, eval, rep,
+    AL_mean, AL_std, n_bench_samples, latency_ms_mean,
+    git_commit_specforge, git_commit_aurora
 
-If event_log.jsonl is missing for a run (Aurora may not emit it natively in all
-versions), fall back to file mtime + None for token / update counts (warn).
+t_unix derives from:
+  - <run_dir>/checkpoints/<iter_name>/ mtime if available
+  - else None (analysis falls back to using event_log.jsonl if Aurora emits it)
+
+Excludes *smoke* run dirs from aggregation.
 """
 
 from __future__ import annotations
@@ -23,10 +29,10 @@ from pathlib import Path
 from statistics import mean, stdev
 
 
-ITER_RE = re.compile(r"iter_(\d+)")
+ITER_RE = re.compile(r"(\d+)(?!.*\d)")  # last contiguous run of digits
 
 
-def parse_iter_num(name: str) -> int | None:
+def parse_iter_step(name: str) -> int | None:
     m = ITER_RE.search(name)
     return int(m.group(1)) if m else None
 
@@ -49,39 +55,15 @@ def parse_bench_jsonl(path: Path) -> dict | None:
     if not als:
         return None
     return {
-        "AL_mean": mean(als),
-        "AL_std": stdev(als) if len(als) > 1 else 0.0,
+        "AL_mean": round(mean(als), 4),
+        "AL_std": round(stdev(als), 4) if len(als) > 1 else 0.0,
         "n_bench_samples": len(als),
-        "latency_ms_mean": (mean(lats) if lats else None),
+        "latency_ms_mean": round(mean(lats), 3) if lats else None,
     }
 
 
-def load_event_log(run_dir: Path) -> dict[int, dict]:
-    """Returns iter -> event row, if event_log.jsonl exists.
-
-    Search both locations: run_dir/event_log.jsonl and run_dir/checkpoints/event_log.jsonl
-    (Aurora may place it under either depending on version).
-    """
-    out: dict[int, dict] = {}
-    for candidate in (run_dir / "event_log.jsonl", run_dir / "checkpoints" / "event_log.jsonl"):
-        if not candidate.exists():
-            continue
-        for line in candidate.read_text().splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                rec = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if "iter" in rec:
-                out[int(rec["iter"])] = rec
-        break  # first match wins
-    return out
-
-
-def load_run_meta(results_dir: Path, run_tag: str) -> dict:
-    p = results_dir / run_tag / "run_meta.json"
+def load_run_meta(results_root: Path, run_tag: str) -> dict:
+    p = results_root / run_tag / "run_meta.json"
     if not p.exists():
         return {}
     try:
@@ -92,40 +74,40 @@ def load_run_meta(results_dir: Path, run_tag: str) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--results-root", type=Path, required=True,
-                    help="experiments/Aurora-demo1/results")
-    ap.add_argument("--checkpoints-root", type=Path, required=True,
-                    help="experiments/Aurora-demo1/checkpoints")
+    ap.add_argument("--results-root", type=Path, required=True)
+    ap.add_argument("--checkpoints-root", type=Path, required=True)
+    ap.add_argument("--eval-domains", nargs="+", required=True,
+                    help="Eval domains in expected cell name suffix")
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
 
     rows: list[dict] = []
-    # exclude smoke runs from trajectory aggregation
-    run_dirs = sorted(
-        d for d in args.checkpoints_root.iterdir()
-        if d.is_dir() and "smoke" not in d.name
-    )
+    run_dirs = sorted(d for d in args.checkpoints_root.iterdir()
+                      if d.is_dir() and "smoke" not in d.name and d.name.startswith("sequential_"))
+    if not run_dirs:
+        print(f"WARN: no sequential_* run dirs found under {args.checkpoints_root}", file=sys.stderr)
+        return 1
 
     for run_dir in run_dirs:
         run_tag = run_dir.name
         meta = load_run_meta(args.results_root, run_tag)
-        event_log = load_event_log(run_dir)
-
-        # group bench results: <results_root>/<run_tag>/<iter_name>__<eval>__rep<R>/results_*.jsonl
         cell_root = args.results_root / run_tag
         if not cell_root.exists():
-            print(f"WARN: no bench cells for {run_tag}", file=sys.stderr)
+            print(f"WARN: no bench cells dir for {run_tag}", file=sys.stderr)
             continue
 
         for cell in sorted(cell_root.iterdir()):
             if not cell.is_dir():
                 continue
-            parts = cell.name.split("__")
-            if len(parts) != 3:
+            # name format: <iter_name>__eval-<domain>__rep<R>
+            m = re.match(r"^(.+?)__eval-([^_]+)__rep(\d+)$", cell.name)
+            if not m:
                 continue
-            iter_name, eval_name, rep_str = parts
-            iter_num = parse_iter_num(iter_name)
-            rep = int(rep_str.replace("rep", "")) if rep_str.startswith("rep") else 0
+            iter_name, eval_d, rep_str = m.group(1), m.group(2), m.group(3)
+            if eval_d not in args.eval_domains:
+                continue
+            iter_step = parse_iter_step(iter_name)
+            rep = int(rep_str)
 
             jsonls = sorted(glob.glob(str(cell / "results_*.jsonl")))
             if not jsonls:
@@ -134,35 +116,18 @@ def main() -> int:
             if parsed is None:
                 continue
 
-            ev = event_log.get(iter_num or -1, {})
-            # Aurora writes ckpts under run_dir/checkpoints/<iter_name>/
             iter_dir = run_dir / "checkpoints" / iter_name
-            t_unix = ev.get("t_unix") or (iter_dir.stat().st_mtime if iter_dir.exists() else None)
-            run_start_unix = meta.get("run_start_unix")
-            wall_clock_min = (
-                round((t_unix - run_start_unix) / 60.0, 3)
-                if (t_unix is not None and run_start_unix) else None
-            )
+            t_unix = iter_dir.stat().st_mtime if iter_dir.exists() else None
 
             rows.append({
                 "run_tag": run_tag,
                 "seed": meta.get("seed", ""),
-                "iter": iter_num,
+                "iter": iter_step,
                 "iter_name": iter_name,
-                "eval": eval_name,
+                "t_unix": round(t_unix, 3) if t_unix else None,
+                "eval": eval_d,
                 "rep": rep,
-                "t_unix": t_unix,
-                "run_start_unix": run_start_unix,
-                "wall_clock_min": wall_clock_min,
-                "n_samples_ingested": ev.get("n_samples_ingested"),
-                "n_updates_done": ev.get("n_updates_done"),
-                "accept_count": ev.get("accept_count"),
-                "reject_count": ev.get("reject_count"),
-                "AL_mean": round(parsed["AL_mean"], 4),
-                "AL_std": round(parsed["AL_std"], 4),
-                "n_bench_samples": parsed["n_bench_samples"],
-                "latency_ms_mean": parsed["latency_ms_mean"],
-                "init_draft_path": meta.get("init_draft_path", ""),
+                **parsed,
                 "git_commit_specforge": meta.get("git_commit_specforge", ""),
                 "git_commit_aurora": meta.get("git_commit_aurora", ""),
                 "source_jsonl": jsonls[-1],
@@ -172,8 +137,9 @@ def main() -> int:
     if not rows:
         print("WARN: no rows aggregated", file=sys.stderr)
         return 1
+    fields = list(rows[0].keys())
     with args.out.open("w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+        w = csv.DictWriter(f, fieldnames=fields)
         w.writeheader()
         w.writerows(rows)
     print(f"Wrote {len(rows)} rows -> {args.out}")
