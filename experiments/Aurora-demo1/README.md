@@ -10,7 +10,7 @@ training-serving 闭环，回答两个问题：
 
 设计：**ONE Aurora online run，random init，sequential 2 轮 traffic（math → code →
 commonsense → finance → chat → math → code → commonsense → finance → chat），全程
-~300K serving requests**。Live AL 从 ~1.0 爬起，参考用户提供的"Per-Request AL"图。
+~250K serving requests**。Live AL 从 ~1.0 爬起，参考用户提供的"Per-Request AL"图。
 
 详细方案见 [EXPERIMENT_PLAN.md](EXPERIMENT_PLAN.md)。codex review prompt 见
 [CODEX_REVIEW_PROMPT.md](CODEX_REVIEW_PROMPT.md)。
@@ -20,7 +20,7 @@ commonsense → finance → chat → math → code → commonsense → finance �
 | Phase | 状态 | 备注 |
 |---|---|---|
 | Phase 0：setup_aurora.sh + preflight.sh | ✅ 已完成 | aurora env (py3.12) + `_sglang` fork @ `0f2df937` + sglang.patch + Qwen3-4B HF cache 复用 |
-| **Phase 0.5：两条 baseline 训练**（设计变更后重做）| ⏳ 待 sbatch | round1=每 domain 30K (150K total) + round1_2=每 domain 60K (300K total)，5 epoch each；并行 ~7.5h on 2×8 H200 |
+| **Phase 0.5：两条 baseline 训练**（设计变更后重做）| ⏳ 待 sbatch | round1=每 domain 25K (125K total) + round1_2=每 domain 50K (250K total)，5 epoch each；并行 ~6h on 2×8 H200 |
 | Phase 1：static refs bench（baseline × 5 eval）| ⏳ 待 | Phase 0.5 done 后 |
 | Phase 2：smoke run | ⏳ 待 | Phase 1 done 后 |
 | Phase 3：full sequential run | ⏳ 待 | smoke 通过后 |
@@ -45,7 +45,7 @@ experiments/Aurora-demo1/
 ├── run_aurora_sequential.sh       # Phase 2/3：sequential run wrapper
 ├── snapshot_bench_wave.sh         # Phase 6：5 evals × all snapshots × 2 reps
 ├── tools/
-│   ├── build_traffic_segments.py  # 把 5 个 merged_<domain>_train_shuffled.jsonl 切 2×30K = 10 段
+│   ├── build_traffic_segments.py  # 把 5 个 onlinesd_<domain>_50k_with_resp.jsonl shuffle + 切 2×25K = 10 段
 │   ├── parse_sglang_log.py        # SGLang request log → live AL CSV
 │   ├── stable_id.py               # leakage 检查（hash 全 conversation）
 │   ├── dump_run_meta.py           # 落 run_meta.json（含 traffic_seq / per_segment）
@@ -55,8 +55,8 @@ experiments/Aurora-demo1/
 │   ├── sequential_trajectory.py   # 主图：live + frozen + 5 baseline + 10 段背景
 │   ├── forgetting_metrics.py      # peak/return/forgetting/recovery + bootstrap CI
 │   └── alpha_k_per_snapshot.py    # final snapshot 的 α₀..α₅
-├── baseline_train_round1/         # Phase 0.5 round1 输出（150K shuffled）
-├── baseline_train_round1_2/       # Phase 0.5 round1+round2 输出（300K shuffled）
+├── baseline_train_round1/         # Phase 0.5 round1 输出（125K shuffled）
+├── baseline_train_round1_2/       # Phase 0.5 round1+round2 输出（250K shuffled）
 ├── checkpoints/                   # Aurora run 输出（sequential_seed42/checkpoints/...）
 ├── results/                       # bench cells / static_refs / run_meta / live_trace / timeline
 ├── figures/                       # 出图
@@ -82,17 +82,17 @@ python experiments/Aurora-demo1/tools/build_traffic_segments.py
 ls experiments/Aurora-demo1/../../cache/dataset/aurora_segments/round{1,2}/
 ```
 
-### 1. Phase 0.5：训练**两条** baseline（~7.5h 并行 / ~11h 串行）
+### 1. Phase 0.5：训练**两条** baseline（~6h 并行 / ~9h 串行）
 
-两条 baseline 对应 online 走完 round1（150K）和 round2（300K）的数据曝光量。两节点
+两条 baseline 对应 online 走完 round1（125K）和 round2（250K）的数据曝光量。两节点
 并行最优：
 
 ```bash
-# baseline_round1_2 跑得久（7.5h），扔 gpuh2001 满核满内存
+# baseline_round1_2 跑得久（~6h），扔 gpuh2001 满核满内存
 sbatch --nodelist=gpuh2001 \
        experiments/Aurora-demo1/train_baseline.sh round1_2
 
-# baseline_round1 跑得快（3.75h），扔 gpuh2002 限核限内存（jhli 占了一部分）
+# baseline_round1 跑得快（~3h），扔 gpuh2002 限核限内存（jhli 占了一部分）
 sbatch --nodelist=gpuh2002 --cpus-per-task=24 --mem=800G \
        experiments/Aurora-demo1/train_baseline.sh round1
 
@@ -183,7 +183,7 @@ python experiments/Aurora-demo1/analysis/forgetting_metrics.py \
 
 | Phase | 时长 |
 |---|---|
-| 0.5 baseline 训练 | ~7.5h |
+| 0.5 baseline 训练 | ~6h 并行 / ~9h 串行 |
 | 1 static refs bench | ~30 min |
 | 2 smoke | ~1h |
 | 3 full sequential | ~4h |
@@ -194,7 +194,7 @@ python experiments/Aurora-demo1/analysis/forgetting_metrics.py \
 ## 数据流
 
 ```
-cache/dataset/merged/merged_<domain>_train_shuffled.jsonl  (5 files)
+cache/dataset/onlinesd_<domain>_50k_with_resp.jsonl  (5 files, 50K each)
         │
         ├─→ build_traffic_segments.py
         │      └─→ aurora_segments/round{1,2}/{chat,code,...}.jsonl  (10 files)

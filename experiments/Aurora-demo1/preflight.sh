@@ -30,13 +30,15 @@ if [[ "$AURORA_HEADS" != "20 4" ]]; then
     warn "Aurora draft_config heads != '20 4' (got '$AURORA_HEADS'); plan assumes 20/4"
 fi
 
-# 3. Per-domain training pools (used by Phase 0.5 baseline + Aurora segment slicer)
-echo "Checking per-domain pools (cache/dataset/merged/) ..."
+# 3. Per-domain training pools (used by Phase 0.5 baseline + Aurora segment slicer).
+# demo2 generated cache/dataset/onlinesd_<domain>_50k_with_resp.jsonl (50K samples each).
+# build_traffic_segments.py slices each pool into round1/round2 (default 25K/segment).
+echo "Checking per-domain pools (cache/dataset/onlinesd_<domain>_50k_with_resp.jsonl) ..."
 for d in "${DOMAINS[@]}"; do
-    F="$REPO_ROOT/cache/dataset/merged/merged_${d}_train_shuffled.jsonl"
+    F="$REPO_ROOT/cache/dataset/onlinesd_${d}_50k_with_resp.jsonl"
     [[ -f "$F" ]] || fail "missing $F (demo2 should have generated it)"
     N=$(wc -l < "$F")
-    [[ "$N" -ge 60000 ]] || fail "$F only has $N lines (need ≥60K for 2×30K rounds)"
+    [[ "$N" -ge 50000 ]] || fail "$F only has $N lines (need ≥50K for 2×25K rounds)"
     echo "  OK $F ($N lines)"
 done
 
@@ -56,7 +58,7 @@ TMP=$(mktemp -d)
 trap "rm -rf $TMP" EXIT
 for d in "${DOMAINS[@]}"; do
     python "$EXP_DIR/tools/stable_id.py" \
-        --in "$REPO_ROOT/cache/dataset/merged/merged_${d}_train_shuffled.jsonl" \
+        --in "$REPO_ROOT/cache/dataset/onlinesd_${d}_50k_with_resp.jsonl" \
         --out "$TMP/train_${d}.txt"
     python "$EXP_DIR/tools/stable_id.py" \
         --in "$REPO_ROOT/cache/dataset/onlinesd_eval_${d}.jsonl" \

@@ -13,13 +13,13 @@
 # Phase 0.5: train an offline-shuffled multi-domain baseline draft. Two
 # variants exist, matching online's data exposure at end of each round:
 #
-#   round1    = 5 × 30K = 150K shuffled samples (≡ what online sees in round 1)
+#   round1    = 5 × 25K = 125K shuffled samples (≡ what online sees in round 1)
 #               trained on aurora_baseline_round1_shuffled.jsonl
-#               ~3.75h on 8 H200 (5 epochs × 750K sample-passes)
+#               ~3h on 8 H200 (5 epochs × 625K sample-passes)
 #
-#   round1_2  = 5 × 60K = 300K shuffled samples (≡ what online sees in 2 rounds)
+#   round1_2  = 5 × 50K = 250K shuffled samples (≡ what online sees in 2 rounds)
 #               trained on aurora_baseline_round1_2_shuffled.jsonl
-#               ~7.5h on 8 H200 (5 epochs × 1.5M sample-passes)
+#               ~6h on 8 H200 (5 epochs × 1.25M sample-passes)
 #
 # Both reference jsonls are pre-built by tools/build_traffic_segments.py. The
 # resulting drafts serve as STATIC reference lines on the trajectory plot
@@ -71,7 +71,18 @@ mkdir -p "$TORCHINDUCTOR_CACHE_DIR"
 [[ -f "$AURORA_DRAFT_CFG" ]] \
     || { echo "FATAL: missing $AURORA_DRAFT_CFG; run setup_aurora.sh"; exit 1; }
 [[ -f "$INPUT_DATA" ]] \
-    || { echo "FATAL: missing $INPUT_DATA; run tools/build_traffic_segments.py first"; exit 1; }
+    || { echo "FATAL: missing $INPUT_DATA; run \`python experiments/Aurora-demo1/tools/build_traffic_segments.py\` first"; exit 1; }
+
+# Sanity-check sample count matches expected for this variant
+N_SAMPLES_ACTUAL=$(wc -l < "$INPUT_DATA")
+case "$VARIANT" in
+    round1)    EXPECTED=125000 ;;   # 5 × 25K
+    round1_2)  EXPECTED=250000 ;;   # 5 × 50K
+esac
+if [[ "$N_SAMPLES_ACTUAL" -ne "$EXPECTED" ]]; then
+    echo "WARN: $INPUT_DATA has $N_SAMPLES_ACTUAL samples but expected $EXPECTED for variant=$VARIANT" >&2
+    echo "       (could indicate per-segment override at slice time; double-check before sbatch)" >&2
+fi
 
 mkdir -p "$OUTPUT_DIR"
 
