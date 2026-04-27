@@ -6,39 +6,47 @@
 #SBATCH --gres=gpu:8
 #SBATCH --cpus-per-task=192
 #SBATCH --mem=1900G
-#SBATCH --time=01:00:00
+#SBATCH --time=02:00:00
 #SBATCH --output=experiments/Aurora-demo1/logs/static_refs_%j.log
 #SBATCH --error=experiments/Aurora-demo1/logs/static_refs_%j.log
 
-# Phase 1: bench the offline-pretrained shuffle multi-domain BASELINE draft
-# on each of the 5 onlinesd domain eval splits. Output is the source for the
-# horizontal reference lines drawn in the trajectory figure.
+# Phase 1: bench BOTH offline-shuffled baselines on each of the 5 onlinesd
+# domain eval splits. These are the horizontal reference lines on the trajectory
+# figure — plotted at the wall-clock where online completes each round.
+#
+# Variants benched:
+#   baseline_round1    (150K shuffled, ≡ online round-1 exposure)
+#   baseline_round1_2  (300K shuffled, ≡ online 2-round total exposure)
 #
 # Spec config (1, 5, 1, 6) — same as Aurora's run.sh defaults.
-# Single-GPU bench per cell, 5 cells (one per eval domain), 8-GPU wave fits in 1 wave.
+# 2 ckpts × 5 evals = 10 cells. 8-GPU wave fits in 2 waves.
 
 set -euo pipefail
 
 REPO_ROOT="/data/home/chuyi2024/rw/speculative-decoding/SpecForge"
 EXP_DIR="$REPO_ROOT/experiments/Aurora-demo1"
 RESULTS_DIR="$EXP_DIR/results/static_refs"
-EVAL_DIR="$REPO_ROOT/cache/dataset"
 
-# The Phase 0.5 baseline draft. Pick the final epoch of the latest train output.
-BASELINE_PARENT="$EXP_DIR/baseline_train"
-BASELINE_DRAFT=$(ls -d "$BASELINE_PARENT"/epoch_*_step_* 2>/dev/null | sort -V | tail -1)
-
-if [[ -z "$BASELINE_DRAFT" || ! -f "$BASELINE_DRAFT/config.json" ]]; then
-    echo "FATAL: no baseline draft under $BASELINE_PARENT/epoch_*_step_*" >&2
-    echo "       Run sbatch $EXP_DIR/train_baseline.sh first." >&2
-    exit 1
-fi
-
+VARIANTS=(round1 round1_2)
 EVAL_DOMAINS=(chat code commonsense finance math)
-# Match demo2's onlinesd eval split sizes (see experiments/draft-demo2/bench_matrix.sh)
+# demo2 onlinesd eval split sizes (matches benchmarker/onlinesd.py registry)
 declare -A EVAL_N=(
     [chat]=200 [code]=364 [commonsense]=400 [finance]=200 [math]=400
 )
+
+# Locate baseline final epochs
+declare -A BASELINE_DRAFT
+for v in "${VARIANTS[@]}"; do
+    parent="$EXP_DIR/baseline_train_${v}"
+    last=$(ls -d "$parent"/epoch_*_step_* 2>/dev/null | sort -V | tail -1)
+    if [[ -z "$last" || ! -f "$last/config.json" ]]; then
+        echo "FATAL: no baseline_${v} draft at $parent/epoch_*_step_*" >&2
+        echo "       Run: sbatch $EXP_DIR/train_baseline.sh ${v}" >&2
+        exit 1
+    fi
+    BASELINE_DRAFT[$v]="$last"
+    echo "  baseline_${v}: $last"
+done
 
 cd "$REPO_ROOT"
 mkdir -p "$RESULTS_DIR"
@@ -52,23 +60,30 @@ export HF_HUB_OFFLINE=1
 export HF_DATASETS_OFFLINE=1
 export TRANSFORMERS_OFFLINE=1
 
-echo "=============================================="
-echo "Static refs bench"
-echo "  baseline draft: $BASELINE_DRAFT"
-echo "  eval domains:   ${EVAL_DOMAINS[*]}"
-echo "=============================================="
+# Build cell list: 2 variants × 5 domains = 10 cells
+declare -a CELLS=()
+for v in "${VARIANTS[@]}"; do
+    for d in "${EVAL_DOMAINS[@]}"; do
+        CELLS+=("$v|$d")
+    done
+done
+NCELLS=${#CELLS[@]}
+echo "Total cells: $NCELLS"
 
 bench_one() {
-    local gpu="$1" eval_d="$2"
-    local out_dir="$RESULTS_DIR/baseline__${eval_d}"
+    local gpu="$1" cell="$2"
+    local variant eval_d
+    IFS='|' read -r variant eval_d <<< "$cell"
+    local draft="${BASELINE_DRAFT[$variant]}"
+    local out_dir="$RESULTS_DIR/baseline_${variant}__${eval_d}"
     mkdir -p "$out_dir"
     local n="${EVAL_N[$eval_d]}"
     [[ -n "$n" ]] || { echo "WARN: no EVAL_N for $eval_d" >&2; return 0; }
-    echo "GPU=$gpu  baseline @ onlinesd:${n}:${eval_d}"
+    echo "GPU=$gpu  baseline_${variant} @ onlinesd:${n}:${eval_d}"
     CUDA_VISIBLE_DEVICES="$gpu" \
     python benchmarks/bench_eagle3.py \
         --model-path Qwen/Qwen3-4B \
-        --speculative-draft-model-path "$BASELINE_DRAFT" \
+        --speculative-draft-model-path "$draft" \
         --speculative-algorithm EAGLE3 \
         --speculative-num-steps 5 \
         --speculative-eagle-topk 1 \
@@ -79,21 +94,27 @@ bench_one() {
         --config-list "1,5,1,6" \
         --benchmark-list "onlinesd:${n}:${eval_d}" \
         --output-dir "$out_dir" \
-        --name "baseline__${eval_d}" \
-        > "$EXP_DIR/logs/static_baseline_${eval_d}_gpu${gpu}.log" 2>&1 \
-        || echo "FAIL gpu=$gpu eval=$eval_d" >> "$RESULTS_DIR/failures.log"
+        --name "baseline_${variant}__${eval_d}" \
+        > "$EXP_DIR/logs/static_baseline_${variant}_${eval_d}_gpu${gpu}.log" 2>&1 \
+        || echo "FAIL gpu=$gpu cell=$cell" >> "$RESULTS_DIR/failures.log"
 }
 
-# 5 cells fits in 1 wave (GPU 0..4)
-PIDS=()
-for g in 0 1 2 3 4; do
-    [[ "$g" -lt "${#EVAL_DOMAINS[@]}" ]] || break
-    bench_one "$g" "${EVAL_DOMAINS[$g]}" &
-    PIDS+=($!)
+# 8-GPU wave (2 waves to cover 10 cells)
+i=0
+while [[ "$i" -lt "$NCELLS" ]]; do
+    PIDS=()
+    for g in 0 1 2 3 4 5 6 7; do
+        idx=$((i + g))
+        [[ "$idx" -lt "$NCELLS" ]] || break
+        bench_one "$g" "${CELLS[$idx]}" &
+        PIDS+=($!)
+    done
+    for pid in "${PIDS[@]}"; do wait "$pid" || true; done
+    i=$((i + 8))
+    echo "Wave done: $i / $NCELLS"
 done
-for pid in "${PIDS[@]}"; do wait "$pid" || true; done
 
-# Aggregate
+# Aggregate (handles multiple ckpts)
 python "$EXP_DIR/tools/aggregate_static_refs.py" \
     --results-dir "$RESULTS_DIR" \
     --out "$RESULTS_DIR/static_refs.csv"

@@ -4,12 +4,20 @@
 SGLang with `--log-requests --log-requests-level 2` emits one log line per
 completed request that includes timing, accept_length, and other fields.
 The exact format depends on SGLang version, so we use a robust regex-based
-parser that searches each line for `accept_length=<num>` and friends.
+parser that searches each line for `accept_length` and friends.
+
+This parser is designed to work with sglang fork commit 0f2df937 (the version
+pinned by Aurora's tools/build_conda.sh). Two classes of lines mention
+"accept_length":
+  - Per-request finish events (request_logger): carry `output_tokens` /
+    `completion_tokens` on the same line. We KEEP these.
+  - Scheduler periodic stats: `avg_spec_accept_length=`, `running_req=`,
+    `gen throughput`, `prefill`, `decode batch`, etc. We REJECT these.
 
 Output CSV columns:
     req_idx,t_unix,accept_length,output_tokens,prompt_tokens,latency_s
 
-req_idx is 0-based across the whole log file (the order requests completed in).
+req_idx is 0-based across kept rows (the order requests completed in).
 t_unix comes from the log line timestamp if parseable; otherwise approximated
 from the file's mtime backwards.
 """

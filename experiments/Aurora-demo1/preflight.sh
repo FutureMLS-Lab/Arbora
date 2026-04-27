@@ -90,11 +90,19 @@ fi
 [[ -f "$REPO_ROOT/benchmarks/benchmarker/onlinesd.py" ]] || \
     fail "benchmarks/benchmarker/onlinesd.py missing (needed for onlinesd:N:domain bench)"
 
-# 9. Bootstrap seed (only required pre-Phase 3, not pre-Phase 0.5; warn-only)
-BOOTSTRAP="$REPO_ROOT/cache/dataset/aurora_baseline_5x50k_shuffled.jsonl"
-if [[ ! -f "$BOOTSTRAP" ]]; then
-    warn "bootstrap seed $BOOTSTRAP not yet built — will be created by train_baseline.sh"
-    warn "Phase 3 (run_aurora_sequential.sh) will block until this exists"
+# 9. Traffic segments + 2-tier baseline + bootstrap (built by build_traffic_segments.py)
+SEG_DIR="$REPO_ROOT/cache/dataset/aurora_segments"
+BASELINE_R1="$REPO_ROOT/cache/dataset/aurora_baseline_round1_shuffled.jsonl"
+BASELINE_R1_2="$REPO_ROOT/cache/dataset/aurora_baseline_round1_2_shuffled.jsonl"
+BOOTSTRAP="$REPO_ROOT/cache/dataset/aurora_bootstrap_seed_1k.jsonl"
+for path in "$BASELINE_R1" "$BASELINE_R1_2" "$BOOTSTRAP"; do
+    if [[ ! -f "$path" ]]; then
+        warn "  not yet built: $path"
+        warn "  → run: python experiments/Aurora-demo1/tools/build_traffic_segments.py"
+    fi
+done
+if [[ ! -d "$SEG_DIR/round1" || ! -d "$SEG_DIR/round2" ]]; then
+    warn "  traffic segments not yet built; run build_traffic_segments.py before Phase 3"
 fi
 
 echo

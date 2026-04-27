@@ -15,31 +15,36 @@ training-serving 闭环，回答两个问题：
 
 ## 2. 实验设计（一张图回答）
 
-**ONE Aurora online run，random-init draft + balanced offline bootstrap dataset
-+ sequential 2-轮 traffic，全程实时 + 离线 bench AL。**
+**ONE Aurora online run，random-init draft + minimal 1K bootstrap seed + sequential
+2-轮 traffic，VS 两条 offline-shuffle 静态参考线（150K + 300K，严格匹配 online 的
+数据曝光量）。**
 
-### ⚠ 实验定义（不是实现细节）
+### ⚠ 控制变量设计（**关键，请仔细读**）
 
-Aurora trainer 是 "offline dataset dispatch + online callback" 双源训练。我们
-**不是纯 callback-only from random**，而是：
+Aurora trainer 是 "offline dataset dispatch + online callback" 双源训练，
+`dataset.train_data_path` 必须非空。我们这样切分：
 
 - **Random-init draft**：trainer 从 `draft_config.json` 架构现造（`unset DRAFT_MODEL`
   触发 Aurora scratch 模式）。
-- **Offline bootstrap dataset = `aurora_baseline_5x50k_shuffled.jsonl`**（Phase 0.5
-  baseline 训练用的同一份 250K samples，5 domain × 50K，shuffled 平衡）：trainer 把
-  这个 dataset 当作 offline-side dispatch 来源，与 SGLang 在线 callback 的样本同时
-  进入训练 pool。
+- **Bootstrap seed = `aurora_bootstrap_seed_1k.jsonl`**（5 domain × 200 samples = 1K，
+  shuffled）：仅供 trainer 启动时的 offline dispatch 路径。1K 样本几分钟跑完，之后
+  trainer 完全靠 SGLang callback 驱动。这是接近 "纯 sequential online" 的最小妥协。
 - **Sequential traffic via SGLang callback**：10 段 × 30K = 300K serving requests，
-  按 math → code → commonsense → finance → chat × 2 轮顺序切。
+  按 math → code → commonsense → finance → chat × 2 轮顺序切。每段是 pool 的连续
+  非重叠切片，round1=`pool[0:30K]`, round2=`pool[30K:60K]`。
 
-**这套定义的研究含义**：观察的 forgetting / recovery 是 **"在 balanced offline
-warmup 之上叠加 sequential online shift 时"** 的现象，**不是"完全没见过任何 domain"
-的纯 cold-start**。论文叙述、图注、reviewer 答辩都按这个定义写。
+### 控制变量对照（2-tier baseline）
 
-> 选这个定义的理由：Aurora 的 `dataset.train_data_path` 必须非空（trainer 启动需要），
-> 用 round1/math 当 seed 会偏置 math，用最小空 jsonl 又会让 trainer 启动行为偏离 Aurora
-> 默认假设。balanced 5-domain shuffle 是**对所有 domain 对称、无偏置**的折衷，且与
-> baseline 训练数据完全重合，便于"online vs offline shuffle pretrain"的清晰对比。
+为了严格控制变量，offline baseline 用的样本 = online 看过的样本，只是 shuffle 顺序不同：
+
+| 参考线 | 数据 | 训练对象 | 对应 online 时间点 |
+|---|---|---|---|
+| **baseline-1**（150K shuffled）| round1 五个 domain segments cat'd shuffled | 一个静态 draft | online 走完 round 1 时（segment 5 末尾）|
+| **baseline-2**（300K shuffled）| round1 + round2 全部 segments cat'd shuffled | 一个静态 draft | online 走完 round 2 时（segment 10 末尾）|
+
+→ 两条参考线在主图上以**水平虚线**画出。比较 online 末端 vs baseline 同数据量的离线
+shuffle，直接回答 "online sequential 是否打得过 offline shuffle pretrain"，equal-data
+control 干净。
 
 ### 2.1 Init draft
 
@@ -47,9 +52,8 @@ warmup 之上叠加 sequential online shift 时"** 的现象，**不是"完全�
 `DRAFT_MODEL` 环境变量时，trainer 从 `draft_config.json` 架构现造一个 random-init
 draft 写到 `$OUTPUT_DIR/scratch_draft_model/`，SGLang 等它出来再 load。
 
-→ live AL trace 起点是 random draft 在 balanced bootstrap 上 warm 起来后的水平
-（不是参考图那种 ~1.0；预计 ~1.5-2.0）。warmup 时长由 `training.save_interval`
-和 trainer 启动到 SGLang 健康的耗时决定，smoke 校准。
+→ live AL trace 起点 ≈ 1.0（参考图所示），1K bootstrap 上几分钟 warmup 后开始随
+sequential traffic 上升。
 
 ### 2.2 Traffic 2 轮 sequential
 
@@ -79,21 +83,30 @@ round2: math → code → commonsense → finance → chat
 3. **Static baseline reference**（点线）：Phase 0.5 的 shuffle multi-domain pretrained
    draft 在 5 个 eval 上的 AL，5 条点状水平线，回答 "online vs offline shuffle pretrain"。
 
-### 2.4 Baseline draft（Phase 0.5）
+### 2.4 Baseline drafts（Phase 0.5，**两条**）
 
-**ONE** offline pretrained draft：5 domain × 50K = 250K samples，shuffled，5 epochs。
+**TWO** offline pretrained drafts，对应 online 在 round1 末和 round2 末的数据曝光量：
 
-| 组件 | 值 |
-|---|---|
-| 训练命令 | SpecForge 的 `scripts/train_eagle3.py`（demo2 验证过的同一管道）|
+| 变体 | 数据 | 样本数 | epochs | 时长（8×H200）|
+|---|---|---:|---:|---:|
+| `baseline_round1` | `aurora_baseline_round1_shuffled.jsonl` | 150K | 5 | ~3.75h |
+| `baseline_round1_2` | `aurora_baseline_round1_2_shuffled.jsonl` | 300K | 5 | ~7.5h |
+
+| 训练管道 | SpecForge 的 `scripts/train_eagle3.py`（demo2 验证过的同一管道）|
 | draft_config | Aurora 的 `examples/qwen3-4b-external-with-draft/draft_config.json`（hidden=2560, heads=20/4, layers=1, ttt=5）|
-| 数据 | `cache/dataset/aurora_baseline_5x50k_shuffled.jsonl`（确定性 shuffle，固定 key）|
-| 时长预算 | demo2 50K×6epoch 是 1.5h，本次 250K×5epoch ≈ 7.5h on 8×H200 |
 
-**关键副作用**：`aurora_baseline_5x50k_shuffled.jsonl` 同时被 Phase 3 当作 Aurora trainer 的
-`dataset.train_data_path`（即 offline-side bootstrap dispatch 数据）。Aurora 是
-"offline dataset dispatch + online callback" 双源训练，两边并行。我们用同一份 5-domain
-shuffled 数据做 bootstrap，避免单 domain（如 round1/math）作为 seed 时的预热偏置。
+**两条 baseline 数据源完全等于 online 走过的样本**，只是 shuffle 顺序不同——这是
+clean control variable design，回答 "online sequential vs offline shuffle pretrain
+谁更高 AL（同等数据量）"。
+
+**两节点并行**（gpuh2001 + gpuh2002）：
+```bash
+sbatch --nodelist=gpuh2001 experiments/Aurora-demo1/train_baseline.sh round1_2 &  # 7.5h
+sbatch --nodelist=gpuh2002 --cpus-per-task=24 --mem=800G \
+       experiments/Aurora-demo1/train_baseline.sh round1 &                         # 3.75h
+wait
+```
+→ 总 Phase 0.5 ≈ 7.5h（瓶颈是 baseline_round1_2）；如果串行则 11.25h。
 
 ## 3. 三个硬约束
 
@@ -115,16 +128,16 @@ merged_train_data.jsonl` —— Aurora 自家的混合数据。我们必须 `exp
 
 ## 4. 时间预算
 
-| 阶段 | 时长 | 资源 |
-|---|---|---|
-| Phase 0：setup_aurora.sh + preflight.sh | ~1h | 登录节点（已完成）|
-| **Phase 0.5：baseline 训练** | **~7.5h** | 8×H200 |
-| Phase 1：static refs bench（baseline × 5 eval）| ~30 min | 8×H200 |
-| Phase 2：smoke run（10 segments × 1K request = 10K total）| ~1h | 8×H200 |
-| Phase 3：full sequential run（10 × 30K = 300K request）| ~4h | 8×H200 |
-| Phase 6：snapshot bench wave（~50 snapshots × 5 evals × 2 reps = 500 cells）| ~3.3h | 8×H200 |
-| Phase 7：analysis（出主图 + 遗忘量化）| ~10 min | 登录节点 |
-| **N=1 合计** | **~17h** | |
+| 阶段 | 时长（serial）| 时长（2节点并行）| 资源 |
+|---|---|---|---|
+| Phase 0：setup_aurora.sh + preflight.sh | ~1h | ~1h | 登录节点（已完成）|
+| **Phase 0.5：两条 baseline 训练**（round1=3.75h, round1_2=7.5h）| **~11.25h** | **~7.5h** | 8×H200 / 节点 |
+| Phase 1：static refs bench（2 baselines × 5 eval = 10 cells）| ~30 min | ~30 min | 8×H200 |
+| Phase 2：smoke run（10 segments × 1K request = 10K total）| ~1h | ~1h | 8×H200 |
+| Phase 3：full sequential run（10 × 30K = 300K request）| ~4h | ~4h | 8×H200 |
+| Phase 6：snapshot bench wave（~50 snapshots × 5 evals × 2 reps = 500 cells）| ~3.3h | ~3.3h | 8×H200 |
+| Phase 7：analysis | ~10 min | ~10 min | 登录节点 |
+| **N=1 合计** | **~21h** | **~17h** | |
 
 > N=2 可选扩展：再跑一遍 Phase 3（seed=1337）+ 再 bench wave，加 ~7-8h。仅当 N=1 出现
 > "趋势但 CI 跨 0" 才触发。

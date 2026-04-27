@@ -107,13 +107,14 @@ def main() -> int:
             continue
         frozen_iter_eval[(r["iter_name"], r["eval"])].append(al)
 
-    # Static baseline
-    baseline: dict[str, float] = {}
+    # Static baselines (2-tier)
+    baselines: dict[str, dict[str, float]] = {"baseline_round1": {}, "baseline_round1_2": {}}
     if args.baseline_static_csv and args.baseline_static_csv.exists():
         for r in load_csv(args.baseline_static_csv):
-            if r.get("ckpt") == "baseline":
+            ckpt = r.get("ckpt", "")
+            if ckpt in baselines:
                 try:
-                    baseline[r["eval"]] = float(r["AL_mean"])
+                    baselines[ckpt][r["eval"]] = float(r["AL_mean"])
                 except (KeyError, ValueError):
                     pass
 
@@ -121,9 +122,10 @@ def main() -> int:
     md = ["# Forgetting metrics", "",
           f"Source frozen csv: `{args.frozen_csv}`",
           f"Timeline: `{args.timeline_csv}`",
-          f"Baseline (offline shuffle 5×50K): {dict(baseline)}",
-          "", "| domain | peak_round1 | end_round1 | return_round2 (start) | peak_round2 | forgetting | recovery | vs_baseline |",
-          "|---|---:|---:|---:|---:|---:|---:|---:|"]
+          f"Offline shuffle baseline-1 (round1, 150K samples): {dict(baselines['baseline_round1'])}",
+          f"Offline shuffle baseline-2 (round1+round2, 300K samples): {dict(baselines['baseline_round1_2'])}",
+          "", "| domain | peak_R1 | end_R1 | return_R2 | peak_R2 | forgetting | recovery | vs_b1 (R1 end) | vs_b2 (R2 end) |",
+          "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
 
     summary: dict[str, dict[str, float]] = {}
     for d in args.domains:
@@ -156,34 +158,41 @@ def main() -> int:
 
         forgetting = peak1 - ret2
         recovery = peak2 - ret2
-        peak_overall = max(peak1, peak2)
-        vs_b = peak_overall - baseline.get(d, float("nan"))
+        b1 = baselines["baseline_round1"].get(d, float("nan"))      # online R1 end vs offline 150K
+        b2 = baselines["baseline_round1_2"].get(d, float("nan"))    # online R2 peak vs offline 300K
+        vs_b1 = end1 - b1
+        vs_b2 = peak2 - b2
 
         md.append(f"| {d} | {peak1:.3f} | {end1:.3f} | {ret2:.3f} | {peak2:.3f} | "
-                  f"{forgetting:+.3f} | {recovery:+.3f} | {vs_b:+.3f} |")
+                  f"{forgetting:+.3f} | {recovery:+.3f} | {vs_b1:+.3f} | {vs_b2:+.3f} |")
 
         summary[d] = dict(peak_round1=peak1, end_round1=end1, return_round2=ret2,
                           peak_round2=peak2, forgetting=forgetting, recovery=recovery,
-                          vs_baseline=vs_b)
+                          vs_baseline_round1=vs_b1, vs_baseline_round1_2=vs_b2)
 
     md.append("")
     md.append("**Reading the table:**")
     md.append("- `forgetting > 0`: AL on D dropped while trainer was on other domains.")
     md.append("- `recovery > 0`: round2 re-training on D climbed back up from the dip.")
-    md.append("- `vs_baseline > 0`: online RL exceeded a 5×50K offline shuffle baseline on this domain.")
-    md.append("- `vs_baseline < 0`: offline multi-domain pretrain wins (Aurora ceiling lower).")
+    md.append("- `vs_b1`: online END-OF-ROUND-1 AL on D minus offline-shuffle-150K AL on D.")
+    md.append("  Positive → online sequential beats offline shuffle on equal data; negative → offline wins.")
+    md.append("- `vs_b2`: online ROUND-2-PEAK AL on D minus offline-shuffle-300K AL on D.")
+    md.append("  Same interpretation, but at 2× exposure.")
     md.append("")
 
-    # Aggregate forgetting / recovery across domains with bootstrap CI
+    # Aggregate across domains with bootstrap CI
     all_forget = [v["forgetting"] for v in summary.values()]
     all_recover = [v["recovery"] for v in summary.values()]
-    all_vs_b = [v["vs_baseline"] for v in summary.values()
-                if not (v["vs_baseline"] != v["vs_baseline"])]  # filter NaN
+    all_vs_b1 = [v["vs_baseline_round1"] for v in summary.values()
+                 if v["vs_baseline_round1"] == v["vs_baseline_round1"]]
+    all_vs_b2 = [v["vs_baseline_round1_2"] for v in summary.values()
+                 if v["vs_baseline_round1_2"] == v["vs_baseline_round1_2"]]
 
     md.append("## Aggregate (across domains)")
     for label, vals in (("forgetting", all_forget),
                         ("recovery", all_recover),
-                        ("vs_baseline", all_vs_b)):
+                        ("vs_baseline_round1 (online_R1_end - offline_150K)", all_vs_b1),
+                        ("vs_baseline_round1_2 (online_R2_peak - offline_300K)", all_vs_b2)):
         if not vals:
             continue
         m, lo, hi = bootstrap_ci(vals, n_boot=args.bootstrap)

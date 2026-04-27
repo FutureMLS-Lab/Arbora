@@ -81,18 +81,29 @@ python experiments/Aurora-demo1/tools/build_traffic_segments.py
 ls experiments/Aurora-demo1/../../cache/dataset/aurora_segments/round{1,2}/
 ```
 
-### 1. Phase 0.5：训练唯一一个 baseline draft（~7.5h）
+### 1. Phase 0.5：训练**两条** baseline（~7.5h 并行 / ~11h 串行）
+
+两条 baseline 对应 online 走完 round1（150K）和 round2（300K）的数据曝光量。两节点
+并行最优：
 
 ```bash
-sbatch experiments/Aurora-demo1/train_baseline.sh
+# baseline_round1_2 跑得久（7.5h），扔 gpuh2001 满核满内存
+sbatch --nodelist=gpuh2001 \
+       experiments/Aurora-demo1/train_baseline.sh round1_2
+
+# baseline_round1 跑得快（3.75h），扔 gpuh2002 限核限内存（jhli 占了一部分）
+sbatch --nodelist=gpuh2002 --cpus-per-task=24 --mem=800G \
+       experiments/Aurora-demo1/train_baseline.sh round1
+
 squeue -u $USER -o "%.10i %.20j %.8T %.10M %.6D %R"
 ```
 
-H200 排队，等。完成后：
+完成后两个都得 COMPLETED：
 
 ```bash
-sacct -j <jobid> --format=JobID,State,Elapsed,ExitCode
-ls -d experiments/Aurora-demo1/baseline_train/epoch_*_step_*
+sacct -j <jobid_r1>,<jobid_r1_2> --format=JobID,State,Elapsed,ExitCode
+ls -d experiments/Aurora-demo1/baseline_train_round1/epoch_*_step_*
+ls -d experiments/Aurora-demo1/baseline_train_round1_2/epoch_*_step_*
 ```
 
 ### 2. Phase 1：bench baseline 在 5 个 eval 上（~30 分钟）
