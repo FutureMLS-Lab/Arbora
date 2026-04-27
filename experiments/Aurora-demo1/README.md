@@ -109,7 +109,7 @@ cat experiments/Aurora-demo1/results/static_refs/static_refs.csv
 **必跑**，验证 sequential traffic + scratch init + log level 2 sed-patch + 全管道：
 
 ```bash
-sbatch run_aurora_sequential.sh smoke 42
+sbatch experiments/Aurora-demo1/run_aurora_sequential.sh smoke 42
 # 等 ~1h，然后:
 ls -d experiments/Aurora-demo1/checkpoints/sequential_smoke_seed42_*/checkpoints/*/
 cat experiments/Aurora-demo1/results/sequential_smoke_seed42_*/traffic_timeline.csv

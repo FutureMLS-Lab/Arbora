@@ -15,15 +15,41 @@ training-serving 闭环，回答两个问题：
 
 ## 2. 实验设计（一张图回答）
 
-**ONE Aurora online run，random init，sequential traffic 2 轮，全程实时 + 离线 bench AL。**
+**ONE Aurora online run，random-init draft + balanced offline bootstrap dataset
++ sequential 2-轮 traffic，全程实时 + 离线 bench AL。**
+
+### ⚠ 实验定义（不是实现细节）
+
+Aurora trainer 是 "offline dataset dispatch + online callback" 双源训练。我们
+**不是纯 callback-only from random**，而是：
+
+- **Random-init draft**：trainer 从 `draft_config.json` 架构现造（`unset DRAFT_MODEL`
+  触发 Aurora scratch 模式）。
+- **Offline bootstrap dataset = `aurora_baseline_5x50k_shuffled.jsonl`**（Phase 0.5
+  baseline 训练用的同一份 250K samples，5 domain × 50K，shuffled 平衡）：trainer 把
+  这个 dataset 当作 offline-side dispatch 来源，与 SGLang 在线 callback 的样本同时
+  进入训练 pool。
+- **Sequential traffic via SGLang callback**：10 段 × 30K = 300K serving requests，
+  按 math → code → commonsense → finance → chat × 2 轮顺序切。
+
+**这套定义的研究含义**：观察的 forgetting / recovery 是 **"在 balanced offline
+warmup 之上叠加 sequential online shift 时"** 的现象，**不是"完全没见过任何 domain"
+的纯 cold-start**。论文叙述、图注、reviewer 答辩都按这个定义写。
+
+> 选这个定义的理由：Aurora 的 `dataset.train_data_path` 必须非空（trainer 启动需要），
+> 用 round1/math 当 seed 会偏置 math，用最小空 jsonl 又会让 trainer 启动行为偏离 Aurora
+> 默认假设。balanced 5-domain shuffle 是**对所有 domain 对称、无偏置**的折衷，且与
+> baseline 训练数据完全重合，便于"online vs offline shuffle pretrain"的清晰对比。
 
 ### 2.1 Init draft
 
-**完全随机初始化**，不在任何 domain 上 pretrain。Aurora 的 `external-with-draft` 模式
-本身支持：不设 `DRAFT_MODEL` 环境变量时，trainer 从 `draft_config.json` 架构现造一个
-random-init draft 写到 `$OUTPUT_DIR/scratch_draft_model/`，SGLang 等它出来再 load。
+**完全随机初始化**（draft 权重）。Aurora 的 `external-with-draft` 模式不设
+`DRAFT_MODEL` 环境变量时，trainer 从 `draft_config.json` 架构现造一个 random-init
+draft 写到 `$OUTPUT_DIR/scratch_draft_model/`，SGLang 等它出来再 load。
 
-→ live AL trace **从 ~1.0 起步**，正如参考图所示。
+→ live AL trace 起点是 random draft 在 balanced bootstrap 上 warm 起来后的水平
+（不是参考图那种 ~1.0；预计 ~1.5-2.0）。warmup 时长由 `training.save_interval`
+和 trainer 启动到 SGLang 健康的耗时决定，smoke 校准。
 
 ### 2.2 Traffic 2 轮 sequential
 

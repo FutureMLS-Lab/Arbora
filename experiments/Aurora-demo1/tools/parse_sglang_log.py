@@ -35,6 +35,31 @@ KEYS = {
     "latency_s":     re.compile(r"['\"]?(?:e2e_latency|latency)['\"]?[\s=:,]+([0-9]+\.?[0-9]*)"),
 }
 
+# Scheduler periodic stat lines also contain `accept_length` substrings (e.g.
+# `avg_spec_accept_length=2.5`, `running_req=N, ... accept_length=...`). To
+# isolate per-request finish events we require:
+#   1. line MUST NOT contain any aggregate markers (`avg_`, `running_req`,
+#      `#token`, `#queue-req`, `gen throughput`)
+#   2. line MUST contain at least one per-request signature (output_tokens
+#      key — scheduler aggregate stats don't carry this on the same line).
+AGGREGATE_MARKERS = (
+    "avg_",
+    "running_req",
+    "#token",
+    "#queue-req",
+    "gen throughput",
+    "prefill",     # SGLang prefill stats
+    "decode batch",
+)
+
+def is_per_request_finish(line: str) -> bool:
+    """Heuristic: True iff line is a per-request finish event, not a scheduler aggregate."""
+    low = line.lower()
+    if any(marker in low for marker in (m.lower() for m in AGGREGATE_MARKERS)):
+        return False
+    # Must carry an output_tokens / completion_tokens field on the same line.
+    return bool(KEYS["output_tokens"].search(line))
+
 TS_PATTERNS = [
     # 2026-04-27 13:15:23.456 ...
     re.compile(r"^\[?(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?)"),
@@ -89,12 +114,26 @@ def main() -> int:
     rows = []
     req_idx = 0
     n_lines = 0
+    n_aggregate_skipped = 0
+    n_no_finish_marker_skipped = 0
     with args.log.open(errors="replace") as f:
         for line in f:
             n_lines += 1
             m_al = KEYS["accept_length"].search(line)
             if not m_al:
                 continue
+
+            # Filter out scheduler aggregate / non-request lines BEFORE counting
+            # toward the request index. Otherwise we mix `avg_spec_accept_length=...`
+            # scheduler stats into the live trace.
+            low = line.lower()
+            if any(marker in low for marker in (m.lower() for m in AGGREGATE_MARKERS)):
+                n_aggregate_skipped += 1
+                continue
+            if not KEYS["output_tokens"].search(line):
+                n_no_finish_marker_skipped += 1
+                continue
+
             try:
                 accept = float(m_al.group(1))
             except ValueError:
@@ -117,6 +156,9 @@ def main() -> int:
                         pass
             rows.append(row)
             req_idx += 1
+
+    print(f"  filtered {n_aggregate_skipped} aggregate-stat lines, "
+          f"{n_no_finish_marker_skipped} lines without output_tokens marker", file=sys.stderr)
 
     if not rows:
         print(f"FATAL: scanned {n_lines} lines, found 0 requests with accept_length. "

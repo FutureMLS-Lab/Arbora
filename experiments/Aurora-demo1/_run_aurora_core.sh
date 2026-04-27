@@ -305,16 +305,25 @@ run_aurora_core() {
     # `|| true` — silent failures are P0 footguns).
     sleep 60
     local trainer_exit=0
+    # CAUTION: under `set -euo pipefail`, a bare `wait $pid` returning non-zero
+    # (e.g. 143 from SIGTERM) trips errexit BEFORE we can capture $? with
+    # `trainer_exit=$?`. Wrap in if/then/else so errexit ignores the non-zero
+    # branch and we still get the code.
     if kill -0 "$training_pid" 2>/dev/null; then
         echo "[shutdown] sending SIGTERM to trainer"
         kill -TERM "$training_pid" 2>/dev/null || true
-        # `wait` returns the process's exit code if we still own it.
-        wait "$training_pid"
-        trainer_exit=$?
+        if wait "$training_pid"; then
+            trainer_exit=0
+        else
+            trainer_exit=$?
+        fi
     else
-        # Already exited on its own; recover its code via wait (idempotent).
-        wait "$training_pid" 2>/dev/null
-        trainer_exit=$?
+        # Already exited on its own; idempotent wait to recover code.
+        if wait "$training_pid" 2>/dev/null; then
+            trainer_exit=0
+        else
+            trainer_exit=$?
+        fi
     fi
 
     trap - EXIT INT TERM
