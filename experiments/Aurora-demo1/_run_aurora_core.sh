@@ -59,6 +59,7 @@ _patch_aurora_runsh() {
     local missing=0
     grep -q -- '${OUTPUT_DIR:-' "$dst" || { echo "FATAL: OUTPUT_DIR patch missed"  >&2; missing=1; }
     grep -q -- '${LOG_DIR:-'    "$dst" || { echo "FATAL: LOG_DIR patch missed"     >&2; missing=1; }
+    grep -q -- '${LOG_FILE:-'   "$dst" || { echo "FATAL: LOG_FILE patch missed"    >&2; missing=1; }
     grep -q -- '${SGLANG_LOG:-' "$dst" || { echo "FATAL: SGLANG_LOG patch missed"  >&2; missing=1; }
     grep -q -- '--log-requests-level 2' "$dst" \
                                        || { echo "FATAL: log-level patch missed"   >&2; missing=1; }

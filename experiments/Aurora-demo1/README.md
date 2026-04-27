@@ -125,7 +125,7 @@ sbatch experiments/Aurora-demo1/run_aurora_sequential.sh smoke 42
 # 等 ~1h，然后:
 ls -d experiments/Aurora-demo1/checkpoints/sequential_smoke_seed42_*/checkpoints/*/
 cat experiments/Aurora-demo1/results/sequential_smoke_seed42_*/traffic_timeline.csv
-grep -E 'accept_length|loss' experiments/Aurora-demo1/logs/aurora_sequential_*.log | head -30
+grep -E 'spec_accept_length|loss' "$(cat experiments/Aurora-demo1/results/sequential_smoke_seed42_*/sglang_log_path.txt 2>/dev/null | tail -1)" | head -30
 ```
 
 通过判据（必须全部 pass）：
@@ -209,7 +209,10 @@ cache/dataset/onlinesd_eval_<domain>.jsonl  (5 files)
         ├─→ static_refs_bench.sh   (baseline × 5 eval) ──→ static_refs.csv
         └─→ snapshot_bench_wave.sh (~50 snap × 5 eval × 2 rep) ──→ frozen_eval_trajectory.csv
 
-logs/aurora_sequential_<jobid>.log  (SGLang --log-requests-level 2 output)
+results/sequential_seed42/sglang.log  (SGLang --log-requests-level 2 output;
+                                       path also recorded in
+                                       results/sequential_seed42/sglang_log_path.txt
+                                       AND run_meta.json[sglang_log_path])
         │
         └─→ parse_sglang_log.py ──→ live_trace.csv
 
