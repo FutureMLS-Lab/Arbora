@@ -59,14 +59,8 @@ AGGREGATE_MARKERS = (
     "prefill",     # SGLang prefill stats
     "decode batch",
 )
-
-def is_per_request_finish(line: str) -> bool:
-    """Heuristic: True iff line is a per-request finish event, not a scheduler aggregate."""
-    low = line.lower()
-    if any(marker in low for marker in (m.lower() for m in AGGREGATE_MARKERS)):
-        return False
-    # Must carry an output_tokens / completion_tokens field on the same line.
-    return bool(KEYS["output_tokens"].search(line))
+# (Filter is applied inline in main() — see the n_aggregate_skipped /
+# n_no_finish_marker_skipped counters there.)
 
 TS_PATTERNS = [
     # 2026-04-27 13:15:23.456 ...

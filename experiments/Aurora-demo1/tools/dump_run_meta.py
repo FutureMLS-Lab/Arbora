@@ -42,6 +42,9 @@ def main() -> int:
     ap.add_argument("--specforge-root", type=Path, required=True)
     ap.add_argument("--spec-config", type=int, nargs=4, required=True,
                     help="(BS, num_steps, topk, num_draft_tokens)")
+    ap.add_argument("--sglang-log", type=Path, default=None,
+                    help="Path to SGLang per-request log (level=2). parse_sglang_log "
+                         "reads this for the live AL trace.")
     ap.add_argument("--extra", action="append", default=[],
                     help="Free-form 'key=value' entries appended to meta JSON. May repeat.")
     ap.add_argument("--out", type=Path, required=True)
@@ -85,6 +88,10 @@ def main() -> int:
     yaml_path = args.aurora_vendor / "examples" / "qwen3-4b-external-with-draft" / "config.yaml"
     if yaml_path.exists():
         meta["aurora_config_yaml"] = yaml_path.read_text()
+
+    # SGLang per-request log path (read by parse_sglang_log.py downstream)
+    if args.sglang_log:
+        meta["sglang_log_path"] = str(args.sglang_log)
 
     # Free-form extras (e.g., traffic_sequence=...)
     for pair in args.extra:

@@ -133,5 +133,15 @@ echo "=============================================="
 echo "Snapshot bench wave done"
 echo "  results:  $RESULTS_ROOT"
 echo "  csv:      $RESULTS_ROOT/frozen_eval_trajectory.csv"
-[[ -f "$RESULTS_ROOT/failures.log" ]] && echo "  failures: $RESULTS_ROOT/failures.log ($(wc -l < $RESULTS_ROOT/failures.log) entries)"
+
+# Hard-fail if any cells failed — silent missing cells = silent missing trajectory points.
+if [[ -f "$RESULTS_ROOT/failures.log" ]]; then
+    nfail=$(wc -l < "$RESULTS_ROOT/failures.log")
+    echo "  failures: $RESULTS_ROOT/failures.log ($nfail entries)"
+    if [[ "$nfail" -gt 0 ]]; then
+        echo "FATAL: $nfail bench cell(s) failed; CSV is incomplete." >&2
+        echo "       Inspect failures.log + per-cell logs in $EXP_DIR/logs/bench_*.log" >&2
+        exit 1
+    fi
+fi
 echo "=============================================="

@@ -19,6 +19,9 @@ SGLANG_FOLDER_NAME="_sglang"
 SGLANG_DIR="$VENDOR_DIR/$SGLANG_FOLDER_NAME"
 SGLANG_COMMIT="0f2df9370a1de1b4fb11b071d39ab3ce2287a350"   # pinned by Aurora's build_conda.sh
 SGLANG_VERSION="v0.5.8.post1"                                # patch path uses this
+# Aurora vendor commit pin (so re-clones across machines reproduce the same
+# trainer / loop / checkpoint behavior). Update here when intentionally bumping.
+AURORA_COMMIT="${AURORA_COMMIT:-cd7d0dec0bd8abfc6db271c41127d86612119c8a}"
 
 cd "$REPO_ROOT"
 
@@ -31,7 +34,12 @@ else
     echo "Aurora source already at $VENDOR_DIR; fetching"
     git -C "$VENDOR_DIR" fetch origin || echo "WARN: fetch failed, using current HEAD"
 fi
-AURORA_COMMIT=$(git -C "$VENDOR_DIR" rev-parse HEAD)
+echo "Pinning Aurora to commit $AURORA_COMMIT"
+git -C "$VENDOR_DIR" checkout "$AURORA_COMMIT"
+git -C "$VENDOR_DIR" reset --hard HEAD
+ACTUAL_AURORA_COMMIT=$(git -C "$VENDOR_DIR" rev-parse HEAD)
+[[ "$ACTUAL_AURORA_COMMIT" == "$AURORA_COMMIT" ]] \
+    || { echo "FATAL: Aurora HEAD ($ACTUAL_AURORA_COMMIT) != pinned ($AURORA_COMMIT)"; exit 1; }
 echo "Aurora HEAD: $AURORA_COMMIT"
 
 # --- 2. Activate conda; recreate env if Python version is wrong ---

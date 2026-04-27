@@ -20,7 +20,7 @@ commonsense → finance → chat → math → code → commonsense → finance �
 | Phase | 状态 | 备注 |
 |---|---|---|
 | Phase 0：setup_aurora.sh + preflight.sh | ✅ 已完成 | aurora env (py3.12) + `_sglang` fork @ `0f2df937` + sglang.patch + Qwen3-4B HF cache 复用 |
-| **Phase 0.5：baseline 训练**（设计变更后重做）| ⏳ 待 sbatch | ~7.5h on 8 H200，单一 shuffle 5×50K=250K 数据 |
+| **Phase 0.5：两条 baseline 训练**（设计变更后重做）| ⏳ 待 sbatch | round1=每 domain 30K (150K total) + round1_2=每 domain 60K (300K total)，5 epoch each；并行 ~7.5h on 2×8 H200 |
 | Phase 1：static refs bench（baseline × 5 eval）| ⏳ 待 | Phase 0.5 done 后 |
 | Phase 2：smoke run | ⏳ 待 | Phase 1 done 后 |
 | Phase 3：full sequential run | ⏳ 待 | smoke 通过后 |
@@ -39,7 +39,7 @@ experiments/Aurora-demo1/
 ├── CODEX_REVIEW_PROMPT.md         # 代码 review prompt
 ├── setup_aurora.sh                # Phase 0 vendor + env setup（不变）
 ├── preflight.sh                   # Phase 0 sanity（更新到 5 domain pool + 5 eval）
-├── train_baseline.sh              # Phase 0.5：单一 shuffle 5×50K baseline 训练
+├── train_baseline.sh              # Phase 0.5：takes round1 | round1_2 arg, trains the corresponding offline-shuffle baseline
 ├── static_refs_bench.sh           # Phase 1：baseline × 5 eval bench
 ├── _run_aurora_core.sh            # Aurora run 共享 core（sequential traffic + scratch init + log level 2 sed-patch）
 ├── run_aurora_sequential.sh       # Phase 2/3：sequential run wrapper
@@ -55,7 +55,8 @@ experiments/Aurora-demo1/
 │   ├── sequential_trajectory.py   # 主图：live + frozen + 5 baseline + 10 段背景
 │   ├── forgetting_metrics.py      # peak/return/forgetting/recovery + bootstrap CI
 │   └── alpha_k_per_snapshot.py    # final snapshot 的 α₀..α₅
-├── baseline_train/                # Phase 0.5 输出
+├── baseline_train_round1/         # Phase 0.5 round1 输出（150K shuffled）
+├── baseline_train_round1_2/       # Phase 0.5 round1+round2 输出（300K shuffled）
 ├── checkpoints/                   # Aurora run 输出（sequential_seed42/checkpoints/...）
 ├── results/                       # bench cells / static_refs / run_meta / live_trace / timeline
 ├── figures/                       # 出图
@@ -153,11 +154,14 @@ sbatch experiments/Aurora-demo1/snapshot_bench_wave.sh
 ### 6. Phase 7：analysis 出主图（登录节点，~10 min）
 
 ```bash
-RUN_LOG=$(ls -t experiments/Aurora-demo1/logs/aurora_sequential_seed42_*.log | head -1)
 RESULTS_DIR=$(ls -td experiments/Aurora-demo1/results/sequential_seed42 | head -1)
+# CRITICAL: parse SGLang's per-request log, NOT the wrapper stdout.
+# The path is captured by _run_aurora_core.sh into sglang_log_path.txt.
+SGLANG_LOG=$(cat "$RESULTS_DIR/sglang_log_path.txt")
+ls -lh "$SGLANG_LOG"
 
 python experiments/Aurora-demo1/tools/parse_sglang_log.py \
-    --log "$RUN_LOG" \
+    --log "$SGLANG_LOG" \
     --out "$RESULTS_DIR/live_trace.csv" \
     --fallback-mtime
 

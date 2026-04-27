@@ -34,16 +34,35 @@ _pick_free_port() {
 }
 
 _patch_aurora_runsh() {
-    # Aurora's run.sh hardcodes `--log-requests-level 0`. We need level 2 to
-    # capture per-request accept_length for the live-AL trajectory plot.
-    # Make a per-job copy so we don't pollute vendor/aurora.
+    # Aurora's run.sh hardcodes 4 bash variables that we MUST be able to override
+    # from outside, otherwise:
+    #   * OUTPUT_DIR  →  SCRATCH_DRAFT_DIR points to vendor's outputs path while
+    #                    the trainer (via OmegaConf override) writes to OUR
+    #                    output_dir → run.sh waits forever for config.json,
+    #                    times out → run dies in startup.
+    #   * SGLANG_LOG  →  SGLang per-request log (level 2) goes to vendor's
+    #                    running_logs/ instead of our results dir → parse_sglang_log
+    #                    can't find it → live AL trace empty.
+    # Plus the log-level switch we already had.
+    #
+    # Patches all four to use the `${VAR:-default}` form so env exports win.
     local src="$1" dst="$2"
-    sed 's/--log-requests-level 0/--log-requests-level 2/' "$src" > "$dst"
+    sed -e 's|^OUTPUT_DIR="\$ROOT_DIR/outputs/qwen3-4b-external-with-draft"|OUTPUT_DIR="${OUTPUT_DIR:-$ROOT_DIR/outputs/qwen3-4b-external-with-draft}"|' \
+        -e 's|^LOG_DIR="\$ROOT_DIR/running_logs"|LOG_DIR="${LOG_DIR:-$ROOT_DIR/running_logs}"|' \
+        -e 's|^LOG_FILE="\$LOG_DIR/qwen3_4b_external_with_draft_\${TIMESTAMP}.log"|LOG_FILE="${LOG_FILE:-$LOG_DIR/qwen3_4b_external_with_draft_${TIMESTAMP}.log}"|' \
+        -e 's|^SGLANG_LOG="\$LOG_DIR/qwen3_4b_sglang_with_draft_\${TIMESTAMP}.log"|SGLANG_LOG="${SGLANG_LOG:-$LOG_DIR/qwen3_4b_sglang_with_draft_${TIMESTAMP}.log}"|' \
+        -e 's/--log-requests-level 0/--log-requests-level 2/' \
+        "$src" > "$dst"
     chmod +x "$dst"
-    if ! grep -q -- "--log-requests-level 2" "$dst"; then
-        echo "FATAL: failed to patch SGLang log level in $dst" >&2
-        return 1
-    fi
+
+    # Verify each patch landed (fail fast — silent regex misses are P0 footguns)
+    local missing=0
+    grep -q -- '${OUTPUT_DIR:-' "$dst" || { echo "FATAL: OUTPUT_DIR patch missed"  >&2; missing=1; }
+    grep -q -- '${LOG_DIR:-'    "$dst" || { echo "FATAL: LOG_DIR patch missed"     >&2; missing=1; }
+    grep -q -- '${SGLANG_LOG:-' "$dst" || { echo "FATAL: SGLANG_LOG patch missed"  >&2; missing=1; }
+    grep -q -- '--log-requests-level 2' "$dst" \
+                                       || { echo "FATAL: log-level patch missed"   >&2; missing=1; }
+    [[ $missing -eq 0 ]]
 }
 
 # --- Main --------------------------------------------------------------------
@@ -62,13 +81,21 @@ run_aurora_core() {
     local results_dir="$exp_dir/results/${run_tag}"
     local log_file="$exp_dir/logs/aurora_${run_tag}_${SLURM_JOB_ID:-$$}.log"
 
-    # --- Idempotence guard: any prior artifact (ckpts / results / timeline / log) blocks rerun ---
+    # --- Idempotence guard: any prior artifact blocks rerun ---
+    # CRITICAL: scratch_draft_model/ MUST be in this list. If a prior run died
+    # AFTER trainer materialized the random-init scratch but BEFORE landing any
+    # checkpoint, rerunning would silently REUSE that scratch as init — breaking
+    # the "fresh random init from this seed" contract for every subsequent run.
     local stale_paths=()
     if [[ -d "$out_dir/checkpoints" ]] && [[ -n "$(ls -A "$out_dir/checkpoints" 2>/dev/null)" ]]; then
         stale_paths+=("$out_dir/checkpoints")
     fi
+    if [[ -d "$out_dir/scratch_draft_model" ]] && [[ -n "$(ls -A "$out_dir/scratch_draft_model" 2>/dev/null)" ]]; then
+        stale_paths+=("$out_dir/scratch_draft_model")
+    fi
     [[ -f "$results_dir/run_meta.json" ]]         && stale_paths+=("$results_dir/run_meta.json")
     [[ -f "$results_dir/traffic_timeline.csv" ]]  && stale_paths+=("$results_dir/traffic_timeline.csv")
+    [[ -f "$results_dir/sglang_log_path.txt" ]]   && stale_paths+=("$results_dir/sglang_log_path.txt")
     [[ -f "$log_file" ]]                          && stale_paths+=("$log_file")
     if [[ "${#stale_paths[@]}" -gt 0 ]]; then
         if [[ "${FORCE:-0}" != "1" ]]; then
@@ -160,6 +187,19 @@ run_aurora_core() {
     export TARGET_MODEL=Qwen/Qwen3-4B
     export AURORA_LOG_LEVEL=INFO
 
+    # CRITICAL exports (depend on the patched run.sh accepting these via ${VAR:-default}):
+    #   OUTPUT_DIR  — must equal Aurora trainer's output_dir override, otherwise
+    #                 SCRATCH_DRAFT_DIR (in run.sh) and trainer's actual scratch
+    #                 write path diverge → run.sh times out waiting for config.json.
+    #   SGLANG_LOG  — SGLang per-request log (level 2) location. parse_sglang_log
+    #                 reads THIS, not the wrapper stdout.
+    #   LOG_DIR     — keep run.sh's auxiliary log files inside our exp/logs tree.
+    export OUTPUT_DIR="$out_dir"
+    export LOG_DIR="$exp_dir/logs"
+    export SGLANG_LOG="$results_dir/sglang.log"
+    # Persist the SGLang log path so analysis can find it without scraping logs.
+    echo "$SGLANG_LOG" > "$results_dir/sglang_log_path.txt"
+
     # --- run_meta.json (after exports so ports/devices are captured) ---
     python "$exp_dir/tools/dump_run_meta.py" \
         --run-name "$run_tag" \
@@ -170,6 +210,7 @@ run_aurora_core() {
         --aurora-vendor "$vendor" \
         --specforge-root "$repo_root" \
         --spec-config 1 5 1 6 \
+        --sglang-log "$SGLANG_LOG" \
         --extra "traffic_sequence=$TRAFFIC_SEQ" \
         --extra "per_segment=$PER_SEGMENT" \
         --out "$results_dir/run_meta.json"
