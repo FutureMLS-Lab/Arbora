@@ -328,6 +328,7 @@ sbatch --export=ALL,AURORA_CALLBACK_MAX_WAIT=2400,AURORA_SGLANG_MAX_WAIT=2400,RA
 > 若 `sglang.log` 出现 `ERROR: [Errno 98] ... address already in use`，wrapper 现已在启动前自动清理目标端口上的残留 listener（含遗留 scheduler 进程）；重提前仍建议先 `scancel` 掉旧 job。
 >
 > wrapper 也会在启动阶段自动识别该错误并换新端口重试（`AURORA_SGLANG_START_RETRIES`，默认 3 次）。
+> 重试时会同时轮换 `SGLANG_PORT` 和 `SGLANG_DIST_INIT_ADDR`，避免 dist-init 端口复用导致的 `torch.distributed ... EADDRINUSE`。
 >
 > 另外已给 SGLang 显式注入独立 `--dist-init-addr`（默认 `<LOCAL_IP>:<free_port>`，可用 `SGLANG_DIST_INIT_HOST` 覆盖），避免内部 worker/scheduler 端口与 API `--port` 复用冲突。`LOCAL_IP` 默认优先选 `172.16.*`，再选 `192.168.*`，避免误选 `172.17.0.1` 这类 docker bridge 地址。
 >

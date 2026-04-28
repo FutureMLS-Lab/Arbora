@@ -541,6 +541,10 @@ run_aurora_core() {
             fi
             export SGLANG_PORT=$(_pick_free_port $((SGLANG_PORT + 1)))
             _kill_port_owners "$SGLANG_PORT" "sglang(retry)"
+            local _dist_host="${SGLANG_DIST_INIT_HOST:-${SGLANG_DIST_INIT_ADDR%%:*}}"
+            local _dist_next=$(_pick_free_port $(( ${SGLANG_DIST_INIT_ADDR##*:} + 1 )))
+            export SGLANG_DIST_INIT_ADDR="${_dist_host}:${_dist_next}"
+            _kill_port_owners "${SGLANG_DIST_INIT_ADDR##*:}" "sglang dist-init(retry)"
             launch_attempt=$((launch_attempt + 1))
             continue
         fi
