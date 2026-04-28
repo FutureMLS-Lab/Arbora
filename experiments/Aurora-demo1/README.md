@@ -391,6 +391,12 @@ cat experiments/Aurora-demo1/results/sequential_smoke_seed42_*/traffic_timeline.
 grep -E 'spec_accept_length|loss' "$(cat experiments/Aurora-demo1/results/sequential_smoke_seed42_*/sglang_log_path.txt 2>/dev/null | tail -1)" | head -30
 ```
 
+启动前可先做 patch 验证（避免 run.sh 结构变化导致 sed/python rewrite 漏命中）：
+
+```bash
+python experiments/Aurora-demo1/tools/verify_runsh_patch.py --repo-root "$(git rev-parse --show-toplevel)"
+```
+
 **通过判据（必须全部 pass）**：
 1. 至少 5 个 snapshot 落到 `checkpoints/<run>/checkpoints/<sub>/config.json`
 2. `traffic_timeline.csv` 有 10 行（10 段都跑完）
