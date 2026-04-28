@@ -24,7 +24,7 @@ training-serving 闭环，量化两个待研究的问题：
 | Phase 1：static refs bench（2 baselines × 5 domain AL 测试）| ✅ 已完成 | job 81279，10 个 AL 测试任务全 OK，但 round1_2 在 5/5 domain 上 AL 反而**低于** round1 0.03–0.12（详见 §12 Findings）|
 | Phase 0.5b-bis：round1_2 续训 5→8 epoch（验证欠训假设） | ✅ 已完成 | job 81299 on gpuh2001，从 `epoch_4_step_75000` 续训到 `epoch_7_step_120000` |
 | Phase 1-bis：baseline_round1_2 在 5 个 domain 上的 AL 重测 | ✅ 已完成 | job 81366，8-epoch round1_2 只在 code 上超过 round1，4/5 domain 仍低于 round1；最终主图默认不画 baseline2 |
-| Phase 2：smoke run（10 段 × 1K 请求）| 🔧 修启动链路 | 最新 job 81433 未进入训练：Ray worker port range 算成 83300-83399，超过 Ray 允许上限 65535；已把 range base 修成 `40000 + (port_seed % 200) * 100`，待重提 smoke 验证 |
+| Phase 2：smoke run（10 段 × 1K 请求）| 🔧 待重提 | 最新 job 81434 运行 10m 后因 callback readiness 600s 超时退出（`Training callback server failed to start within 600s`）；现已把 callback/sglang wait 改成可配置并通过 `verify_runsh_patch.py` 验证，下一步按 §7.0 重提 smoke |
 | Phase 3：full sequential run（10 × 24K = 240K 请求）| ⏳ 待 | smoke 通过后；~3.5h |
 | Phase 6：snapshot bench wave（~50 snapshot × 5 eval × 2 rep = 500 cells）| ⏳ 待 | Phase 3 done 后；~3.3h |
 | Phase 7：analysis 出主图 | ⏳ 待 | Phase 6 done 后；~10 min |
@@ -258,6 +258,37 @@ All three CSVs + static_refs.csv → sequential_trajectory.py → main figure
 
 ## 7. 立即下一步（按顺序提交即可）
 
+### 7.0 今日必做（直接复制执行）
+
+> 目标：先拿到一个 **smoke 成功**（10 段全跑完 + 至少 5 个 snapshot）再进入 full run。
+
+```bash
+cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
+python experiments/Aurora-demo1/tools/verify_runsh_patch.py --repo-root "$(git rev-parse --show-toplevel)"
+sbatch --export=ALL,AURORA_CALLBACK_MAX_WAIT=2400,AURORA_SGLANG_MAX_WAIT=1200 \
+  --cpus-per-task=72 --mem=1200G \
+  experiments/Aurora-demo1/run_aurora_sequential.sh smoke 42
+```
+
+提交后立刻监控（把 `<jid>` 换成上一条 sbatch 返回的 job id）：
+
+```bash
+squeue -j <jid> -o "%.18i %.30j %.8T %.10M %.6D %R"
+tail -f experiments/Aurora-demo1/logs/aurora_sequential_<jid>.log
+```
+
+smoke 结束后判定是否进下一阶段：
+
+```bash
+RUN_DIR=$(ls -td experiments/Aurora-demo1/results/sequential_smoke_seed42_* | head -1)
+CKPT_ROOT=$(echo "$RUN_DIR" | sed 's|/results/|/checkpoints/|')
+find "$CKPT_ROOT/checkpoints" -mindepth 1 -maxdepth 2 -name config.json | wc -l
+wc -l "$RUN_DIR/traffic_timeline.csv"
+grep -E 'spec_accept_length|loss' "$(cat "$RUN_DIR/sglang_log_path.txt")" | head -30
+```
+
+若 snapshot≥5 且 timeline=11 行（含表头，等价于 10 段），直接进入 §7.3 full run。
+
 ### 7.0 Phase 0：setup + preflight（已完成）
 
 登录节点上跑：
@@ -365,10 +396,11 @@ cat experiments/Aurora-demo1/results/static_refs/static_refs.csv
 1. **Qwen3-4B target model 指向了不完整的 repo cache**：`SpecForge/cache/models--Qwen--Qwen3-4B` 只有第 3 个 safetensors shard，前两个 shard 是 `.incomplete`，导致 offline 模式下 `AutoTokenizer.from_pretrained("Qwen/Qwen3-4B")` 找不到完整 cache。现在 `_run_aurora_core.sh` 改为显式使用完整的本机 HF snapshot：`/data/home/chuyi2024/.cache/huggingface/hub/models--Qwen--Qwen3-4B/snapshots/1cfa9a7208912126459214e8b04321603b3df60c`，并 fail-fast 检查 3 个 shard + tokenizer/config 文件。
 2. **mooncake_master 需要 conda 的 libstdc++**：直接运行报 `GLIBCXX_3.4.30 not found`，因为子进程拿到了系统 `/lib64/libstdc++.so.6`。现在 wrapper 在启动 Aurora 前导出 `LD_LIBRARY_PATH=$CONDA_PREFIX/lib:...`，并把 patched vendor `run.sh` 里的 `HF_HOME` / `TORCHINDUCTOR_CACHE_DIR` / `AURORA_LOG_LEVEL` 改成环境变量优先生效；`AURORA_LOG_LEVEL=DEBUG` 让下一次若 mooncake 仍失败能看到 stdout/stderr。
 
-重提 smoke（继续用 72 CPU / 1200G memory 与同节点 CPU job 共存）：
+重提 smoke（继续用 72 CPU / 1200G memory 与同节点 CPU job 共存；建议显式拉长 wait timeout）：
 
 ```bash
-sbatch --cpus-per-task=72 --mem=1200G \
+sbatch --export=ALL,AURORA_CALLBACK_MAX_WAIT=2400,AURORA_SGLANG_MAX_WAIT=1200 \
+    --cpus-per-task=72 --mem=1200G \
     experiments/Aurora-demo1/run_aurora_sequential.sh smoke 42
 ```
 
@@ -381,6 +413,7 @@ sbatch --cpus-per-task=72 --mem=1200G \
 - 81428：Ray/trainer 已启动，但 target model cache 指到不完整 repo cache，且 mooncake_master 缺 conda libstdc++。
 - 81430：target/draft load + Mooncake + scratch draft 都成功，SGLang bind `34300` 失败；根因是 Ray worker 动态端口占用了 SGLang port，已通过限制 Ray worker port range 修复。
 - 81433：未进入训练；Ray worker port range 被算成 `83300-83399`，超过 Ray 上限 65535，已把 range base 修到合法区间。
+- 81434：训练进程存活但 callback readiness 在 600s 超时；现已把 callback/sglang wait 改成 `AURORA_CALLBACK_MAX_WAIT` / `AURORA_SGLANG_MAX_WAIT` 可配置，并通过 patch verifier 验证。
 
 监控命令：
 
