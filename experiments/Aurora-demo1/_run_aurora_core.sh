@@ -54,6 +54,26 @@ _pick_free_port() {
     return 1
 }
 
+_pick_free_port_range() {
+    if ! command -v ss >/dev/null 2>&1; then
+        echo "FATAL: 'ss' command not available — cannot probe free port ranges" >&2
+        return 1
+    fi
+    local base="$1" width="$2" max=50 i=0 candidate end busy
+    while [[ $i -lt $max ]]; do
+        candidate=$((base + i * width))
+        end=$((candidate + width - 1))
+        busy=$(ss -ltn 2>/dev/null | awk '{print $4}' | grep -Eo ':[0-9]+$' | cut -c2- | awk -v lo="$candidate" -v hi="$end" '$1 >= lo && $1 <= hi {print; exit}')
+        if [[ -z "$busy" ]]; then
+            echo "$candidate"
+            return 0
+        fi
+        i=$((i + 1))
+    done
+    echo "FATAL: _pick_free_port_range could not find free range width=$width from base=$base" >&2
+    return 1
+}
+
 _patch_aurora_runsh() {
     # Aurora's run.sh hardcodes 4 bash variables that we MUST be able to override
     # from outside, otherwise:
@@ -73,6 +93,7 @@ _patch_aurora_runsh() {
         -e 's|^LOG_FILE="\$LOG_DIR/qwen3_4b_external_with_draft_\${TIMESTAMP}.log"|LOG_FILE="${LOG_FILE:-$LOG_DIR/qwen3_4b_external_with_draft_${TIMESTAMP}.log}"|' \
         -e 's|^SGLANG_LOG="\$LOG_DIR/qwen3_4b_sglang_with_draft_\${TIMESTAMP}.log"|SGLANG_LOG="${SGLANG_LOG:-$LOG_DIR/qwen3_4b_sglang_with_draft_${TIMESTAMP}.log}"|' \
         -e 's/--log-requests-level 0/--log-requests-level 2/' \
+        -e 's|ray start --head --num-gpus "$TOTAL_GPUS" --port "$RAY_PORT" --disable-usage-stats|ray start --head --num-gpus "$TOTAL_GPUS" --port "$RAY_PORT" --min-worker-port "$RAY_WORKER_MIN_PORT" --max-worker-port "$RAY_WORKER_MAX_PORT" --disable-usage-stats|' \
         "$src" > "$dst"
     python - "$dst" <<'PY'
 import sys
@@ -81,7 +102,15 @@ path = Path(sys.argv[1])
 text = path.read_text()
 lines = []
 for line in text.splitlines():
-    if line.startswith("LOCAL_IP="):
+    if line.startswith("export HF_HOME="):
+        lines.append('export HF_HOME="${HF_HOME:-/scratch/shared/huggingface}"')
+    elif line.startswith("export HF_DATASETS_CACHE="):
+        lines.append('export HF_DATASETS_CACHE="${HF_DATASETS_CACHE:-$ROOT_DIR/cache/hf_datasets}"')
+    elif line.startswith("export TORCHINDUCTOR_CACHE_DIR="):
+        lines.append('export TORCHINDUCTOR_CACHE_DIR="${TORCHINDUCTOR_CACHE_DIR:-$ROOT_DIR/cache/compiled_kernels}"')
+    elif line.startswith("export AURORA_LOG_LEVEL="):
+        lines.append('export AURORA_LOG_LEVEL="${AURORA_LOG_LEVEL:-INFO}"')
+    elif line.startswith("LOCAL_IP="):
         lines.append('LOCAL_IP="${LOCAL_IP:-$(hostname -I)}"')
         lines.append('LOCAL_IP="${LOCAL_IP%% *}"')
     else:
@@ -96,7 +125,12 @@ PY
     grep -q -- '${LOG_DIR:-'    "$dst" || { echo "FATAL: LOG_DIR patch missed"     >&2; missing=1; }
     grep -q -- '${LOG_FILE:-'   "$dst" || { echo "FATAL: LOG_FILE patch missed"    >&2; missing=1; }
     grep -q -- '${SGLANG_LOG:-' "$dst" || { echo "FATAL: SGLANG_LOG patch missed"  >&2; missing=1; }
+    grep -q -- '${HF_HOME:-' "$dst" || { echo "FATAL: HF_HOME patch missed" >&2; missing=1; }
+    grep -q -- '${HF_DATASETS_CACHE:-' "$dst" || { echo "FATAL: HF_DATASETS_CACHE patch missed" >&2; missing=1; }
+    grep -q -- '${TORCHINDUCTOR_CACHE_DIR:-' "$dst" || { echo "FATAL: TORCHINDUCTOR_CACHE_DIR patch missed" >&2; missing=1; }
+    grep -q -- '${AURORA_LOG_LEVEL:-' "$dst" || { echo "FATAL: AURORA_LOG_LEVEL patch missed" >&2; missing=1; }
     grep -q -- 'LOCAL_IP="${LOCAL_IP:-$(hostname -I)}"' "$dst" || { echo "FATAL: LOCAL_IP offline patch missed" >&2; missing=1; }
+    grep -q -- '--min-worker-port "$RAY_WORKER_MIN_PORT"' "$dst" || { echo "FATAL: Ray worker port patch missed" >&2; missing=1; }
     grep -q -- '--log-requests-level 2' "$dst" \
                                        || { echo "FATAL: log-level patch missed"   >&2; missing=1; }
     [[ $missing -eq 0 ]]
@@ -158,13 +192,32 @@ run_aurora_core() {
     conda activate aurora
     export CUDA_HOME=/usr/local/cuda-12.8
     export PATH=$CUDA_HOME/bin:$PATH
+    export LD_LIBRARY_PATH="$CONDA_PREFIX/lib:${LD_LIBRARY_PATH:-}"
+    export HF_HOME="/data/home/chuyi2024/.cache/huggingface"
+    export HF_HUB_CACHE="$HF_HOME/hub"
+    export TRANSFORMERS_CACHE="$HF_HOME/hub"
+    export HF_DATASETS_CACHE="$repo_root/cache/hf_datasets"
+    export HF_DATASETS_OFFLINE=1
+    export HF_HUB_OFFLINE=1
+    export TRANSFORMERS_OFFLINE=1
+    local qwen_snapshot="$HF_HUB_CACHE/models--Qwen--Qwen3-4B/snapshots/1cfa9a7208912126459214e8b04321603b3df60c"
+    local qwen_required=(
+        config.json
+        tokenizer.json
+        tokenizer_config.json
+        model.safetensors.index.json
+        model-00001-of-00003.safetensors
+        model-00002-of-00003.safetensors
+        model-00003-of-00003.safetensors
+    )
+    local qwen_missing=0
+    for rel in "${qwen_required[@]}"; do
+        [[ -e "$qwen_snapshot/$rel" ]] || { echo "FATAL: local Qwen3-4B snapshot missing $rel under $qwen_snapshot" >&2; qwen_missing=1; }
+    done
+    [[ $qwen_missing -eq 0 ]] || exit 1
     local host
     host=$(hostname)
-    if [[ "$host" == gpu* ]]; then
-        export HF_HUB_OFFLINE=1
-        export HF_DATASETS_OFFLINE=1
-        export TRANSFORMERS_OFFLINE=1
-    else
+    if [[ "$host" != gpu* ]]; then
         export HF_ENDPOINT=https://hf-mirror.com
     fi
     export TORCHINDUCTOR_CACHE_DIR="$repo_root/cache/compiled_kernels/${SLURM_JOB_ID:-local}_${run_tag}"
@@ -214,19 +267,22 @@ run_aurora_core() {
 
     # Port allocation: probe-and-claim near a JOB_ID-derived base
     local port_seed=$((${SLURM_JOB_ID:-$$} % 1000))
+    local ray_worker_seed=$((port_seed % 200))
     export SGLANG_PORT=$(_pick_free_port $((30000 + port_seed * 10)))
     export CALLBACK_PORT=$(_pick_free_port $((18000 + port_seed * 10)))
     export MOONCAKE_GRPC_PORT=$(_pick_free_port $((50000 + port_seed * 10)))
     export MOONCAKE_META_PORT=$(_pick_free_port $((20000 + port_seed * 10)))
     export RAY_PORT=$(_pick_free_port $((25000 + port_seed * 10)))
+    export RAY_WORKER_MIN_PORT=$(_pick_free_port_range $((40000 + ray_worker_seed * 100)) 100)
+    export RAY_WORKER_MAX_PORT=$((RAY_WORKER_MIN_PORT + 99))
 
     # Scratch / random-init mode: do NOT export DRAFT_MODEL.
     # Aurora's run.sh sets DRAFT_MODEL=$OUTPUT_DIR/scratch_draft_model when env unset,
     # then waits for the trainer to materialize the random-init draft from
     # draft_config.json. Trajectory will start from AL≈1.0.
     unset DRAFT_MODEL
-    export TARGET_MODEL=Qwen/Qwen3-4B
-    export AURORA_LOG_LEVEL=INFO
+    export TARGET_MODEL="$qwen_snapshot"
+    export AURORA_LOG_LEVEL=DEBUG
 
     # CRITICAL exports (depend on the patched run.sh accepting these via ${VAR:-default}):
     #   OUTPUT_DIR  — must equal Aurora trainer's output_dir override, otherwise
@@ -264,6 +320,8 @@ run_aurora_core() {
     local overrides=(
         "output_dir=$out_dir"
         "cache_dir=$repo_root/cache"
+        "model.target_model_path=$qwen_snapshot"
+        "model_download_dir=$HF_HUB_CACHE"
         "dataset.train_data_path=$bootstrap_seed"     # 5-domain shuffled, balanced bootstrap
         "training.seed=$SEED"
         "training.training_num_gpus_per_node=4"       # defense against run.sh hardcoded TRAIN_GPUS=2
@@ -281,6 +339,7 @@ run_aurora_core() {
     echo "  results dir:    $results_dir"
     echo "  log file:       $log_file"
     echo "  sglang port:    $SGLANG_PORT  callback=$CALLBACK_PORT  mooncake=$MOONCAKE_GRPC_PORT  ray=$RAY_PORT"
+    echo "  ray workers:    ${RAY_WORKER_MIN_PORT}-${RAY_WORKER_MAX_PORT}"
     echo "  mode:           $MODE  seed=$SEED  save_interval=$save_interval"
     echo "  inductor cache: $TORCHINDUCTOR_CACHE_DIR"
     echo "  traffic seq:    $TRAFFIC_SEQ"
@@ -292,6 +351,7 @@ run_aurora_core() {
     local training_pid="" reqs_pid="" watchdog_pid=""
     _aurora_cleanup() {
         echo "[cleanup] killing aurora subprocesses" >&2
+        [[ -n "${patched_runsh:-}" ]] && rm -f "$patched_runsh"
         for pid in "$reqs_pid" "$watchdog_pid" "$training_pid"; do
             [[ -n "$pid" ]] && kill -TERM "$pid" 2>/dev/null || true
         done
@@ -361,6 +421,13 @@ run_aurora_core() {
         echo "[traffic] segment ${seg_idx}: $seg → $seg_path"
         export DATASET="$seg_path"
 
+        local seg_lines
+        seg_lines=$(wc -l < "$seg_path")
+        if [[ "$seg_lines" -lt "$PER_SEGMENT" ]]; then
+            echo "FATAL: traffic segment $seg_path has only $seg_lines lines; PER_SEGMENT=$PER_SEGMENT would truncate or under-send" >&2
+            exit 1
+        fi
+
         local seg_exit=0
         if bash "$example/send_requests.sh" > "$seg_log_dir/seg${seg_idx}_${seg_safe}.log" 2>&1; then
             seg_exit=0
@@ -419,7 +486,6 @@ run_aurora_core() {
 
     trap - EXIT INT TERM
     _aurora_cleanup
-    rm -f "$patched_runsh"
 
     echo "Aurora sequential run $run_tag finished (trainer exit code: $trainer_exit)"
     echo "Timeline: $timeline_file"

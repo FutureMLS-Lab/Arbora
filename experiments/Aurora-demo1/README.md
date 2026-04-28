@@ -24,7 +24,7 @@ training-serving 闭环，量化两个待研究的问题：
 | Phase 1：static refs bench（2 baselines × 5 domain AL 测试）| ✅ 已完成 | job 81279，10 个 AL 测试任务全 OK，但 round1_2 在 5/5 domain 上 AL 反而**低于** round1 0.03–0.12（详见 §12 Findings）|
 | Phase 0.5b-bis：round1_2 续训 5→8 epoch（验证欠训假设） | ✅ 已完成 | job 81299 on gpuh2001，从 `epoch_4_step_75000` 续训到 `epoch_7_step_120000` |
 | Phase 1-bis：baseline_round1_2 在 5 个 domain 上的 AL 重测 | ✅ 已完成 | job 81366，8-epoch round1_2 只在 code 上超过 round1，4/5 domain 仍低于 round1；最终主图默认不画 baseline2 |
-| Phase 2：smoke run（10 段 × 1K 请求）| 🚀 运行中 | job 81419 on gpuh2001；已修复 GPU 节点离线 IP 探测和 Ray 端口冲突，当前在验证 sequential traffic + scratch init + log level 2 sed-patch + 全管道 |
+| Phase 2：smoke run（10 段 × 1K 请求）| 🔧 修启动链路 | 最新 job 81433 未进入训练：Ray worker port range 算成 83300-83399，超过 Ray 允许上限 65535；已把 range base 修成 `40000 + (port_seed % 200) * 100`，待重提 smoke 验证 |
 | Phase 3：full sequential run（10 × 24K = 240K 请求）| ⏳ 待 | smoke 通过后；~3.5h |
 | Phase 6：snapshot bench wave（~50 snapshot × 5 eval × 2 rep = 500 cells）| ⏳ 待 | Phase 3 done 后；~3.3h |
 | Phase 7：analysis 出主图 | ⏳ 待 | Phase 6 done 后；~10 min |
@@ -354,30 +354,38 @@ cat experiments/Aurora-demo1/results/static_refs/static_refs.csv
 
 **判断**：续训到 8 epoch 后，baseline_round1_2 只在 code 上超过 baseline_round1，4/5 domain 仍低于 baseline_round1。因此按当前决策，最终主图只画 baseline_round1，baseline_round1_2 作为 secondary finding 保留。
 
-### 7.2 Phase 2：smoke run（运行中 / ~1h）
+### 7.2 Phase 2：smoke run（修复后待重提 / ~1h）
 
-**当前 job：81419 on gpuh2001**。提交时为了与同节点 CPU job 共存，使用 72 CPU / 1200G memory：
+最新失败 job：81433 on gpuh2001。它没有进入训练，失败原因是上一版 Ray worker port range 修复把 `RAY_WORKER_MIN_PORT` 算成了 `83300`，超过 Ray 允许的 `1024-65535` 范围。现在 `_run_aurora_core.sh` 已改成 `40000 + (port_seed % 200) * 100`，worker range 最大为 `59900-59999`，既合法，又和 SGLang / callback / mooncake / Ray head 端口分离。
+
+前一轮真正进入 SGLang 的失败 job 是 81430 on gpuh2001。相比 81428，它已经通过 Qwen3-4B 本地 snapshot、Mooncake conda libstdc++、Ray/trainer、1K bootstrap tokenization、scratch draft materialization、callback server readiness，并且 SGLang 已经成功加载 target/draft 权重。81430 的失败点是 **Ray worker 动态端口与 SGLang port 冲突**：本轮 wrapper 选择 `SGLANG_PORT=34300`，但 vendor `ray start` 没有限制 worker port range，导致 SGLang HTTP server bind `0.0.0.0:34300` 报 `address already in use`，随后 warmup `/model_info` 超时。现在 `_run_aurora_core.sh` patch vendor `ray start`，显式设置 `--min-worker-port/--max-worker-port`，把 Ray worker 端口隔离到独立区间，避免占用 SGLang / callback / mooncake / Ray head 端口。
+
+前一轮 81428 的两个 blocker 也已保持修复：
+
+1. **Qwen3-4B target model 指向了不完整的 repo cache**：`SpecForge/cache/models--Qwen--Qwen3-4B` 只有第 3 个 safetensors shard，前两个 shard 是 `.incomplete`，导致 offline 模式下 `AutoTokenizer.from_pretrained("Qwen/Qwen3-4B")` 找不到完整 cache。现在 `_run_aurora_core.sh` 改为显式使用完整的本机 HF snapshot：`/data/home/chuyi2024/.cache/huggingface/hub/models--Qwen--Qwen3-4B/snapshots/1cfa9a7208912126459214e8b04321603b3df60c`，并 fail-fast 检查 3 个 shard + tokenizer/config 文件。
+2. **mooncake_master 需要 conda 的 libstdc++**：直接运行报 `GLIBCXX_3.4.30 not found`，因为子进程拿到了系统 `/lib64/libstdc++.so.6`。现在 wrapper 在启动 Aurora 前导出 `LD_LIBRARY_PATH=$CONDA_PREFIX/lib:...`，并把 patched vendor `run.sh` 里的 `HF_HOME` / `TORCHINDUCTOR_CACHE_DIR` / `AURORA_LOG_LEVEL` 改成环境变量优先生效；`AURORA_LOG_LEVEL=DEBUG` 让下一次若 mooncake 仍失败能看到 stdout/stderr。
+
+重提 smoke（继续用 72 CPU / 1200G memory 与同节点 CPU job 共存）：
 
 ```bash
 sbatch --cpus-per-task=72 --mem=1200G \
     experiments/Aurora-demo1/run_aurora_sequential.sh smoke 42
 ```
 
-已修复两个 hmt03 GPU 节点环境相关启动问题：
-
-1. **GPU 节点无外网，vendor run.sh 不能用 8.8.8.8 探测本机 IP**。现在 `_run_aurora_core.sh` patch 后的 run.sh 使用离线安全的 `LOCAL_IP=127.0.0.1`，只影响本机 callback/mooncake/ray 地址，不改变训练数据、traffic 顺序、seed、random-init draft 或 spec config。
-2. **Ray head 端口不能落在 Ray 默认 worker port 范围 `10002-19999` 内**。现在 `RAY_PORT` 改到 `25000 + job-derived offset`，`MOONCAKE_META_PORT` 改到 `20000 + job-derived offset`，并继续用 `_pick_free_port` 检查空闲。
-
 失败过的 smoke 启动尝试：
 - 81393：GPU 节点离线导致 `8.8.8.8` IP 探测失败，未进入训练。
 - 81403 / 81414 / 81415 / 81416：修复 patch 语法/验证阶段失败，未进入训练。
 - 81418：IP 问题已解决，但 Ray head 端口落入 worker port 范围，未进入训练。
-- 81419：当前有效运行。
+- 81419：patched `run.sh` 放在 repo cache 下，导致 `SCRIPT_DIR/config.yaml` 指错路径。
+- 81427：`LOCAL_IP=127.0.0.1` 与 Ray live node IP `172.16.8.66` 不一致。
+- 81428：Ray/trainer 已启动，但 target model cache 指到不完整 repo cache，且 mooncake_master 缺 conda libstdc++。
+- 81430：target/draft load + Mooncake + scratch draft 都成功，SGLang bind `34300` 失败；根因是 Ray worker 动态端口占用了 SGLang port，已通过限制 Ray worker port range 修复。
+- 81433：未进入训练；Ray worker port range 被算成 `83300-83399`，超过 Ray 上限 65535，已把 range base 修到合法区间。
 
 监控命令：
 
 ```bash
-squeue -j 81419 -o "%.18i %.30j %.8T %.10M %.6D %R"
+squeue -j <jobid> -o "%.18i %.30j %.8T %.10M %.6D %R"
 ls -d experiments/Aurora-demo1/checkpoints/sequential_smoke_seed42_*/checkpoints/*/
 cat experiments/Aurora-demo1/results/sequential_smoke_seed42_*/traffic_timeline.csv
 grep -E 'spec_accept_length|loss' "$(cat experiments/Aurora-demo1/results/sequential_smoke_seed42_*/sglang_log_path.txt 2>/dev/null | tail -1)" | head -30

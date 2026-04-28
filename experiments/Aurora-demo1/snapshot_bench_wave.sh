@@ -37,6 +37,7 @@ declare -A EVAL_N=(
 
 cd "$REPO_ROOT"
 mkdir -p "$RESULTS_ROOT"
+rm -f "$RESULTS_ROOT/failures.log"
 
 eval "$(/data/home/chuyi2024/miniconda3/bin/conda shell.bash hook)"
 conda activate specforge   # bench_eagle3 lives in specforge env

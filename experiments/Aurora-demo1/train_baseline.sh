@@ -70,7 +70,7 @@ export CUDA_HOME=/usr/local/cuda-12.8
 export PATH=$CUDA_HOME/bin:$PATH
 export HF_ENDPOINT=https://hf-mirror.com
 HOST=$(hostname)
-if [[ "$HOST" == gpuh2002* ]]; then
+if [[ "$HOST" == gpu* ]]; then
     export HF_HUB_OFFLINE=1
     export HF_DATASETS_OFFLINE=1
     export TRANSFORMERS_OFFLINE=1

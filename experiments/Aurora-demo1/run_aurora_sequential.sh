@@ -48,7 +48,7 @@ TRAFFIC_SEQ="round1/math round1/code round1/commonsense round1/finance round1/ch
 if [[ "$MODE" == "smoke" ]]; then
     PER_SEGMENT=1000
 else
-    PER_SEGMENT=30000
+    PER_SEGMENT=24000
 fi
 
 export RUN_NAME MODE SEED TRAFFIC_SEQ PER_SEGMENT
