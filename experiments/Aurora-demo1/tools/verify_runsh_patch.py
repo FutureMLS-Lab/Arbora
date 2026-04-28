@@ -27,10 +27,19 @@ def detect_repo_root() -> Path:
     return Path(out)
 
 
-def load_runsh_text(runsh_path: str | None) -> str:
+def load_runsh_text(repo_root: Path, runsh_path: str | None) -> tuple[str, str]:
     if runsh_path:
-        return Path(runsh_path).read_text()
-    return urllib.request.urlopen(UPSTREAM_RUNSH, timeout=20).read().decode()
+        path = Path(runsh_path)
+        return path.read_text(), str(path)
+
+    local_vendor = (
+        repo_root
+        / "experiments/Aurora-demo1/vendor/aurora/examples/qwen3-4b-external-with-draft/run.sh"
+    )
+    if local_vendor.exists():
+        return local_vendor.read_text(), str(local_vendor)
+
+    return urllib.request.urlopen(UPSTREAM_RUNSH, timeout=20).read().decode(), UPSTREAM_RUNSH
 
 
 def main() -> int:
@@ -43,7 +52,10 @@ def main() -> int:
     ap.add_argument(
         "--runsh-path",
         default=None,
-        help="Local vendor run.sh to test (default: fetch upstream from GitHub)",
+        help=(
+            "run.sh path to test (default: use local vendor run.sh when present, "
+            "otherwise fetch upstream from GitHub)"
+        ),
     )
     args = ap.parse_args()
 
@@ -52,7 +64,8 @@ def main() -> int:
     if not core.exists():
         raise SystemExit(f"missing core script: {core}")
 
-    runsh = load_runsh_text(args.runsh_path)
+    runsh, runsh_src = load_runsh_text(repo_root, args.runsh_path)
+    print(f"verify_runsh_patch: using run.sh source -> {runsh_src}")
     with tempfile.TemporaryDirectory() as td:
         src = Path(td) / "run.sh"
         dst = Path(td) / "run_patched.sh"

@@ -397,6 +397,8 @@ grep -E 'spec_accept_length|loss' "$(cat experiments/Aurora-demo1/results/sequen
 python experiments/Aurora-demo1/tools/verify_runsh_patch.py --repo-root "$(git rev-parse --show-toplevel)"
 ```
 
+> 默认优先验证本地 `vendor/aurora/.../run.sh`（如果存在）；本地 vendor 不存在时才回退到 GitHub upstream。
+
 **通过判据（必须全部 pass）**：
 1. 至少 5 个 snapshot 落到 `checkpoints/<run>/checkpoints/<sub>/config.json`
 2. `traffic_timeline.csv` 有 10 行（10 段都跑完）
