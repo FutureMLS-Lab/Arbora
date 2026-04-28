@@ -1,0 +1,687 @@
+#!/bin/bash
+# Shared core invoked by run_aurora_sequential.sh.
+# Sourced, not executed directly.
+#
+# What this does, end-to-end:
+#   1. Patches Aurora's run.sh (env-overridable OUTPUT_DIR/LOG_DIR/LOG_FILE/
+#      SGLANG_LOG + log-level 0→2) into a per-job temp file.
+#   2. Asserts no stale artifacts (idempotence guard).
+#   3. Sets up env: aurora conda env, HF cache, port allocation, OUTPUT_DIR,
+#      SGLANG_LOG, TORCHINDUCTOR_CACHE_DIR. Does NOT export DRAFT_MODEL — that
+#      triggers Aurora's scratch random-init mode.
+#   4. Drops run_meta.json + sglang_log_path.txt (analysis reads these later).
+#   5. Launches Aurora trainer + SGLang serving via the patched run.sh.
+#   6. Waits for SGLang health, then drives sequential traffic via 10
+#      independent send_requests.sh calls (one per segment, each with
+#      DATASET= pointing at the correct round/domain jsonl).
+#   7. Records a row to traffic_timeline.csv per segment (always, even on
+#      segment failure).
+#   8. After all segments done, sleep 60s for trainer flush, send SIGTERM,
+#      capture trainer exit code (treats 143 as success since we sent the term).
+#
+# Required variables set by caller before sourcing:
+#   RUN_NAME         e.g. "sequential"
+#   MODE             "smoke" or "full" (smoke shrinks PER_SEGMENT; tag becomes
+#                                       <run>_smoke_seed<S>_<jobid> to never
+#                                       collide with full tags)
+#   SEED             42 / 1337 / ...
+#   FORCE            (optional) "1" to allow rerun; archives any existing
+#                                artifacts to <dir>.bak.<unix_ts>/
+#   TRAFFIC_SEQ      space-separated list of "round{R}/{domain}" segments,
+#                    e.g. "round1/math round1/code round1/commonsense ..."
+#   PER_SEGMENT      requests per segment (default 24000 in run_aurora_sequential.sh;
+#                                          smoke override 1000)
+
+# --- Helpers -----------------------------------------------------------------
+
+_pick_free_port() {
+    # Probe up to 100 candidates in steps of 10 starting from $1.
+    # Fail (return 1) if all 100 are busy or if `ss` itself is unavailable.
+    if ! command -v ss >/dev/null 2>&1; then
+        echo "FATAL: 'ss' command not available — cannot probe free ports" >&2
+        return 1
+    fi
+    local base="$1" max=100 i=0 candidate
+    while [[ $i -lt $max ]]; do
+        candidate=$((base + i * 10))
+        if ! ss -ltn 2>/dev/null | awk '{print $4}' | grep -q ":${candidate}\$"; then
+            echo "$candidate"
+            return 0
+        fi
+        i=$((i + 1))
+    done
+    echo "FATAL: _pick_free_port could not find free port in [$base, $((base + max*10)))" >&2
+    return 1
+}
+
+_pick_free_port_range() {
+    if ! command -v ss >/dev/null 2>&1; then
+        echo "FATAL: 'ss' command not available — cannot probe free port ranges" >&2
+        return 1
+    fi
+    local base="$1" width="$2" max=20 i=0 candidate end busy
+    while [[ $i -lt $max ]]; do
+        candidate=$((base + i * width))
+        end=$((candidate + width - 1))
+        if [[ $end -gt 65535 ]]; then
+            break
+        fi
+        busy=$(ss -ltn 2>/dev/null | awk '{print $4}' | grep -Eo ':[0-9]+$' | cut -c2- | awk -v lo="$candidate" -v hi="$end" '$1 >= lo && $1 <= hi {print; exit}')
+        if [[ -z "$busy" ]]; then
+            echo "$candidate"
+            return 0
+        fi
+        i=$((i + 1))
+    done
+    echo "FATAL: _pick_free_port_range could not find free range width=$width from base=$base" >&2
+    return 1
+}
+
+_kill_port_owners() {
+    local port="$1" label="${2:-port}"
+    # Best effort: clear stale listeners (e.g., orphaned sglang scheduler) before launch.
+    if command -v fuser >/dev/null 2>&1; then
+        fuser -k "${port}"/tcp >/dev/null 2>&1 || true
+        return 0
+    fi
+    if command -v ss >/dev/null 2>&1; then
+        local pids
+        pids=$(ss -ltnp 2>/dev/null | awk -v p=":${port}" '$4 ~ p"$" {print $NF}' \
+            | sed -n 's/.*pid=\([0-9]\+\).*/\1/p' | sort -u)
+        if [[ -n "$pids" ]]; then
+            echo "WARN: killing stale listener(s) on ${label} ${port}: $pids" >&2
+            # shellcheck disable=SC2086
+            kill -TERM $pids 2>/dev/null || true
+            sleep 1
+            # shellcheck disable=SC2086
+            kill -KILL $pids 2>/dev/null || true
+        fi
+    fi
+}
+
+_pick_node_ip() {
+    # Prefer cluster fabric IPs, avoid docker bridge addresses when possible.
+    local ip
+    for ip in $(hostname -I 2>/dev/null); do
+        [[ "$ip" == 172.16.* ]] && { echo "$ip"; return 0; }
+    done
+    for ip in $(hostname -I 2>/dev/null); do
+        [[ "$ip" == 192.168.* ]] && { echo "$ip"; return 0; }
+    done
+    for ip in $(hostname -I 2>/dev/null); do
+        [[ "$ip" == 127.* ]] && continue
+        [[ "$ip" == 172.17.* ]] && continue
+        echo "$ip"
+        return 0
+    done
+    hostname -I 2>/dev/null | awk '{print $1}'
+}
+
+_patch_aurora_runsh() {
+    # Aurora's run.sh hardcodes 4 bash variables that we MUST be able to override
+    # from outside, otherwise:
+    #   * OUTPUT_DIR  →  SCRATCH_DRAFT_DIR points to vendor's outputs path while
+    #                    the trainer (via OmegaConf override) writes to OUR
+    #                    output_dir → run.sh waits forever for config.json,
+    #                    times out → run dies in startup.
+    #   * SGLANG_LOG  →  SGLang per-request log (level 2) goes to vendor's
+    #                    running_logs/ instead of our results dir → parse_sglang_log
+    #                    can't find it → live AL trace empty.
+    # Plus the log-level switch we already had.
+    #
+    # Patches all four to use the `${VAR:-default}` form so env exports win.
+    local src="$1" dst="$2"
+    sed -e 's|^OUTPUT_DIR="\$ROOT_DIR/outputs/qwen3-4b-external-with-draft"|OUTPUT_DIR="${OUTPUT_DIR:-$ROOT_DIR/outputs/qwen3-4b-external-with-draft}"|' \
+        -e 's|^LOG_DIR="\$ROOT_DIR/running_logs"|LOG_DIR="${LOG_DIR:-$ROOT_DIR/running_logs}"|' \
+        -e 's|^LOG_FILE="\$LOG_DIR/qwen3_4b_external_with_draft_\${TIMESTAMP}.log"|LOG_FILE="${LOG_FILE:-$LOG_DIR/qwen3_4b_external_with_draft_${TIMESTAMP}.log}"|' \
+        -e 's|^SGLANG_LOG="\$LOG_DIR/qwen3_4b_sglang_with_draft_\${TIMESTAMP}.log"|SGLANG_LOG="${SGLANG_LOG:-$LOG_DIR/qwen3_4b_sglang_with_draft_${TIMESTAMP}.log}"|' \
+        -e 's/--log-requests-level 0/--log-requests-level 2/' \
+        -e 's|ray start --head --num-gpus "$TOTAL_GPUS" --port "$RAY_PORT" --disable-usage-stats|ray start --head --num-gpus "$TOTAL_GPUS" --port "$RAY_PORT" --min-worker-port "$RAY_WORKER_MIN_PORT" --max-worker-port "$RAY_WORKER_MAX_PORT" --disable-usage-stats|' \
+        "$src" > "$dst"
+    python - "$dst" <<'PY'
+import sys
+from pathlib import Path
+path = Path(sys.argv[1])
+text = path.read_text()
+lines = []
+in_callback_wait_block = False
+in_sglang_wait_block = False
+callback_wait_rewrites = 0
+sglang_wait_rewrites = 0
+dist_init_injected = False
+for line in text.splitlines():
+    if line.startswith("export HF_HOME="):
+        lines.append('export HF_HOME="${HF_HOME:-/scratch/shared/huggingface}"')
+    elif line.startswith("export HF_DATASETS_CACHE="):
+        lines.append('export HF_DATASETS_CACHE="${HF_DATASETS_CACHE:-$ROOT_DIR/cache/hf_datasets}"')
+    elif line.startswith("export TORCHINDUCTOR_CACHE_DIR="):
+        lines.append('export TORCHINDUCTOR_CACHE_DIR="${TORCHINDUCTOR_CACHE_DIR:-$ROOT_DIR/cache/compiled_kernels}"')
+    elif line.startswith("export AURORA_LOG_LEVEL="):
+        lines.append('export AURORA_LOG_LEVEL="${AURORA_LOG_LEVEL:-INFO}"')
+    elif "Waiting for training callback server" in line:
+        in_callback_wait_block = True
+        in_sglang_wait_block = False
+        lines.append(line)
+    elif "Waiting for sglang server to be ready" in line:
+        in_sglang_wait_block = True
+        in_callback_wait_block = False
+        lines.append(line)
+    elif line.startswith("MAX_WAIT=") and in_callback_wait_block:
+        lines.append('MAX_WAIT="${AURORA_CALLBACK_MAX_WAIT:-1800}"')
+        callback_wait_rewrites += 1
+        in_callback_wait_block = False
+    elif line.startswith("MAX_WAIT=") and in_sglang_wait_block:
+        lines.append('MAX_WAIT="${AURORA_SGLANG_MAX_WAIT:-900}"')
+        sglang_wait_rewrites += 1
+        in_sglang_wait_block = False
+    elif line.startswith("LOCAL_IP="):
+        lines.append('LOCAL_IP="${LOCAL_IP:-$(hostname -I)}"')
+        lines.append('LOCAL_IP="${LOCAL_IP%% *}"')
+    elif line.strip() == '--tp-size "$SGLANG_TP_SIZE" \\':
+        lines.append(line)
+        lines.append('    --dist-init-addr "${SGLANG_DIST_INIT_ADDR}" \\')
+        dist_init_injected = True
+    else:
+        lines.append(line)
+if callback_wait_rewrites != 1 or sglang_wait_rewrites != 1:
+    raise SystemExit(
+        f"timeout rewrite mismatch: callback={callback_wait_rewrites}, sglang={sglang_wait_rewrites}"
+    )
+if not dist_init_injected:
+    raise SystemExit("dist-init-addr injection missed")
+path.write_text("\n".join(lines) + "\n")
+PY
+    chmod +x "$dst"
+
+    # Verify each patch landed (fail fast — silent regex misses are P0 footguns)
+    local missing=0
+    grep -q -- '${OUTPUT_DIR:-' "$dst" || { echo "FATAL: OUTPUT_DIR patch missed"  >&2; missing=1; }
+    grep -q -- '${LOG_DIR:-'    "$dst" || { echo "FATAL: LOG_DIR patch missed"     >&2; missing=1; }
+    grep -q -- '${LOG_FILE:-'   "$dst" || { echo "FATAL: LOG_FILE patch missed"    >&2; missing=1; }
+    grep -q -- '${SGLANG_LOG:-' "$dst" || { echo "FATAL: SGLANG_LOG patch missed"  >&2; missing=1; }
+    grep -q -- '${HF_HOME:-' "$dst" || { echo "FATAL: HF_HOME patch missed" >&2; missing=1; }
+    grep -q -- '${HF_DATASETS_CACHE:-' "$dst" || { echo "FATAL: HF_DATASETS_CACHE patch missed" >&2; missing=1; }
+    grep -q -- '${TORCHINDUCTOR_CACHE_DIR:-' "$dst" || { echo "FATAL: TORCHINDUCTOR_CACHE_DIR patch missed" >&2; missing=1; }
+    grep -q -- '${AURORA_LOG_LEVEL:-' "$dst" || { echo "FATAL: AURORA_LOG_LEVEL patch missed" >&2; missing=1; }
+    grep -q -- 'AURORA_CALLBACK_MAX_WAIT' "$dst" || { echo "FATAL: callback MAX_WAIT patch missed" >&2; missing=1; }
+    grep -q -- 'AURORA_SGLANG_MAX_WAIT' "$dst" || { echo "FATAL: sglang MAX_WAIT patch missed" >&2; missing=1; }
+    grep -q -- 'LOCAL_IP="${LOCAL_IP:-$(hostname -I)}"' "$dst" || { echo "FATAL: LOCAL_IP offline patch missed" >&2; missing=1; }
+    grep -q -- '--min-worker-port "$RAY_WORKER_MIN_PORT"' "$dst" || { echo "FATAL: Ray worker port patch missed" >&2; missing=1; }
+    grep -q -- '--dist-init-addr "${SGLANG_DIST_INIT_ADDR}"' "$dst" || { echo "FATAL: SGLang dist-init patch missed" >&2; missing=1; }
+    grep -q -- '--log-requests-level 2' "$dst" \
+                                       || { echo "FATAL: log-level patch missed"   >&2; missing=1; }
+    [[ $missing -eq 0 ]]
+}
+
+# --- Main --------------------------------------------------------------------
+
+run_aurora_core() {
+    local repo_root="$1"
+
+    local exp_dir="$repo_root/experiments/Aurora-demo1"
+    local vendor="$exp_dir/vendor/aurora"
+    local example="$vendor/examples/qwen3-4b-external-with-draft"
+    local segments_dir="$repo_root/cache/dataset/aurora_segments"
+
+    local run_tag="${RUN_NAME}_seed${SEED}"
+    [[ "$MODE" == "smoke" ]] && run_tag="${RUN_NAME}_smoke_seed${SEED}_${SLURM_JOB_ID:-$$}"
+    local out_dir="$exp_dir/checkpoints/${run_tag}"
+    local results_dir="$exp_dir/results/${run_tag}"
+    local log_file="$exp_dir/logs/aurora_${run_tag}_${SLURM_JOB_ID:-$$}.log"
+
+    # --- Idempotence guard: any prior artifact blocks rerun ---
+    # CRITICAL: scratch_draft_model/ MUST be in this list. If a prior run died
+    # AFTER trainer materialized the random-init scratch but BEFORE landing any
+    # checkpoint, rerunning would silently REUSE that scratch as init — breaking
+    # the "fresh random init from this seed" contract for every subsequent run.
+    local stale_paths=()
+    if [[ -d "$out_dir/checkpoints" ]] && [[ -n "$(ls -A "$out_dir/checkpoints" 2>/dev/null)" ]]; then
+        stale_paths+=("$out_dir/checkpoints")
+    fi
+    if [[ -d "$out_dir/scratch_draft_model" ]] && [[ -n "$(ls -A "$out_dir/scratch_draft_model" 2>/dev/null)" ]]; then
+        stale_paths+=("$out_dir/scratch_draft_model")
+    fi
+    [[ -f "$results_dir/run_meta.json" ]]         && stale_paths+=("$results_dir/run_meta.json")
+    [[ -f "$results_dir/traffic_timeline.csv" ]]  && stale_paths+=("$results_dir/traffic_timeline.csv")
+    [[ -f "$results_dir/sglang_log_path.txt" ]]   && stale_paths+=("$results_dir/sglang_log_path.txt")
+    [[ -f "$log_file" ]]                          && stale_paths+=("$log_file")
+    if [[ "${#stale_paths[@]}" -gt 0 ]]; then
+        if [[ "${FORCE:-0}" != "1" ]]; then
+            echo "FATAL: rerun would mix old+new artifacts. Stale paths:" >&2
+            printf '  %s\n' "${stale_paths[@]}" >&2
+            echo "Options:" >&2
+            echo "  - rename/remove the listed paths, OR" >&2
+            echo "  - resubmit with sbatch --export=ALL,FORCE=1 ..." >&2
+            exit 1
+        fi
+        local stamp
+        stamp=$(date +%s)
+        echo "WARN: FORCE=1 — archiving old artifacts:" >&2
+        [[ -d "$out_dir" ]]      && mv "$out_dir"      "$out_dir.bak.$stamp"      && echo "  $out_dir → $out_dir.bak.$stamp" >&2
+        [[ -d "$results_dir" ]]  && mv "$results_dir"  "$results_dir.bak.$stamp"  && echo "  $results_dir → $results_dir.bak.$stamp" >&2
+        [[ -f "$log_file" ]]     && mv "$log_file"     "$log_file.bak.$stamp"     && echo "  $log_file → $log_file.bak.$stamp" >&2
+    fi
+    mkdir -p "$out_dir" "$results_dir"
+    cd "$repo_root"
+
+    # --- Conda + HF + inductor cache ---
+    eval "$(/data/home/chuyi2024/miniconda3/bin/conda shell.bash hook)"
+    conda activate aurora
+    export CUDA_HOME=/usr/local/cuda-12.8
+    export PATH=$CUDA_HOME/bin:$PATH
+    export LD_LIBRARY_PATH="$CONDA_PREFIX/lib:${LD_LIBRARY_PATH:-}"
+    export HF_HOME="/data/home/chuyi2024/.cache/huggingface"
+    export HF_HUB_CACHE="$HF_HOME/hub"
+    export TRANSFORMERS_CACHE="$HF_HOME/hub"
+    export HF_DATASETS_CACHE="$repo_root/cache/hf_datasets"
+    export HF_DATASETS_OFFLINE=1
+    export HF_HUB_OFFLINE=1
+    export TRANSFORMERS_OFFLINE=1
+    local qwen_snapshot="$HF_HUB_CACHE/models--Qwen--Qwen3-4B/snapshots/1cfa9a7208912126459214e8b04321603b3df60c"
+    local qwen_required=(
+        config.json
+        tokenizer.json
+        tokenizer_config.json
+        model.safetensors.index.json
+        model-00001-of-00003.safetensors
+        model-00002-of-00003.safetensors
+        model-00003-of-00003.safetensors
+    )
+    local qwen_missing=0
+    for rel in "${qwen_required[@]}"; do
+        [[ -e "$qwen_snapshot/$rel" ]] || { echo "FATAL: local Qwen3-4B snapshot missing $rel under $qwen_snapshot" >&2; qwen_missing=1; }
+    done
+    [[ $qwen_missing -eq 0 ]] || exit 1
+    local host
+    host=$(hostname)
+    if [[ "$host" != gpu* ]]; then
+        export HF_ENDPOINT=https://hf-mirror.com
+    fi
+    export TORCHINDUCTOR_CACHE_DIR="$repo_root/cache/compiled_kernels/${SLURM_JOB_ID:-local}_${run_tag}"
+    mkdir -p "$TORCHINDUCTOR_CACHE_DIR"
+
+    # --- Sanity ---
+    [[ -f "$example/run.sh" ]] || { echo "FATAL: $example/run.sh missing — run setup_aurora.sh"; exit 1; }
+    [[ -f "$example/config.yaml" ]] || { echo "FATAL: $example/config.yaml missing — run setup_aurora.sh"; exit 1; }
+    [[ -f "$example/draft_config.json" ]] || { echo "FATAL: $example/draft_config.json missing — run setup_aurora.sh"; exit 1; }
+    local seg_paths=()
+    for seg in $TRAFFIC_SEQ; do
+        local p="$segments_dir/$seg.jsonl"
+        [[ -f "$p" ]] || { echo "FATAL: traffic segment $p missing — run build_traffic_segments.py first"; exit 1; }
+        seg_paths+=("$p")
+    done
+    [[ "${#seg_paths[@]}" -ge 1 ]] || { echo "FATAL: TRAFFIC_SEQ empty"; exit 1; }
+
+    # Aurora trainer needs a non-empty `dataset.train_data_path` for offline-side
+    # bootstrap dispatch (online callback feeds in parallel). We use a TINY
+    # 1K-sample mixed seed (200 per domain from round1 head) — just enough for
+    # trainer warmup. The online callback dominates within minutes.
+    #
+    # Why minimal (vs. e.g. 250K balanced): with a large bootstrap, Aurora's offline
+    # dispatch contributes substantially to gradient updates throughout the run,
+    # blurring the distinction between "online sequential learning" and
+    # "offline shuffle pretraining". A 1K seed gives the trainer just enough
+    # to start; everything beyond that is the online callback signal we want
+    # to study.
+    local bootstrap_seed="$repo_root/cache/dataset/aurora_bootstrap_seed_1k.jsonl"
+    if [[ ! -f "$bootstrap_seed" ]]; then
+        echo "FATAL: bootstrap seed jsonl not found: $bootstrap_seed" >&2
+        echo "  Generated by tools/build_traffic_segments.py — run that first." >&2
+        exit 1
+    fi
+
+    # --- Patch run.sh: log level 0 -> 2 (per-request accept_length) ---
+    # Keep the patched script beside vendor run.sh so BASH_SOURCE-derived SCRIPT_DIR
+    # still resolves config.yaml and draft_config.json in the Aurora example dir.
+    local patched_runsh="$example/run_patched_${SLURM_JOB_ID:-$$}.sh"
+    _patch_aurora_runsh "$example/run.sh" "$patched_runsh" \
+        || { echo "FATAL: log-level patch failed"; exit 1; }
+
+    # --- Conservative default layout aligned with Aurora example ---
+    # Training uses 2 GPUs in vendor run.sh by default; keep this for stability.
+    # SGLANG defaults to one non-overlapping GPU unless caller overrides SGLANG_GPUS.
+    export CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7
+    export SGLANG_GPUS="${SGLANG_GPUS:-2}"
+    if [[ -z "${SGLANG_TP_SIZE:-}" ]]; then
+        IFS=',' read -ra _sg_arr <<< "$SGLANG_GPUS"
+        export SGLANG_TP_SIZE="${#_sg_arr[@]}"
+    fi
+
+    # Port allocation: probe-and-claim near a JOB_ID-derived base
+    local port_seed=$((${SLURM_JOB_ID:-$$} % 1000))
+    export SGLANG_PORT=$(_pick_free_port $((30000 + port_seed * 10)))
+    export CALLBACK_PORT=$(_pick_free_port $((18000 + port_seed * 10)))
+    export MOONCAKE_GRPC_PORT=$(_pick_free_port $((50000 + port_seed * 10)))
+    export MOONCAKE_META_PORT=$(_pick_free_port $((20000 + port_seed * 10)))
+    export RAY_PORT=$(_pick_free_port $((25000 + port_seed * 10)))
+    export LOCAL_IP="${LOCAL_IP:-$(_pick_node_ip)}"
+    export SGLANG_DIST_INIT_HOST="${SGLANG_DIST_INIT_HOST:-$LOCAL_IP}"
+    export SGLANG_DIST_INIT_ADDR="${SGLANG_DIST_INIT_HOST}:$(_pick_free_port $((42000 + port_seed * 10)))"
+    export RAY_WORKER_PORT_SPAN="${RAY_WORKER_PORT_SPAN:-2000}"
+    if ! [[ "$RAY_WORKER_PORT_SPAN" =~ ^[0-9]+$ ]] || [[ "$RAY_WORKER_PORT_SPAN" -lt 200 ]]; then
+        echo "FATAL: RAY_WORKER_PORT_SPAN must be an integer >= 200 (got: $RAY_WORKER_PORT_SPAN)" >&2
+        exit 1
+    fi
+    local ray_base=36000
+    local ray_max_seed=$(( (65535 - ray_base + 1 - RAY_WORKER_PORT_SPAN) / RAY_WORKER_PORT_SPAN ))
+    if [[ "$ray_max_seed" -lt 0 ]]; then
+        echo "FATAL: RAY_WORKER_PORT_SPAN=$RAY_WORKER_PORT_SPAN too large for base=$ray_base within valid TCP range" >&2
+        exit 1
+    fi
+    local ray_seed_slots=$((ray_max_seed + 1))
+    local ray_worker_seed=$((port_seed % ray_seed_slots))
+    local ray_worker_base=$((ray_base + ray_worker_seed * RAY_WORKER_PORT_SPAN))
+    export RAY_WORKER_MIN_PORT=$(_pick_free_port_range "$ray_worker_base" "$RAY_WORKER_PORT_SPAN")
+    if [[ -z "${RAY_WORKER_MIN_PORT:-}" ]]; then
+        echo "FATAL: failed to allocate Ray worker port range (base=$ray_worker_base span=$RAY_WORKER_PORT_SPAN)" >&2
+        exit 1
+    fi
+    export RAY_WORKER_MAX_PORT=$((RAY_WORKER_MIN_PORT + RAY_WORKER_PORT_SPAN - 1))
+    _kill_port_owners "$SGLANG_PORT" "sglang"
+    _kill_port_owners "$CALLBACK_PORT" "callback"
+    _kill_port_owners "$RAY_PORT" "ray"
+    _kill_port_owners "$MOONCAKE_GRPC_PORT" "mooncake grpc"
+    _kill_port_owners "$MOONCAKE_META_PORT" "mooncake meta"
+    _kill_port_owners "${SGLANG_DIST_INIT_ADDR##*:}" "sglang dist-init"
+
+    # Scratch / random-init mode: do NOT export DRAFT_MODEL.
+    # Aurora's run.sh sets DRAFT_MODEL=$OUTPUT_DIR/scratch_draft_model when env unset,
+    # then waits for the trainer to materialize the random-init draft from
+    # draft_config.json. Trajectory will start from AL≈1.0.
+    unset DRAFT_MODEL
+    export TARGET_MODEL="$qwen_snapshot"
+    export AURORA_LOG_LEVEL=DEBUG
+    export AURORA_CALLBACK_MAX_WAIT="${AURORA_CALLBACK_MAX_WAIT:-1800}"
+    export AURORA_SGLANG_MAX_WAIT="${AURORA_SGLANG_MAX_WAIT:-900}"
+
+    # CRITICAL exports (depend on the patched run.sh accepting these via ${VAR:-default}):
+    #   OUTPUT_DIR  — must equal Aurora trainer's output_dir override, otherwise
+    #                 SCRATCH_DRAFT_DIR (in run.sh) and trainer's actual scratch
+    #                 write path diverge → run.sh times out waiting for config.json.
+    #   SGLANG_LOG  — SGLang per-request log (level 2) location. parse_sglang_log
+    #                 reads THIS, not the wrapper stdout.
+    #   LOG_DIR     — keep run.sh's auxiliary log files inside our exp/logs tree.
+    export OUTPUT_DIR="$out_dir"
+    export LOG_DIR="$exp_dir/logs"
+    export SGLANG_LOG="$results_dir/sglang.log"
+    # Persist the SGLang log path so analysis can find it without scraping logs.
+    echo "$SGLANG_LOG" > "$results_dir/sglang_log_path.txt"
+
+    # --- run_meta.json (after exports so ports/devices are captured) ---
+    python "$exp_dir/tools/dump_run_meta.py" \
+        --run-name "$run_tag" \
+        --seed "$SEED" \
+        --init-draft "scratch_random_init" \
+        --traffic-jsonl "$segments_dir" \
+        --eval-jsonl "$repo_root/cache/dataset" \
+        --aurora-vendor "$vendor" \
+        --specforge-root "$repo_root" \
+        --spec-config 1 5 1 6 \
+        --sglang-log "$SGLANG_LOG" \
+        --extra "traffic_sequence=$TRAFFIC_SEQ" \
+        --extra "per_segment=$PER_SEGMENT" \
+        --out "$results_dir/run_meta.json"
+
+    # --- OmegaConf overrides for Aurora trainer ---
+    # save_interval=500 → ~50 snapshots in a 240K request run (full mode).
+    # smoke override goes to 100 → ~10 snapshots in a 5K-10K smoke.
+    local save_interval=500
+    [[ "$MODE" == "smoke" ]] && save_interval=100
+    local overrides=(
+        "output_dir=$out_dir"
+        "cache_dir=$repo_root/cache"
+        "model.target_model_path=$qwen_snapshot"
+        "model_download_dir=$HF_HUB_CACHE"
+        "dataset.train_data_path=$bootstrap_seed"     # 5-domain shuffled, balanced bootstrap
+        "training.seed=$SEED"
+        "training.save_interval=$save_interval"
+        "decode.speculative_num_steps=5"
+        "decode.speculative_eagle_topk=1"
+        "decode.speculative_num_draft_tokens=6"
+    )
+
+    echo "=============================================="
+    echo "Aurora sequential run: $run_tag"
+    echo "  host:           $host"
+    echo "  init mode:      RANDOM (Aurora scratch, AL starts at 1.0)"
+    echo "  output dir:     $out_dir"
+    echo "  results dir:    $results_dir"
+    echo "  log file:       $log_file"
+    echo "  sglang port:    $SGLANG_PORT  callback=$CALLBACK_PORT  mooncake=$MOONCAKE_GRPC_PORT  ray=$RAY_PORT"
+    echo "  sglang dist:    $SGLANG_DIST_INIT_ADDR"
+    echo "  ray workers:    ${RAY_WORKER_MIN_PORT}-${RAY_WORKER_MAX_PORT}"
+    echo "  mode:           $MODE  seed=$SEED  save_interval=$save_interval"
+    echo "  wait timeouts:  callback=${AURORA_CALLBACK_MAX_WAIT}s  sglang=${AURORA_SGLANG_MAX_WAIT}s"
+    echo "  inductor cache: $TORCHINDUCTOR_CACHE_DIR"
+    echo "  traffic seq:    $TRAFFIC_SEQ"
+    echo "  per segment:    $PER_SEGMENT requests"
+    echo "  patched run.sh: $patched_runsh (log-level 2)"
+    echo "=============================================="
+
+    # --- Trap-based cleanup ---
+    local training_pid="" reqs_pid="" watchdog_pid=""
+    _dump_startup_diagnostics() {
+        echo "==== startup diagnostics (sglang/callback) ====" >&2
+        echo "[diag] host=$(hostname) time=$(date -Iseconds)" >&2
+        echo "[diag] training_pid=${training_pid:-<none>}" >&2
+        if [[ -n "${training_pid:-}" ]]; then
+            ps -fp "$training_pid" >&2 || true
+        fi
+        echo "[diag] health endpoints:" >&2
+        curl -sv --max-time 3 "http://localhost:${SGLANG_PORT}/health" >/dev/null 2>&1 || true
+        curl -sv --max-time 3 "http://localhost:${CALLBACK_PORT}/health" >/dev/null 2>&1 || true
+        echo "[diag] log tail: $log_file" >&2
+        tail -n 120 "$log_file" >&2 || true
+        local ray_session="/tmp/ray/session_latest/logs"
+        if [[ -d "$ray_session" ]]; then
+            echo "[diag] ray error tails from $ray_session" >&2
+            find "$ray_session" -maxdepth 1 -type f \( -name "*.err" -o -name "*.out" \) \
+                | sort | tail -n 8 | while read -r f; do
+                    echo "--- $f (tail -n 40) ---" >&2
+                    tail -n 40 "$f" >&2 || true
+                done
+        fi
+        echo "==== end diagnostics ====" >&2
+    }
+    _aurora_cleanup() {
+        echo "[cleanup] killing aurora subprocesses" >&2
+        [[ -n "${patched_runsh:-}" ]] && rm -f "$patched_runsh"
+        for pid in "$reqs_pid" "$watchdog_pid" "$training_pid"; do
+            [[ -n "$pid" ]] && kill -TERM "$pid" 2>/dev/null || true
+        done
+        sleep 2
+        for pid in "$reqs_pid" "$watchdog_pid" "$training_pid"; do
+            [[ -n "$pid" ]] && kill -KILL "$pid" 2>/dev/null || true
+        done
+    }
+    trap _aurora_cleanup EXIT INT TERM
+
+    # --- Launch Aurora trainer + SGLang serving (using patched run.sh) ---
+    cd "$vendor"
+    local launch_attempt=1
+    local max_launch_attempts="${AURORA_SGLANG_START_RETRIES:-3}"
+    local sglang_ready=0
+    while [[ "$launch_attempt" -le "$max_launch_attempts" ]]; do
+        echo "[startup] launch attempt ${launch_attempt}/${max_launch_attempts} (sglang_port=${SGLANG_PORT})"
+        : > "$SGLANG_LOG"
+        bash "$patched_runsh" "${overrides[@]}" > "$log_file" 2>&1 &
+        training_pid=$!
+        echo "Aurora training PID: $training_pid"
+
+        local waited=0
+        local bind_conflict=0
+        while ! curl -s "http://localhost:${SGLANG_PORT}/health" > /dev/null 2>&1; do
+            sleep 5
+            waited=$((waited + 5))
+            if [[ -f "$SGLANG_LOG" ]] && grep -q "address already in use" "$SGLANG_LOG"; then
+                bind_conflict=1
+                echo "WARN: detected sglang bind conflict on port ${SGLANG_PORT}" >&2
+                _dump_startup_diagnostics
+                break
+            fi
+            if [[ $waited -ge "$AURORA_SGLANG_MAX_WAIT" ]]; then
+                echo "FATAL: sglang not healthy after ${AURORA_SGLANG_MAX_WAIT}s" >&2
+                _dump_startup_diagnostics
+                exit 1
+            fi
+            if ! kill -0 "$training_pid" 2>/dev/null; then
+                echo "FATAL: training died early" >&2
+                _dump_startup_diagnostics
+                exit 1
+            fi
+        done
+
+        if [[ "$bind_conflict" -eq 1 ]]; then
+            kill -TERM "$training_pid" 2>/dev/null || true
+            sleep 2
+            kill -KILL "$training_pid" 2>/dev/null || true
+            if [[ "$launch_attempt" -ge "$max_launch_attempts" ]]; then
+                echo "FATAL: sglang bind conflict persisted after ${max_launch_attempts} attempts" >&2
+                exit 1
+            fi
+            export SGLANG_PORT=$(_pick_free_port $((SGLANG_PORT + 1)))
+            _kill_port_owners "$SGLANG_PORT" "sglang(retry)"
+            local _dist_host="${SGLANG_DIST_INIT_HOST:-${SGLANG_DIST_INIT_ADDR%%:*}}"
+            local _dist_next=$(_pick_free_port $(( ${SGLANG_DIST_INIT_ADDR##*:} + 1 )))
+            export SGLANG_DIST_INIT_ADDR="${_dist_host}:${_dist_next}"
+            _kill_port_owners "${SGLANG_DIST_INIT_ADDR##*:}" "sglang dist-init(retry)"
+            launch_attempt=$((launch_attempt + 1))
+            continue
+        fi
+
+        sglang_ready=1
+        echo "sglang ready after ${waited}s; starting watchdog and traffic sequencer"
+        break
+    done
+    [[ "$sglang_ready" -eq 1 ]] || { echo "FATAL: failed to bring up sglang"; exit 1; }
+
+    # --- Watchdog (snapshot count every 30 min) ---
+    (
+        local start_ts=$(date +%s)
+        while kill -0 "$training_pid" 2>/dev/null; do
+            sleep 1800
+            local now=$(date +%s)
+            local elapsed_min=$(( (now - start_ts) / 60 ))
+            local n_ckpts
+            n_ckpts=$(find "$out_dir/checkpoints" -mindepth 1 -maxdepth 2 -name config.json 2>/dev/null | wc -l)
+            echo "[watchdog ${elapsed_min}min] snapshots_with_config=$n_ckpts" \
+                >> "$exp_dir/logs/watchdog_${run_tag}.log"
+        done
+    ) &
+    watchdog_pid=$!
+
+    # --- Sequential traffic driver: one send_requests.sh invocation per segment ---
+    # Each segment runs to completion (--num-samples = $PER_SEGMENT, no --loop)
+    # before the next starts. Aurora trainer keeps running across all segments.
+    export NUM_WORKERS=12
+    export MAX_TOKENS=512
+    export NUM_SAMPLES="$PER_SEGMENT"
+    export SGLANG_URL="http://localhost:${SGLANG_PORT}"
+    export PROMPT_KEY=conversations
+
+    local seg_idx=0 seg_log_dir="$exp_dir/logs/send_requests_${run_tag}_${SLURM_JOB_ID:-$$}"
+    mkdir -p "$seg_log_dir"
+
+    # Mark traffic transitions in a single timeline file consumed by analysis/.
+    local timeline_file="$results_dir/traffic_timeline.csv"
+    echo "seg_idx,segment,jsonl,start_unix,end_unix,exit_code,n_samples" > "$timeline_file"
+    local timeline_live="$results_dir/traffic_timeline_live.csv"
+    echo "seg_idx,segment,jsonl,ts_unix,status,detail" > "$timeline_live"
+
+    # We're under `set -euo pipefail`. To capture send_requests' exit code while
+    # ALWAYS writing the timeline row (even on failure), wrap in if/then/else.
+    for seg in $TRAFFIC_SEQ; do
+        local seg_path="$segments_dir/${seg}.jsonl"
+        local seg_safe="${seg//\//_}"
+        local start_ts=$(date +%s)
+        echo "[traffic] segment ${seg_idx}: $seg → $seg_path"
+        export DATASET="$seg_path"
+
+        local seg_lines
+        seg_lines=$(wc -l < "$seg_path")
+        if [[ "$seg_lines" -lt "$PER_SEGMENT" ]]; then
+            echo "FATAL: traffic segment $seg_path has only $seg_lines lines; PER_SEGMENT=$PER_SEGMENT would truncate or under-send" >&2
+            exit 1
+        fi
+        echo "${seg_idx},${seg},${seg_path},${start_ts},start,log=${seg_log_dir}/seg${seg_idx}_${seg_safe}.log" >> "$timeline_live"
+
+        local seg_exit=0
+        local seg_timeout="${AURORA_SEGMENT_TIMEOUT_SEC:-1800}"
+        if command -v timeout >/dev/null 2>&1; then
+            if timeout "${seg_timeout}" bash "$example/send_requests.sh" > "$seg_log_dir/seg${seg_idx}_${seg_safe}.log" 2>&1; then
+                seg_exit=0
+            else
+                seg_exit=$?
+            fi
+        else
+            if bash "$example/send_requests.sh" > "$seg_log_dir/seg${seg_idx}_${seg_safe}.log" 2>&1; then
+                seg_exit=0
+            else
+                seg_exit=$?
+            fi
+        fi
+        local end_ts=$(date +%s)
+
+        # Always write the timeline row, even on failure (so downstream analysis
+        # can see exactly where the run died).
+        echo "${seg_idx},${seg},${seg_path},${start_ts},${end_ts},${seg_exit},${PER_SEGMENT}" \
+            >> "$timeline_file"
+        echo "${seg_idx},${seg},${seg_path},${end_ts},done,exit=${seg_exit}" >> "$timeline_live"
+        echo "[traffic] segment ${seg_idx} done: exit=${seg_exit}, dt=$((end_ts - start_ts))s"
+
+        if [[ $seg_exit -ne 0 ]]; then
+            echo "FATAL: send_requests.sh failed on segment $seg_idx (exit=$seg_exit); aborting run" >&2
+            exit "$seg_exit"
+        fi
+
+        # Liveness check: training process still alive?
+        if ! kill -0 "$training_pid" 2>/dev/null; then
+            echo "FATAL: training process died during segment $seg_idx" >&2
+            exit 1
+        fi
+
+        seg_idx=$((seg_idx + 1))
+    done
+
+    echo "[traffic] all $seg_idx segments done; signaling trainer to drain and exit"
+
+    # All segments done. Let trainer flush its final snapshot, then SIGTERM if
+    # still running. Capture the trainer's actual exit code (don't swallow with
+    # `|| true` — silent failures are P0 footguns).
+    sleep 60
+    local trainer_exit=0
+    # CAUTION: under `set -euo pipefail`, a bare `wait $pid` returning non-zero
+    # (e.g. 143 from SIGTERM) trips errexit BEFORE we can capture $? with
+    # `trainer_exit=$?`. Wrap in if/then/else so errexit ignores the non-zero
+    # branch and we still get the code.
+    if kill -0 "$training_pid" 2>/dev/null; then
+        echo "[shutdown] sending SIGTERM to trainer"
+        kill -TERM "$training_pid" 2>/dev/null || true
+        if wait "$training_pid"; then
+            trainer_exit=0
+        else
+            trainer_exit=$?
+        fi
+    else
+        # Already exited on its own; idempotent wait to recover code.
+        if wait "$training_pid" 2>/dev/null; then
+            trainer_exit=0
+        else
+            trainer_exit=$?
+        fi
+    fi
+
+    trap - EXIT INT TERM
+    _aurora_cleanup
+
+    echo "Aurora sequential run $run_tag finished (trainer exit code: $trainer_exit)"
+    echo "Timeline: $timeline_file"
+
+    # SIGTERM-induced exit codes 143 (128+15) is "expected" given we sent it.
+    # Treat as success; everything else is a real failure.
+    if [[ $trainer_exit -ne 0 && $trainer_exit -ne 143 ]]; then
+        echo "FATAL: trainer exited abnormally (code $trainer_exit); failing job" >&2
+        return "$trainer_exit"
+    fi
+    return 0
+}
