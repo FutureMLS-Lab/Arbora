@@ -312,7 +312,7 @@ python experiments/Aurora-demo1/tools/doctor_aurora_demo1.py \
 ```bash
 cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
 python experiments/Aurora-demo1/tools/verify_runsh_patch.py --repo-root "$(git rev-parse --show-toplevel)"
-sbatch --export=ALL,AURORA_CALLBACK_MAX_WAIT=2400,AURORA_SGLANG_MAX_WAIT=2400,RAY_WORKER_PORT_SPAN=4000 \
+sbatch --export=ALL,AURORA_CALLBACK_MAX_WAIT=2400,AURORA_SGLANG_MAX_WAIT=2400,RAY_WORKER_PORT_SPAN=4000,AURORA_SGLANG_START_RETRIES=3 \
   --cpus-per-task=72 --mem=1200G \
   experiments/Aurora-demo1/run_aurora_sequential.sh smoke 42
 ```
@@ -325,6 +325,8 @@ sbatch --export=ALL,AURORA_CALLBACK_MAX_WAIT=2400,AURORA_SGLANG_MAX_WAIT=2400,RA
 > 若日志卡在 `Connected to Ray cluster.` 且 GPU 一直 0%，优先把 `RAY_WORKER_PORT_SPAN` 提高到 `4000`（或更高）重提 smoke，避免 Ray worker 端口池过窄导致 CoreWorker 注册阻塞。
 >
 > 若 `sglang.log` 出现 `ERROR: [Errno 98] ... address already in use`，wrapper 现已在启动前自动清理目标端口上的残留 listener（含遗留 scheduler 进程）；重提前仍建议先 `scancel` 掉旧 job。
+>
+> wrapper 也会在启动阶段自动识别该错误并换新端口重试（`AURORA_SGLANG_START_RETRIES`，默认 3 次）。
 
 提交后立刻监控（把 `<jid>` 换成上一条 sbatch 返回的 job id）：
 
@@ -455,7 +457,7 @@ cat experiments/Aurora-demo1/results/static_refs/static_refs.csv
 重提 smoke（继续用 72 CPU / 1200G memory 与同节点 CPU job 共存；建议显式拉长 wait timeout）：
 
 ```bash
-sbatch --export=ALL,AURORA_CALLBACK_MAX_WAIT=2400,AURORA_SGLANG_MAX_WAIT=2400,RAY_WORKER_PORT_SPAN=4000 \
+sbatch --export=ALL,AURORA_CALLBACK_MAX_WAIT=2400,AURORA_SGLANG_MAX_WAIT=2400,RAY_WORKER_PORT_SPAN=4000,AURORA_SGLANG_START_RETRIES=3 \
     --cpus-per-task=72 --mem=1200G \
     experiments/Aurora-demo1/run_aurora_sequential.sh smoke 42
 ```

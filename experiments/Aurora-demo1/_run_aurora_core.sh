@@ -451,27 +451,58 @@ run_aurora_core() {
 
     # --- Launch Aurora trainer + SGLang serving (using patched run.sh) ---
     cd "$vendor"
-    bash "$patched_runsh" "${overrides[@]}" > "$log_file" 2>&1 &
-    training_pid=$!
-    echo "Aurora training PID: $training_pid"
+    local launch_attempt=1
+    local max_launch_attempts="${AURORA_SGLANG_START_RETRIES:-3}"
+    local sglang_ready=0
+    while [[ "$launch_attempt" -le "$max_launch_attempts" ]]; do
+        echo "[startup] launch attempt ${launch_attempt}/${max_launch_attempts} (sglang_port=${SGLANG_PORT})"
+        : > "$SGLANG_LOG"
+        bash "$patched_runsh" "${overrides[@]}" > "$log_file" 2>&1 &
+        training_pid=$!
+        echo "Aurora training PID: $training_pid"
 
-    # Wait for SGLang health
-    local waited=0
-    while ! curl -s "http://localhost:${SGLANG_PORT}/health" > /dev/null 2>&1; do
-        sleep 5
-        waited=$((waited + 5))
-        if [[ $waited -ge "$AURORA_SGLANG_MAX_WAIT" ]]; then
-            echo "FATAL: sglang not healthy after ${AURORA_SGLANG_MAX_WAIT}s" >&2
-            _dump_startup_diagnostics
-            exit 1
+        local waited=0
+        local bind_conflict=0
+        while ! curl -s "http://localhost:${SGLANG_PORT}/health" > /dev/null 2>&1; do
+            sleep 5
+            waited=$((waited + 5))
+            if [[ -f "$SGLANG_LOG" ]] && grep -q "address already in use" "$SGLANG_LOG"; then
+                bind_conflict=1
+                echo "WARN: detected sglang bind conflict on port ${SGLANG_PORT}" >&2
+                _dump_startup_diagnostics
+                break
+            fi
+            if [[ $waited -ge "$AURORA_SGLANG_MAX_WAIT" ]]; then
+                echo "FATAL: sglang not healthy after ${AURORA_SGLANG_MAX_WAIT}s" >&2
+                _dump_startup_diagnostics
+                exit 1
+            fi
+            if ! kill -0 "$training_pid" 2>/dev/null; then
+                echo "FATAL: training died early" >&2
+                _dump_startup_diagnostics
+                exit 1
+            fi
+        done
+
+        if [[ "$bind_conflict" -eq 1 ]]; then
+            kill -TERM "$training_pid" 2>/dev/null || true
+            sleep 2
+            kill -KILL "$training_pid" 2>/dev/null || true
+            if [[ "$launch_attempt" -ge "$max_launch_attempts" ]]; then
+                echo "FATAL: sglang bind conflict persisted after ${max_launch_attempts} attempts" >&2
+                exit 1
+            fi
+            export SGLANG_PORT=$(_pick_free_port $((SGLANG_PORT + 1)))
+            _kill_port_owners "$SGLANG_PORT" "sglang(retry)"
+            launch_attempt=$((launch_attempt + 1))
+            continue
         fi
-        if ! kill -0 "$training_pid" 2>/dev/null; then
-            echo "FATAL: training died early" >&2
-            _dump_startup_diagnostics
-            exit 1
-        fi
+
+        sglang_ready=1
+        echo "sglang ready after ${waited}s; starting watchdog and traffic sequencer"
+        break
     done
-    echo "sglang ready after ${waited}s; starting watchdog and traffic sequencer"
+    [[ "$sglang_ready" -eq 1 ]] || { echo "FATAL: failed to bring up sglang"; exit 1; }
 
     # --- Watchdog (snapshot count every 30 min) ---
     (
