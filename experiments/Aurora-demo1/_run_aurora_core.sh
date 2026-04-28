@@ -103,6 +103,8 @@ text = path.read_text()
 lines = []
 in_callback_wait_block = False
 in_sglang_wait_block = False
+callback_wait_rewrites = 0
+sglang_wait_rewrites = 0
 for line in text.splitlines():
     if line.startswith("export HF_HOME="):
         lines.append('export HF_HOME="${HF_HOME:-/scratch/shared/huggingface}"')
@@ -122,13 +124,21 @@ for line in text.splitlines():
         lines.append(line)
     elif line.startswith("MAX_WAIT=") and in_callback_wait_block:
         lines.append('MAX_WAIT="${AURORA_CALLBACK_MAX_WAIT:-1800}"')
+        callback_wait_rewrites += 1
+        in_callback_wait_block = False
     elif line.startswith("MAX_WAIT=") and in_sglang_wait_block:
         lines.append('MAX_WAIT="${AURORA_SGLANG_MAX_WAIT:-900}"')
+        sglang_wait_rewrites += 1
+        in_sglang_wait_block = False
     elif line.startswith("LOCAL_IP="):
         lines.append('LOCAL_IP="${LOCAL_IP:-$(hostname -I)}"')
         lines.append('LOCAL_IP="${LOCAL_IP%% *}"')
     else:
         lines.append(line)
+if callback_wait_rewrites != 1 or sglang_wait_rewrites != 1:
+    raise SystemExit(
+        f"timeout rewrite mismatch: callback={callback_wait_rewrites}, sglang={sglang_wait_rewrites}"
+    )
 path.write_text("\n".join(lines) + "\n")
 PY
     chmod +x "$dst"
