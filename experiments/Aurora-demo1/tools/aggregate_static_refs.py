@@ -2,7 +2,7 @@
 """Aggregate Phase 1 static_refs bench output (baseline draft × 5 eval domains)
 into a single CSV used as reference lines in trajectory plots.
 
-Scans results/static_refs/baseline__<eval>/results_*.jsonl, extracts mean
+Scans results/static_refs/baseline__<eval>/*_results_*.jsonl, extracts mean
 accept_length per (ckpt='baseline', eval_domain), writes a CSV.
 """
 
@@ -48,9 +48,9 @@ def main() -> int:
             ckpt, eval_name = cell.name.split("__", 1)
         except ValueError:
             continue
-        jsonls = sorted(glob.glob(str(cell / "results_*.jsonl")))
+        jsonls = sorted(glob.glob(str(cell / "*_results_*.jsonl")))
         if not jsonls:
-            print(f"WARN: {cell} has no results_*.jsonl", file=sys.stderr)
+            print(f"WARN: {cell} has no *_results_*.jsonl", file=sys.stderr)
             continue
         parsed = parse_bench_jsonl(Path(jsonls[-1]))
         if parsed is None:

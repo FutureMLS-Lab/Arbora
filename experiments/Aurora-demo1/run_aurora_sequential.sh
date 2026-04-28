@@ -9,6 +9,7 @@
 #SBATCH --time=08:00:00
 #SBATCH --output=experiments/Aurora-demo1/logs/aurora_sequential_%j.log
 #SBATCH --error=experiments/Aurora-demo1/logs/aurora_sequential_%j.log
+#SBATCH --chdir=/data/home/chuyi2024/rw/speculative-decoding/SpecForge
 
 # Phase 3: ONE Aurora online run with sequential domain traffic.
 #

@@ -197,5 +197,28 @@ wandb/
 .idea
 .vscode/
 
+# Experiment outputs (legacy experiments without per-exp .gitignore)
+experiments/draft-demo1/figures/
+experiments/draft-demo1/results/
+experiments/draft-demo2/checkpoints
+experiments/draft-demo2/checkpoints/
+experiments/draft-demo2/checkpoints_v*/
+experiments/draft-demo2/figures_v*/
+experiments/draft-demo2/results
+experiments/draft-demo2/results/
+experiments/draft-demo2/results_v*/
+experiments/draft-demo3/checkpoints/
+experiments/draft-demo3/results/
+experiments/draft-demo3/figures/
+experiments/draft-demo3/logs/
+experiments/flash-v2/checkpoints/
+experiments/flash-v2/figures/
+experiments/flash-v2/results/
+experiments/flash-v2/logs/
+experiments/flex-v2/checkpoints/
+experiments/flex-v2/figures/
+experiments/flex-v2/results/
+experiments/flex-v2/logs/
+
 # macOS
 .DS_Store

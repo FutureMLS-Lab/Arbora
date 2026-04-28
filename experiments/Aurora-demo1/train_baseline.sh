@@ -26,10 +26,17 @@
 # (plotted at the wall-clock when online finishes each respective round).
 #
 # Usage:
-#   sbatch experiments/Aurora-demo1/train_baseline.sh round1
+#   sbatch experiments/Aurora-demo1/train_baseline.sh round1                  # 5 epochs from scratch
+#   sbatch experiments/Aurora-demo1/train_baseline.sh round1 8                # 8 epochs from scratch (override default)
+#   RESUME=1 sbatch experiments/Aurora-demo1/train_baseline.sh round1_2 8     # resume + extend to 8 epochs total
 #   sbatch --nodelist=gpuh2002 --cpus-per-task=24 --mem=800G \
 #          experiments/Aurora-demo1/train_baseline.sh round1
 #   sbatch experiments/Aurora-demo1/train_baseline.sh round1_2
+#
+# Args:  $1 = variant (round1 | round1_2)
+#        $2 = num epochs (optional, default 5)
+# Env:   RESUME=1  → pass --resume to train_eagle3.py (loads last ckpt's
+#                    training_state.pt and continues from saved epoch/step)
 #
 # Both variants run in parallel (one per node) to halve wall-clock if both
 # nodes free.
@@ -41,6 +48,11 @@ case "$VARIANT" in
     round1|round1_2) ;;
     *) echo "FATAL: bad variant '$VARIANT' (must be 'round1' or 'round1_2')"; exit 1 ;;
 esac
+EPOCHS="${2:-5}"
+RESUME_FLAG=""
+if [[ "${RESUME:-0}" == "1" ]]; then
+    RESUME_FLAG="--resume"
+fi
 
 REPO_ROOT="/data/home/chuyi2024/rw/speculative-decoding/SpecForge"
 EXP_DIR="$REPO_ROOT/experiments/Aurora-demo1"
@@ -48,7 +60,6 @@ AURORA_DRAFT_CFG="$EXP_DIR/vendor/aurora/examples/qwen3-4b-external-with-draft/d
 
 INPUT_DATA="$REPO_ROOT/cache/dataset/aurora_baseline_${VARIANT}_shuffled.jsonl"
 OUTPUT_DIR="$EXP_DIR/baseline_train_${VARIANT}"
-EPOCHS=5
 
 cd "$REPO_ROOT"
 
@@ -95,6 +106,7 @@ echo "Baseline draft training (variant: $VARIANT)"
 echo "  input data:    $INPUT_DATA"
 echo "  total samples: $N_SAMPLES"
 echo "  epochs:        $EPOCHS"
+echo "  resume:        ${RESUME:-0}"
 echo "  draft config:  $AURORA_DRAFT_CFG"
 echo "  output:        $OUTPUT_DIR"
 echo "  host:          $HOST"
@@ -106,6 +118,7 @@ torchrun --standalone --nproc_per_node 8 scripts/train_eagle3.py \
     --train-data-path "$INPUT_DATA" \
     --output-dir "$OUTPUT_DIR" \
     --num-epochs "$EPOCHS" \
+    $RESUME_FLAG \
     --batch-size 2 \
     --learning-rate 1e-4 \
     --weight-decay 0.01 \

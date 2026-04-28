@@ -27,7 +27,7 @@
 | CUDA | `/usr/local/cuda-12.8` |
 | 项目根目录约定 | `/data/home/<user>/rw/<sub>/<project>`（SpecForge: `.../speculative-decoding/SpecForge`；Aurora: 见 §14.2 待填）|
 
-> **关键差异**：`gpuh2002` **没有出网 DNS**，访问不到 `hf-mirror.com`；compute 节点上的脚本必须强制 HF 离线。`gpuh2001` 与 login 节点能走 HF 镜像。
+> **关键差异**：**所有 GPU 节点（`gpuh2001` / `gpuh2002`）都无出网**，访问不到 `hf-mirror.com` 或任何外部 HF 资源；compute 节点上的脚本**必须**全部强制 HF 离线。只有登录节点能联网；模型 / 数据集 / pip 依赖必须先在登录节点上预热好（HF cache / conda env），GPU 节点才能命中。
 
 ---
 
@@ -56,15 +56,16 @@
 
 ## 3. 环境激活（脚本头里固定写）
 
-### 训练节点（gpuh2001 或登录节点能联网时）
+### 训练节点（gpuh2001 / gpuh2002，**必须全离线**）
 
 ```bash
 eval "$(/data/home/chuyi2024/miniconda3/bin/conda shell.bash hook)"
 conda activate specforge
 export CUDA_HOME=/usr/local/cuda-12.8
 export PATH=$CUDA_HOME/bin:$PATH
-export HF_ENDPOINT=https://hf-mirror.com         # 走国内镜像
-export HF_HUB_OFFLINE=${HF_HUB_OFFLINE:-0}       # 缓存命中后可设 1
+export HF_HUB_OFFLINE=1
+export HF_DATASETS_OFFLINE=1
+export TRANSFORMERS_OFFLINE=1
 export NCCL_IB_DISABLE=0
 export NCCL_NET_GDR_LEVEL=5
 export NCCL_P2P_LEVEL=NVL
@@ -72,21 +73,20 @@ export TORCHINDUCTOR_CACHE_DIR=./cache/compiled_kernels
 cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
 ```
 
-### Bench / α_k 节点（gpuh2002，必须全离线）
+### Bench / α_k 节点（gpuh2001 / gpuh2002，与训练节点同样必须全离线）
 
 ```bash
 eval "$(/data/home/chuyi2024/miniconda3/bin/conda shell.bash hook)"
 conda activate specforge
 export CUDA_HOME=/usr/local/cuda-12.8
 export PATH=$CUDA_HOME/bin:$PATH
-export HF_ENDPOINT=https://hf-mirror.com   # 兜底，但下面三个 offline 才是关键
 export HF_HUB_OFFLINE=1
 export HF_DATASETS_OFFLINE=1
 export TRANSFORMERS_OFFLINE=1
 cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
 ```
 
-> 模型/数据集预先在能联网的节点上预热到 `~/.cache/huggingface` 或仓库里的 `./cache/`，gpuh2002 才能读到。
+> 模型 / 数据集**必须**在**登录节点**上用 `HF_ENDPOINT=https://hf-mirror.com` 预热到 `~/.cache/huggingface` 或仓库里的 `./cache/`，GPU 节点才能读到。GPU 节点设 `HF_ENDPOINT` 也没用——网都不通。
 
 ---
 
@@ -273,8 +273,8 @@ python experiments/<exp>/analysis/vocab_coverage_matrix.py --alpha-dir results/a
 |---|---|
 | 训练 `acc=0`、`loss=0` | jsonl 是 prompt-only，缺 assistant turn → 先跑 `generate_responses.sh full` |
 | bench `accept_length ≈ 1.0` | ckpt 没训好或加载失败 → `grep WARN logs/bench_*.log` |
-| α_k cell 秒挂 | gpuh2002 DNS 抽风访问不到 HF → 确认三个 `*_OFFLINE=1` 都设了 |
-| 模型 / 数据找不到 | gpuh2002 没出网 → 先在登录节点用镜像预热 `~/.cache/huggingface` |
+| α_k cell 秒挂 | GPU 节点无出网，HF 找不到 → 确认三个 `*_OFFLINE=1` 都设了 |
+| 模型 / 数据找不到 | GPU 节点无出网 → 必须先在登录节点用镜像预热 `~/.cache/huggingface` |
 | analysis 脚本卡 HEAD 请求 | login 节点 DNS 抽风 → `HF_HUB_OFFLINE=1 python ...` 跳过探测 |
 | 某 ckpt step 数对不上 | 不要硬编码 step；统一 `ls epoch_*_step_* \| sort -V \| tail -1` |
 | `sbatch --wrap` job 永久 PD，`Command=(null)` | SLURM 僵尸 job：上游 `--dependency` 被 cancel → `scancel` 整条断链 + 手工执行 wrap 内动作 + 重新无依赖 sbatch |
@@ -286,7 +286,7 @@ python experiments/<exp>/analysis/vocab_coverage_matrix.py --alpha-dir results/a
 ## 11. 提交前 checklist
 
 1. `sbatch` 脚本头里 `--account=hmt03 --partition=h200` 都写了。
-2. compute 节点（gpuh2002）脚本三个 `*_OFFLINE=1` 都设了；登录/gpuh2001 上的脚本只设 `HF_ENDPOINT`。
+2. **所有 GPU 节点（gpuh2001 / gpuh2002）**脚本三个 `*_OFFLINE=1` 都设了；只有**登录节点**上的脚本才能 / 才需要设 `HF_ENDPOINT=https://hf-mirror.com` 预热 cache。
 3. `cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge` 写在脚本里（绝对路径，避免被 sbatch cwd 影响）。
 4. 训练参数：`--seed 42`、`--report-to tensorboard`、`--weight-decay 0.01` 都写了。
 5. 不硬编码 ckpt step；用 `find_final_ckpt()` 取最后一个 `epoch_*_step_*`。

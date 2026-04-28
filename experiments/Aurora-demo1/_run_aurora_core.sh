@@ -72,6 +72,7 @@ _patch_aurora_runsh() {
         -e 's|^LOG_DIR="\$ROOT_DIR/running_logs"|LOG_DIR="${LOG_DIR:-$ROOT_DIR/running_logs}"|' \
         -e 's|^LOG_FILE="\$LOG_DIR/qwen3_4b_external_with_draft_\${TIMESTAMP}.log"|LOG_FILE="${LOG_FILE:-$LOG_DIR/qwen3_4b_external_with_draft_${TIMESTAMP}.log}"|' \
         -e 's|^SGLANG_LOG="\$LOG_DIR/qwen3_4b_sglang_with_draft_\${TIMESTAMP}.log"|SGLANG_LOG="${SGLANG_LOG:-$LOG_DIR/qwen3_4b_sglang_with_draft_${TIMESTAMP}.log}"|' \
+        -e 's|^LOCAL_IP=.*|LOCAL_IP="${LOCAL_IP:-127.0.0.1}"|' \
         -e 's/--log-requests-level 0/--log-requests-level 2/' \
         "$src" > "$dst"
     chmod +x "$dst"
@@ -82,6 +83,7 @@ _patch_aurora_runsh() {
     grep -q -- '${LOG_DIR:-'    "$dst" || { echo "FATAL: LOG_DIR patch missed"     >&2; missing=1; }
     grep -q -- '${LOG_FILE:-'   "$dst" || { echo "FATAL: LOG_FILE patch missed"    >&2; missing=1; }
     grep -q -- '${SGLANG_LOG:-' "$dst" || { echo "FATAL: SGLANG_LOG patch missed"  >&2; missing=1; }
+    grep -q -- 'LOCAL_IP="${LOCAL_IP:-127.0.0.1}"' "$dst" || { echo "FATAL: LOCAL_IP offline patch missed" >&2; missing=1; }
     grep -q -- '--log-requests-level 2' "$dst" \
                                        || { echo "FATAL: log-level patch missed"   >&2; missing=1; }
     [[ $missing -eq 0 ]]
@@ -145,7 +147,7 @@ run_aurora_core() {
     export PATH=$CUDA_HOME/bin:$PATH
     local host
     host=$(hostname)
-    if [[ "$host" == gpuh2002* ]]; then
+    if [[ "$host" == gpu* ]]; then
         export HF_HUB_OFFLINE=1
         export HF_DATASETS_OFFLINE=1
         export TRANSFORMERS_OFFLINE=1
@@ -198,8 +200,8 @@ run_aurora_core() {
     export SGLANG_PORT=$(_pick_free_port $((30000 + port_seed * 10)))
     export CALLBACK_PORT=$(_pick_free_port $((18000 + port_seed * 10)))
     export MOONCAKE_GRPC_PORT=$(_pick_free_port $((50000 + port_seed * 10)))
-    export MOONCAKE_META_PORT=$(_pick_free_port $((8000 + port_seed * 10)))
-    export RAY_PORT=$(_pick_free_port $((6300 + port_seed * 10)))
+    export MOONCAKE_META_PORT=$(_pick_free_port $((20000 + port_seed * 10)))
+    export RAY_PORT=$(_pick_free_port $((25000 + port_seed * 10)))
 
     # Scratch / random-init mode: do NOT export DRAFT_MODEL.
     # Aurora's run.sh sets DRAFT_MODEL=$OUTPUT_DIR/scratch_draft_model when env unset,
