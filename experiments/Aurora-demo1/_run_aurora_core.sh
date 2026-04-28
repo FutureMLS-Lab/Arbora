@@ -130,6 +130,7 @@ in_callback_wait_block = False
 in_sglang_wait_block = False
 callback_wait_rewrites = 0
 sglang_wait_rewrites = 0
+dist_init_injected = False
 for line in text.splitlines():
     if line.startswith("export HF_HOME="):
         lines.append('export HF_HOME="${HF_HOME:-/scratch/shared/huggingface}"')
@@ -158,12 +159,18 @@ for line in text.splitlines():
     elif line.startswith("LOCAL_IP="):
         lines.append('LOCAL_IP="${LOCAL_IP:-$(hostname -I)}"')
         lines.append('LOCAL_IP="${LOCAL_IP%% *}"')
+    elif line.strip() == '--tp-size "$SGLANG_TP_SIZE" \\':
+        lines.append(line)
+        lines.append('    --dist-init-addr "${SGLANG_DIST_INIT_ADDR}" \\')
+        dist_init_injected = True
     else:
         lines.append(line)
 if callback_wait_rewrites != 1 or sglang_wait_rewrites != 1:
     raise SystemExit(
         f"timeout rewrite mismatch: callback={callback_wait_rewrites}, sglang={sglang_wait_rewrites}"
     )
+if not dist_init_injected:
+    raise SystemExit("dist-init-addr injection missed")
 path.write_text("\n".join(lines) + "\n")
 PY
     chmod +x "$dst"
@@ -182,6 +189,7 @@ PY
     grep -q -- 'AURORA_SGLANG_MAX_WAIT' "$dst" || { echo "FATAL: sglang MAX_WAIT patch missed" >&2; missing=1; }
     grep -q -- 'LOCAL_IP="${LOCAL_IP:-$(hostname -I)}"' "$dst" || { echo "FATAL: LOCAL_IP offline patch missed" >&2; missing=1; }
     grep -q -- '--min-worker-port "$RAY_WORKER_MIN_PORT"' "$dst" || { echo "FATAL: Ray worker port patch missed" >&2; missing=1; }
+    grep -q -- '--dist-init-addr "${SGLANG_DIST_INIT_ADDR}"' "$dst" || { echo "FATAL: SGLang dist-init patch missed" >&2; missing=1; }
     grep -q -- '--log-requests-level 2' "$dst" \
                                        || { echo "FATAL: log-level patch missed"   >&2; missing=1; }
     [[ $missing -eq 0 ]]
@@ -324,6 +332,7 @@ run_aurora_core() {
     export MOONCAKE_GRPC_PORT=$(_pick_free_port $((50000 + port_seed * 10)))
     export MOONCAKE_META_PORT=$(_pick_free_port $((20000 + port_seed * 10)))
     export RAY_PORT=$(_pick_free_port $((25000 + port_seed * 10)))
+    export SGLANG_DIST_INIT_ADDR="127.0.0.1:$(_pick_free_port $((42000 + port_seed * 10)))"
     export RAY_WORKER_PORT_SPAN="${RAY_WORKER_PORT_SPAN:-2000}"
     if ! [[ "$RAY_WORKER_PORT_SPAN" =~ ^[0-9]+$ ]] || [[ "$RAY_WORKER_PORT_SPAN" -lt 200 ]]; then
         echo "FATAL: RAY_WORKER_PORT_SPAN must be an integer >= 200 (got: $RAY_WORKER_PORT_SPAN)" >&2
@@ -336,6 +345,7 @@ run_aurora_core() {
     _kill_port_owners "$RAY_PORT" "ray"
     _kill_port_owners "$MOONCAKE_GRPC_PORT" "mooncake grpc"
     _kill_port_owners "$MOONCAKE_META_PORT" "mooncake meta"
+    _kill_port_owners "${SGLANG_DIST_INIT_ADDR##*:}" "sglang dist-init"
 
     # Scratch / random-init mode: do NOT export DRAFT_MODEL.
     # Aurora's run.sh sets DRAFT_MODEL=$OUTPUT_DIR/scratch_draft_model when env unset,
@@ -402,6 +412,7 @@ run_aurora_core() {
     echo "  results dir:    $results_dir"
     echo "  log file:       $log_file"
     echo "  sglang port:    $SGLANG_PORT  callback=$CALLBACK_PORT  mooncake=$MOONCAKE_GRPC_PORT  ray=$RAY_PORT"
+    echo "  sglang dist:    $SGLANG_DIST_INIT_ADDR"
     echo "  ray workers:    ${RAY_WORKER_MIN_PORT}-${RAY_WORKER_MAX_PORT}"
     echo "  mode:           $MODE  seed=$SEED  save_interval=$save_interval"
     echo "  wait timeouts:  callback=${AURORA_CALLBACK_MAX_WAIT}s  sglang=${AURORA_SGLANG_MAX_WAIT}s"
