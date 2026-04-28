@@ -35,14 +35,51 @@ from pathlib import Path
 TERMINAL_PHASES = {"run_done", "fatal", "trainer_exit"}
 
 
-def find_latest_run_dir(repo_root: Path, mode: str) -> Path | None:
+def list_run_dirs(repo_root: Path, mode: str) -> list[Path]:
     pat = "sequential_smoke_seed*_*" if mode == "smoke" else "sequential_seed*"
-    cands = sorted(
+    return sorted(
         (repo_root / "experiments" / "Aurora-demo1" / "results").glob(pat),
         key=lambda p: p.stat().st_mtime if p.exists() else 0,
         reverse=True,
     )
+
+
+def find_run_dir_by_job_id(repo_root: Path, mode: str, job_id: str) -> Path | None:
+    """Resolve `--job-id 81502` to results/sequential_smoke_seed*_81502.
+
+    smoke run dirs are named `sequential_smoke_seed<S>_<jobid>` (see
+    `_run_aurora_core.sh`'s run_tag); full run dirs do NOT include the jobid,
+    so for full mode we just return the unique dir if it exists.
+    """
+    results = repo_root / "experiments" / "Aurora-demo1" / "results"
+    if mode == "smoke":
+        cands = sorted(results.glob(f"sequential_smoke_seed*_{job_id}"))
+        return cands[0] if cands else None
+    # full mode: dir name doesn't carry job_id
+    cands = sorted(results.glob("sequential_seed*"))
     return cands[0] if cands else None
+
+
+def find_latest_run_dir(
+    repo_root: Path, mode: str, *, prefer_with_timeline: bool = True
+) -> tuple[Path | None, str]:
+    """Pick the most relevant run dir.
+
+    Default: prefer the newest dir that already has a `traffic_timeline_live.csv`
+    — that's where the (post-observability-fix) wrapper is currently writing.
+    A pre-fix dir without that file would otherwise hide a fresher live job.
+
+    Returns (path, reason). `reason` is a short tag: "with_timeline_newest",
+    "no_timeline_newest", or "" if no dirs at all.
+    """
+    cands = list_run_dirs(repo_root, mode)
+    if not cands:
+        return None, ""
+    if prefer_with_timeline:
+        with_tl = [c for c in cands if (c / "traffic_timeline_live.csv").exists()]
+        if with_tl:
+            return with_tl[0], "with_timeline_newest"
+    return cands[0], "no_timeline_newest"
 
 
 def parse_timeline(path: Path) -> list[dict]:
@@ -120,6 +157,15 @@ def main() -> int:
         default=None,
         help="Path to results/sequential_*; default = newest one for the chosen mode.",
     )
+    ap.add_argument(
+        "--job-id",
+        default=None,
+        help=(
+            "SLURM job id (e.g. 81502) — picks results/sequential_smoke_seed*_<job_id>/. "
+            "Use this when you just sbatch'd and the new run dir hasn't been created "
+            "yet (avoids picking a stale older run dir by mtime)."
+        ),
+    )
     ap.add_argument("--mode", default="smoke", choices=["smoke", "full"])
     ap.add_argument(
         "--repo-root",
@@ -134,14 +180,32 @@ def main() -> int:
     )
     args = ap.parse_args()
 
+    repo_root = (
+        Path(args.repo_root).resolve() if args.repo_root else Path.cwd()
+    )
+
+    pick_reason = ""
     if args.run_dir:
-        run_dir = Path(args.run_dir).resolve()
+        run_dir: Path | None = Path(args.run_dir).resolve()
+        pick_reason = "explicit_run_dir"
+    elif args.job_id:
+        run_dir = find_run_dir_by_job_id(repo_root, args.mode, args.job_id)
+        if run_dir is None:
+            existing = list_run_dirs(repo_root, args.mode)
+            existing_str = "\n  ".join(str(p.name) for p in existing[:8]) or "<none>"
+            print(
+                f"ERROR: no run dir matches --job-id {args.job_id} for mode={args.mode}.\n"
+                f"  Run dirs follow pattern sequential_smoke_seed<S>_<jobid>/\n"
+                f"  This usually means the job is still queued or hasn't entered\n"
+                f"  run_aurora_core yet. Check `squeue -j {args.job_id}` and the\n"
+                f"  SLURM stdout at experiments/Aurora-demo1/logs/aurora_sequential_{args.job_id}.log.\n"
+                f"  Known dirs (newest first):\n  {existing_str}",
+                file=sys.stderr,
+            )
+            return 2
+        pick_reason = "explicit_job_id"
     else:
-        if args.repo_root:
-            repo_root = Path(args.repo_root).resolve()
-        else:
-            repo_root = Path.cwd()
-        run_dir = find_latest_run_dir(repo_root, args.mode)
+        run_dir, pick_reason = find_latest_run_dir(repo_root, args.mode)
         if run_dir is None:
             print(
                 f"ERROR: no run dir found under {repo_root}/experiments/Aurora-demo1/results "
@@ -151,17 +215,56 @@ def main() -> int:
             return 2
 
     timeline_path = run_dir / "traffic_timeline_live.csv"
-    if not timeline_path.exists():
-        print(
-            f"ERROR: {timeline_path} does not exist yet.\n"
-            "  - If the job just started, wait a few seconds and retry.\n"
-            "  - If it's been minutes, the wrapper may not have entered run_aurora_core.\n"
-            "    Check `experiments/Aurora-demo1/logs/aurora_*.log` for early errors.",
-            file=sys.stderr,
-        )
-        return 3
+
+    def _missing_timeline_hint() -> str:
+        existing = list_run_dirs(repo_root, args.mode)
+        with_tl = [c for c in existing if (c / "traffic_timeline_live.csv").exists()]
+        lines = [
+            f"WAITING: {timeline_path} does not exist yet.",
+            f"  pick_reason={pick_reason}",
+            "",
+            "  Likely causes (in order of probability):",
+            "  - The job is still QUEUED in SLURM, or stuck in conda activate /",
+            "    sanity check before run_aurora_core's function body runs. Check:",
+            "      squeue -u $USER -o '%.10i %.20j %.8T %.10M %R'",
+            f"      tail -n 80 experiments/Aurora-demo1/logs/aurora_sequential_*.log",
+            "  - The selected run dir is from BEFORE the observability fix",
+            "    landed. Pass --job-id <new_jobid> to monitor the fresh run",
+            "    instead of an older mtime-newest dir.",
+        ]
+        if with_tl:
+            lines += [
+                "",
+                "  Other run dirs that DO have a live timeline:",
+                *(f"    {p.name}" for p in with_tl[:5]),
+            ]
+        return "\n".join(lines)
 
     interval = args.watch
+    if not timeline_path.exists():
+        if interval <= 0:
+            print(_missing_timeline_hint(), file=sys.stderr)
+            return 3
+        # Watch mode: poll until file appears, with periodic stderr nudges.
+        print(
+            f"timeline       {timeline_path} (waiting for first write...)\n"
+            f"  refresh interval: {interval}s — Ctrl-C to stop",
+            file=sys.stderr,
+        )
+        elapsed = 0
+        nudge_at = 60  # remind user once per minute that we're still waiting
+        while not timeline_path.exists():
+            time.sleep(interval)
+            elapsed += interval
+            if elapsed >= nudge_at:
+                print(
+                    f"\n[waited {elapsed}s] still no traffic_timeline_live.csv at\n"
+                    f"  {timeline_path}\n"
+                    f"  squeue -u $USER  /  ls -lh {run_dir.parent}",
+                    file=sys.stderr,
+                )
+                nudge_at += 60
+
     while True:
         rows = parse_timeline(timeline_path)
         status = status_line(rows)

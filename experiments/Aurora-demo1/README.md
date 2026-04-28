@@ -364,15 +364,24 @@ squeue -j <jid> -o "%.18i %.30j %.8T %.10M %.6D %R"
 tail -f experiments/Aurora-demo1/logs/aurora_sequential_<jid>.log
 ```
 
-**推荐：** 使用一行式阶段监控（自动定位最新 smoke run，安全只读）：
+**推荐：** 使用一行式阶段监控（安全只读）：
 
 ```bash
-# 一次性快照
+# 强烈建议：直接传刚 sbatch 出来的 job id，避免 mtime 新但实际是上一轮残留 dir
+python experiments/Aurora-demo1/tools/monitor_aurora_run.py --job-id <jobid> --watch 30
+
+# 不传 --job-id 时，自动挑选"newest 且确实写过 traffic_timeline_live.csv"的 dir
+# （会跳过 pre-fix 残留 dir，但若新 job 还没起来仍可能选到上一轮 run）
 python experiments/Aurora-demo1/tools/monitor_aurora_run.py --mode smoke
 
-# 每 30s 自刷新（直到 run_done / fatal / trainer_exit 终态）
-python experiments/Aurora-demo1/tools/monitor_aurora_run.py --mode smoke --watch 30
+# 一次性快照（不进 watch）
+python experiments/Aurora-demo1/tools/monitor_aurora_run.py --job-id <jobid>
 ```
+
+`--watch` 模式在文件还没建立时会**等而不退出**：每 30s 重试，每 60s 在 stderr
+打一行 nudge，一旦 wrapper 进入 `run_aurora_core`、写出第一行 phase row，
+立刻翻屏开始正常监控。这样你 sbatch 出 jobid 后第一时间就可以打开 `--watch`
+等它自己接上来，不需要先 `squeue` 再回来跑。
 
 打印示例：
 ```
@@ -517,13 +526,15 @@ cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
 python experiments/Aurora-demo1/tools/verify_runsh_patch.py --repo-root "$(git rev-parse --show-toplevel)"
 python experiments/Aurora-demo1/tools/doctor_aurora_demo1.py --repo-root "$(git rev-parse --show-toplevel)"
 
-# 2) 提交 smoke（callback/sglang wait 拉到 2400s，retry 3 次）
-sbatch --export=ALL,AURORA_CALLBACK_MAX_WAIT=2400,AURORA_SGLANG_MAX_WAIT=2400,RAY_WORKER_PORT_SPAN=4000,AURORA_SGLANG_START_RETRIES=3,SGLANG_GPUS=2,SGLANG_TP_SIZE=1 \
+# 2) 提交 smoke（callback/sglang wait 拉到 2400s，retry 3 次），把 jobid 接住
+JOBID=$(sbatch --parsable --export=ALL,AURORA_CALLBACK_MAX_WAIT=2400,AURORA_SGLANG_MAX_WAIT=2400,RAY_WORKER_PORT_SPAN=4000,AURORA_SGLANG_START_RETRIES=3,SGLANG_GPUS=2,SGLANG_TP_SIZE=1 \
   --cpus-per-task=72 --mem=1200G \
-  experiments/Aurora-demo1/run_aurora_sequential.sh smoke 42
+  experiments/Aurora-demo1/run_aurora_sequential.sh smoke 42)
+echo "submitted job: $JOBID"
 
-# 3) 启动后立刻打开阶段监控（每 30s 自刷新）
-python experiments/Aurora-demo1/tools/monitor_aurora_run.py --mode smoke --watch 30
+# 3) 用 --job-id 直接锁定本轮（避免 monitor 选到上一轮残留 dir）。
+#    --watch 30 会一直等到 traffic_timeline_live.csv 出来再开始翻屏。
+python experiments/Aurora-demo1/tools/monitor_aurora_run.py --job-id "$JOBID" --watch 30
 ```
 
 `monitor_aurora_run.py` 读 `traffic_timeline_live.csv`。该 csv 在进入 `_run_aurora_core.sh::run_aurora_core` 函数第一步就建立，因此**任何**时刻只要 wrapper 进入函数体，监控就能拿到状态。常见阶段语义：
