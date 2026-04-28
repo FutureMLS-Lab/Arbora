@@ -72,9 +72,22 @@ _patch_aurora_runsh() {
         -e 's|^LOG_DIR="\$ROOT_DIR/running_logs"|LOG_DIR="${LOG_DIR:-$ROOT_DIR/running_logs}"|' \
         -e 's|^LOG_FILE="\$LOG_DIR/qwen3_4b_external_with_draft_\${TIMESTAMP}.log"|LOG_FILE="${LOG_FILE:-$LOG_DIR/qwen3_4b_external_with_draft_${TIMESTAMP}.log}"|' \
         -e 's|^SGLANG_LOG="\$LOG_DIR/qwen3_4b_sglang_with_draft_\${TIMESTAMP}.log"|SGLANG_LOG="${SGLANG_LOG:-$LOG_DIR/qwen3_4b_sglang_with_draft_${TIMESTAMP}.log}"|' \
-        -e 's|^LOCAL_IP=.*|LOCAL_IP="${LOCAL_IP:-127.0.0.1}"|' \
         -e 's/--log-requests-level 0/--log-requests-level 2/' \
         "$src" > "$dst"
+    python - "$dst" <<'PY'
+import sys
+from pathlib import Path
+path = Path(sys.argv[1])
+text = path.read_text()
+lines = []
+for line in text.splitlines():
+    if line.startswith("LOCAL_IP="):
+        lines.append('LOCAL_IP="${LOCAL_IP:-$(hostname -I)}"')
+        lines.append('LOCAL_IP="${LOCAL_IP%% *}"')
+    else:
+        lines.append(line)
+path.write_text("\n".join(lines) + "\n")
+PY
     chmod +x "$dst"
 
     # Verify each patch landed (fail fast — silent regex misses are P0 footguns)
@@ -83,7 +96,7 @@ _patch_aurora_runsh() {
     grep -q -- '${LOG_DIR:-'    "$dst" || { echo "FATAL: LOG_DIR patch missed"     >&2; missing=1; }
     grep -q -- '${LOG_FILE:-'   "$dst" || { echo "FATAL: LOG_FILE patch missed"    >&2; missing=1; }
     grep -q -- '${SGLANG_LOG:-' "$dst" || { echo "FATAL: SGLANG_LOG patch missed"  >&2; missing=1; }
-    grep -q -- 'LOCAL_IP="${LOCAL_IP:-127.0.0.1}"' "$dst" || { echo "FATAL: LOCAL_IP offline patch missed" >&2; missing=1; }
+    grep -q -- 'LOCAL_IP="${LOCAL_IP:-$(hostname -I)}"' "$dst" || { echo "FATAL: LOCAL_IP offline patch missed" >&2; missing=1; }
     grep -q -- '--log-requests-level 2' "$dst" \
                                        || { echo "FATAL: log-level patch missed"   >&2; missing=1; }
     [[ $missing -eq 0 ]]
@@ -159,6 +172,8 @@ run_aurora_core() {
 
     # --- Sanity ---
     [[ -f "$example/run.sh" ]] || { echo "FATAL: $example/run.sh missing — run setup_aurora.sh"; exit 1; }
+    [[ -f "$example/config.yaml" ]] || { echo "FATAL: $example/config.yaml missing — run setup_aurora.sh"; exit 1; }
+    [[ -f "$example/draft_config.json" ]] || { echo "FATAL: $example/draft_config.json missing — run setup_aurora.sh"; exit 1; }
     local seg_paths=()
     for seg in $TRAFFIC_SEQ; do
         local p="$segments_dir/$seg.jsonl"
@@ -186,7 +201,9 @@ run_aurora_core() {
     fi
 
     # --- Patch run.sh: log level 0 -> 2 (per-request accept_length) ---
-    local patched_runsh="$repo_root/cache/aurora_runsh_patched_${SLURM_JOB_ID:-$$}.sh"
+    # Keep the patched script beside vendor run.sh so BASH_SOURCE-derived SCRIPT_DIR
+    # still resolves config.yaml and draft_config.json in the Aurora example dir.
+    local patched_runsh="$example/run_patched_${SLURM_JOB_ID:-$$}.sh"
     _patch_aurora_runsh "$example/run.sh" "$patched_runsh" \
         || { echo "FATAL: log-level patch failed"; exit 1; }
 
