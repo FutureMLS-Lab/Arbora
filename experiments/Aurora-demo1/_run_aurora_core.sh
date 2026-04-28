@@ -337,10 +337,15 @@ run_aurora_core() {
     _patch_aurora_runsh "$example/run.sh" "$patched_runsh" \
         || { echo "FATAL: log-level patch failed"; exit 1; }
 
-    # --- 8-GPU partition: 4 train + 4 sglang TP=4 ---
+    # --- Conservative default layout aligned with Aurora example ---
+    # Training uses 2 GPUs in vendor run.sh by default; keep this for stability.
+    # SGLANG defaults to one non-overlapping GPU unless caller overrides SGLANG_GPUS.
     export CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7
-    export SGLANG_GPUS="4,5,6,7"
-    export SGLANG_TP_SIZE=4
+    export SGLANG_GPUS="${SGLANG_GPUS:-2}"
+    if [[ -z "${SGLANG_TP_SIZE:-}" ]]; then
+        IFS=',' read -ra _sg_arr <<< "$SGLANG_GPUS"
+        export SGLANG_TP_SIZE="${#_sg_arr[@]}"
+    fi
 
     # Port allocation: probe-and-claim near a JOB_ID-derived base
     local port_seed=$((${SLURM_JOB_ID:-$$} % 1000))
@@ -429,7 +434,6 @@ run_aurora_core() {
         "model_download_dir=$HF_HUB_CACHE"
         "dataset.train_data_path=$bootstrap_seed"     # 5-domain shuffled, balanced bootstrap
         "training.seed=$SEED"
-        "training.training_num_gpus_per_node=4"       # defense against run.sh hardcoded TRAIN_GPUS=2
         "training.save_interval=$save_interval"
         "decode.speculative_num_steps=5"
         "decode.speculative_eagle_topk=1"

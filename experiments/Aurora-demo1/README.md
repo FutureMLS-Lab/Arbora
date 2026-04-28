@@ -312,7 +312,7 @@ python experiments/Aurora-demo1/tools/doctor_aurora_demo1.py \
 ```bash
 cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
 python experiments/Aurora-demo1/tools/verify_runsh_patch.py --repo-root "$(git rev-parse --show-toplevel)"
-sbatch --export=ALL,AURORA_CALLBACK_MAX_WAIT=2400,AURORA_SGLANG_MAX_WAIT=2400,RAY_WORKER_PORT_SPAN=4000,AURORA_SGLANG_START_RETRIES=3 \
+sbatch --export=ALL,AURORA_CALLBACK_MAX_WAIT=2400,AURORA_SGLANG_MAX_WAIT=2400,RAY_WORKER_PORT_SPAN=4000,AURORA_SGLANG_START_RETRIES=3,SGLANG_GPUS=2,SGLANG_TP_SIZE=1 \
   --cpus-per-task=72 --mem=1200G \
   experiments/Aurora-demo1/run_aurora_sequential.sh smoke 42
 ```
@@ -330,6 +330,8 @@ sbatch --export=ALL,AURORA_CALLBACK_MAX_WAIT=2400,AURORA_SGLANG_MAX_WAIT=2400,RA
 > wrapper 也会在启动阶段自动识别该错误并换新端口重试（`AURORA_SGLANG_START_RETRIES`，默认 3 次）。
 >
 > 另外已给 SGLang 显式注入独立 `--dist-init-addr`（默认 `<LOCAL_IP>:<free_port>`，可用 `SGLANG_DIST_INIT_HOST` 覆盖），避免内部 worker/scheduler 端口与 API `--port` 复用冲突。`LOCAL_IP` 默认优先选 `172.16.*`，再选 `192.168.*`，避免误选 `172.17.0.1` 这类 docker bridge 地址。
+>
+> 默认 GPU 布局现在对齐 Aurora 官方 example：训练保持 2 GPU，SGLang 默认单卡（`SGLANG_GPUS=2,SGLANG_TP_SIZE=1`）；如需更激进并行再手动覆盖。
 
 先核对登录节点与 GPU 节点 IP（只读）：
 ```bash
@@ -479,7 +481,7 @@ cat experiments/Aurora-demo1/results/static_refs/static_refs.csv
 重提 smoke（继续用 72 CPU / 1200G memory 与同节点 CPU job 共存；建议显式拉长 wait timeout）：
 
 ```bash
-sbatch --export=ALL,AURORA_CALLBACK_MAX_WAIT=2400,AURORA_SGLANG_MAX_WAIT=2400,RAY_WORKER_PORT_SPAN=4000,AURORA_SGLANG_START_RETRIES=3 \
+sbatch --export=ALL,AURORA_CALLBACK_MAX_WAIT=2400,AURORA_SGLANG_MAX_WAIT=2400,RAY_WORKER_PORT_SPAN=4000,AURORA_SGLANG_START_RETRIES=3,SGLANG_GPUS=2,SGLANG_TP_SIZE=1 \
     --cpus-per-task=72 --mem=1200G \
     experiments/Aurora-demo1/run_aurora_sequential.sh smoke 42
 ```
