@@ -323,6 +323,8 @@ sbatch --export=ALL,AURORA_CALLBACK_MAX_WAIT=2400,AURORA_SGLANG_MAX_WAIT=2400,RA
 > 若再次出现 `FATAL: sglang not healthy after ...`，主日志现在会自动打印 startup diagnostics（health curl + 主日志 tail + Ray `.err/.out` tail），直接据此定位卡点，无需盲查。
 >
 > 若日志卡在 `Connected to Ray cluster.` 且 GPU 一直 0%，优先把 `RAY_WORKER_PORT_SPAN` 提高到 `4000`（或更高）重提 smoke，避免 Ray worker 端口池过窄导致 CoreWorker 注册阻塞。
+>
+> 若 `sglang.log` 出现 `ERROR: [Errno 98] ... address already in use`，wrapper 现已在启动前自动清理目标端口上的残留 listener（含遗留 scheduler 进程）；重提前仍建议先 `scancel` 掉旧 job。
 
 提交后立刻监控（把 `<jid>` 换成上一条 sbatch 返回的 job id）：
 

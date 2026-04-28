@@ -77,6 +77,28 @@ _pick_free_port_range() {
     return 1
 }
 
+_kill_port_owners() {
+    local port="$1" label="${2:-port}"
+    # Best effort: clear stale listeners (e.g., orphaned sglang scheduler) before launch.
+    if command -v fuser >/dev/null 2>&1; then
+        fuser -k "${port}"/tcp >/dev/null 2>&1 || true
+        return 0
+    fi
+    if command -v ss >/dev/null 2>&1; then
+        local pids
+        pids=$(ss -ltnp 2>/dev/null | awk -v p=":${port}" '$4 ~ p"$" {print $NF}' \
+            | sed -n 's/.*pid=\([0-9]\+\).*/\1/p' | sort -u)
+        if [[ -n "$pids" ]]; then
+            echo "WARN: killing stale listener(s) on ${label} ${port}: $pids" >&2
+            # shellcheck disable=SC2086
+            kill -TERM $pids 2>/dev/null || true
+            sleep 1
+            # shellcheck disable=SC2086
+            kill -KILL $pids 2>/dev/null || true
+        fi
+    fi
+}
+
 _patch_aurora_runsh() {
     # Aurora's run.sh hardcodes 4 bash variables that we MUST be able to override
     # from outside, otherwise:
@@ -309,6 +331,11 @@ run_aurora_core() {
     fi
     export RAY_WORKER_MIN_PORT=$(_pick_free_port_range $((36000 + ray_worker_seed * RAY_WORKER_PORT_SPAN)) "$RAY_WORKER_PORT_SPAN")
     export RAY_WORKER_MAX_PORT=$((RAY_WORKER_MIN_PORT + RAY_WORKER_PORT_SPAN - 1))
+    _kill_port_owners "$SGLANG_PORT" "sglang"
+    _kill_port_owners "$CALLBACK_PORT" "callback"
+    _kill_port_owners "$RAY_PORT" "ray"
+    _kill_port_owners "$MOONCAKE_GRPC_PORT" "mooncake grpc"
+    _kill_port_owners "$MOONCAKE_META_PORT" "mooncake meta"
 
     # Scratch / random-init mode: do NOT export DRAFT_MODEL.
     # Aurora's run.sh sets DRAFT_MODEL=$OUTPUT_DIR/scratch_draft_model when env unset,
