@@ -329,6 +329,7 @@ sbatch --export=ALL,AURORA_CALLBACK_MAX_WAIT=2400,AURORA_SGLANG_MAX_WAIT=2400,RA
 >
 > wrapper 也会在启动阶段自动识别该错误并换新端口重试（`AURORA_SGLANG_START_RETRIES`，默认 3 次）。
 > 重试时会同时轮换 `SGLANG_PORT` 和 `SGLANG_DIST_INIT_ADDR`，避免 dist-init 端口复用导致的 `torch.distributed ... EADDRINUSE`。
+> 每个 traffic segment 现在有超时保护（`AURORA_SEGMENT_TIMEOUT_SEC`，默认 1800s），避免 `send_requests.sh` 无期限卡住。
 >
 > 另外已给 SGLang 显式注入独立 `--dist-init-addr`（默认 `<LOCAL_IP>:<free_port>`，可用 `SGLANG_DIST_INIT_HOST` 覆盖），避免内部 worker/scheduler 端口与 API `--port` 复用冲突。`LOCAL_IP` 默认优先选 `172.16.*`，再选 `192.168.*`，避免误选 `172.17.0.1` 这类 docker bridge 地址。
 >
@@ -358,6 +359,12 @@ getent hosts gpuh2001
 ```bash
 squeue -j <jid> -o "%.18i %.30j %.8T %.10M %.6D %R"
 tail -f experiments/Aurora-demo1/logs/aurora_sequential_<jid>.log
+```
+
+并行查看 live timeline（segment 开始即写入，不用等结束）：
+```bash
+RUN_DIR=$(ls -td experiments/Aurora-demo1/results/sequential_smoke_seed42_* | head -1)
+tail -f "$RUN_DIR/traffic_timeline_live.csv"
 ```
 
 smoke 结束后判定是否进下一阶段：

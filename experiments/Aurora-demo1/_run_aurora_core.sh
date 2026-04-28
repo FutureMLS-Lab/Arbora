@@ -585,6 +585,8 @@ run_aurora_core() {
     # Mark traffic transitions in a single timeline file consumed by analysis/.
     local timeline_file="$results_dir/traffic_timeline.csv"
     echo "seg_idx,segment,jsonl,start_unix,end_unix,exit_code,n_samples" > "$timeline_file"
+    local timeline_live="$results_dir/traffic_timeline_live.csv"
+    echo "seg_idx,segment,jsonl,ts_unix,status,detail" > "$timeline_live"
 
     # We're under `set -euo pipefail`. To capture send_requests' exit code while
     # ALWAYS writing the timeline row (even on failure), wrap in if/then/else.
@@ -601,12 +603,22 @@ run_aurora_core() {
             echo "FATAL: traffic segment $seg_path has only $seg_lines lines; PER_SEGMENT=$PER_SEGMENT would truncate or under-send" >&2
             exit 1
         fi
+        echo "${seg_idx},${seg},${seg_path},${start_ts},start,log=${seg_log_dir}/seg${seg_idx}_${seg_safe}.log" >> "$timeline_live"
 
         local seg_exit=0
-        if bash "$example/send_requests.sh" > "$seg_log_dir/seg${seg_idx}_${seg_safe}.log" 2>&1; then
-            seg_exit=0
+        local seg_timeout="${AURORA_SEGMENT_TIMEOUT_SEC:-1800}"
+        if command -v timeout >/dev/null 2>&1; then
+            if timeout "${seg_timeout}" bash "$example/send_requests.sh" > "$seg_log_dir/seg${seg_idx}_${seg_safe}.log" 2>&1; then
+                seg_exit=0
+            else
+                seg_exit=$?
+            fi
         else
-            seg_exit=$?
+            if bash "$example/send_requests.sh" > "$seg_log_dir/seg${seg_idx}_${seg_safe}.log" 2>&1; then
+                seg_exit=0
+            else
+                seg_exit=$?
+            fi
         fi
         local end_ts=$(date +%s)
 
@@ -614,6 +626,7 @@ run_aurora_core() {
         # can see exactly where the run died).
         echo "${seg_idx},${seg},${seg_path},${start_ts},${end_ts},${seg_exit},${PER_SEGMENT}" \
             >> "$timeline_file"
+        echo "${seg_idx},${seg},${seg_path},${end_ts},done,exit=${seg_exit}" >> "$timeline_live"
         echo "[traffic] segment ${seg_idx} done: exit=${seg_exit}, dt=$((end_ts - start_ts))s"
 
         if [[ $seg_exit -ne 0 ]]; then
