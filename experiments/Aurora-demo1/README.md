@@ -364,7 +364,13 @@ tail -f experiments/Aurora-demo1/logs/aurora_sequential_<jid>.log
 并行查看 live timeline（segment 开始即写入，不用等结束）：
 ```bash
 RUN_DIR=$(ls -td experiments/Aurora-demo1/results/sequential_smoke_seed42_* | head -1)
-tail -f "$RUN_DIR/traffic_timeline_live.csv"
+LIVE="$RUN_DIR/traffic_timeline_live.csv"
+if [[ -f "$LIVE" ]]; then
+  tail -f "$LIVE"
+else
+  echo "[warn] $LIVE not found yet (older run/older branch or still before timeline init)"
+  ls -lah "$RUN_DIR"
+fi
 ```
 
 smoke 结束后判定是否进下一阶段：
