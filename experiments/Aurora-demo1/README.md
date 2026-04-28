@@ -337,7 +337,16 @@ hostname -f
 hostname -I
 
 # gpuh2001
-srun --nodelist=gpuh2001 --nodes=1 --ntasks=1 --time=00:02:00 bash -lc 'hostname -f; hostname -I'
+srun --account=hmt03 --partition=h200 --nodelist=gpuh2001 \
+  --nodes=1 --ntasks=1 --gres=gpu:1 --cpus-per-task=2 --mem=8G --time=00:02:00 \
+  bash -lc 'hostname -f; hostname -I'
+```
+
+如果 `srun` 仍排队，先从正在跑的 job 里取节点名再查 IP（不占新资源）：
+```bash
+squeue -u $USER -o "%.10i %.20j %.8T %.10M %R"
+scontrol show hostnames gpuh2001
+getent hosts gpuh2001
 ```
 
 提交后立刻监控（把 `<jid>` 换成上一条 sbatch 返回的 job id）：
