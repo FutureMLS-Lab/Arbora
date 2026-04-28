@@ -344,7 +344,6 @@ run_aurora_core() {
 
     # Port allocation: probe-and-claim near a JOB_ID-derived base
     local port_seed=$((${SLURM_JOB_ID:-$$} % 1000))
-    local ray_worker_seed=$((port_seed % 8))
     export SGLANG_PORT=$(_pick_free_port $((30000 + port_seed * 10)))
     export CALLBACK_PORT=$(_pick_free_port $((18000 + port_seed * 10)))
     export MOONCAKE_GRPC_PORT=$(_pick_free_port $((50000 + port_seed * 10)))
@@ -358,7 +357,20 @@ run_aurora_core() {
         echo "FATAL: RAY_WORKER_PORT_SPAN must be an integer >= 200 (got: $RAY_WORKER_PORT_SPAN)" >&2
         exit 1
     fi
-    export RAY_WORKER_MIN_PORT=$(_pick_free_port_range $((36000 + ray_worker_seed * RAY_WORKER_PORT_SPAN)) "$RAY_WORKER_PORT_SPAN")
+    local ray_base=36000
+    local ray_max_seed=$(( (65535 - ray_base + 1 - RAY_WORKER_PORT_SPAN) / RAY_WORKER_PORT_SPAN ))
+    if [[ "$ray_max_seed" -lt 0 ]]; then
+        echo "FATAL: RAY_WORKER_PORT_SPAN=$RAY_WORKER_PORT_SPAN too large for base=$ray_base within valid TCP range" >&2
+        exit 1
+    fi
+    local ray_seed_slots=$((ray_max_seed + 1))
+    local ray_worker_seed=$((port_seed % ray_seed_slots))
+    local ray_worker_base=$((ray_base + ray_worker_seed * RAY_WORKER_PORT_SPAN))
+    export RAY_WORKER_MIN_PORT=$(_pick_free_port_range "$ray_worker_base" "$RAY_WORKER_PORT_SPAN")
+    if [[ -z "${RAY_WORKER_MIN_PORT:-}" ]]; then
+        echo "FATAL: failed to allocate Ray worker port range (base=$ray_worker_base span=$RAY_WORKER_PORT_SPAN)" >&2
+        exit 1
+    fi
     export RAY_WORKER_MAX_PORT=$((RAY_WORKER_MIN_PORT + RAY_WORKER_PORT_SPAN - 1))
     _kill_port_owners "$SGLANG_PORT" "sglang"
     _kill_port_owners "$CALLBACK_PORT" "callback"
