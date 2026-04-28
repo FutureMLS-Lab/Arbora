@@ -258,6 +258,19 @@ All three CSVs + static_refs.csv → sequential_trajectory.py → main figure
 
 ## 7. 立即下一步（按顺序提交即可）
 
+### 7.-1 一键体检 + 冗余文件清理建议（推荐先跑）
+
+```bash
+cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
+python experiments/Aurora-demo1/tools/doctor_aurora_demo1.py --repo-root "$(git rev-parse --show-toplevel)"
+```
+
+这个命令会依次做：
+- 所有 `*.sh` 的 `bash -n` 语法检查；
+- `tools/` + `analysis/` 全量 `py_compile`；
+- `verify_runsh_patch.py`（可移植 patch 验证）；
+- 最后输出“建议删除的冗余中间文件”的 `rm` 命令（只打印，不自动删除）。
+
 ### 7.0 今日必做（直接复制执行）
 
 > 目标：先拿到一个 **smoke 成功**（10 段全跑完 + 至少 5 个 snapshot）再进入 full run。
