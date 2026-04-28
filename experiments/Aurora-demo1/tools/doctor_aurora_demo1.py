@@ -34,7 +34,24 @@ def find_candidates(exp_dir: Path) -> list[Path]:
         found.extend(exp_dir.glob(p))
     # de-dup while preserving stable order
     uniq = sorted(set(found))
-    return [p for p in uniq if p.exists()]
+    # Exclude __pycache__ inside vendor/ — that tree is many thousands of dirs
+    # under sglang/aurora and listing every one of them buries the actually
+    # actionable cleanup hints (run_patched_*.sh, send_requests_* logs).
+    # vendor pycache is regenerated on import anyway.
+    vendor_dir = exp_dir / "vendor"
+
+    def _keep(p: Path) -> bool:
+        if not p.exists():
+            return False
+        if p.name == "__pycache__":
+            try:
+                p.relative_to(vendor_dir)
+                return False
+            except ValueError:
+                pass
+        return True
+
+    return [p for p in uniq if _keep(p)]
 
 
 def format_rm(paths: Iterable[Path], repo_root: Path) -> list[str]:
