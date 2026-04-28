@@ -1,34 +1,46 @@
 # Aurora-demo1
 
-复现 Aurora（`togethercomputer/aurora`，arXiv:2602.06932）online speculator
-training-serving 闭环，回答两个问题：
+复现 Aurora（`togethercomputer/aurora`，arXiv:2602.06932）的 online speculator
+training-serving 闭环，量化两个问题：
 
-1. **catastrophic forgetting**：sequential domain shift 下，trainer 在 A 学的能力切到
-   B/C/D 后衰减多少？切回 A 时能否恢复？
-2. **online ceiling vs offline shuffle pretrain**：等量数据下，"先离线 shuffle 多
-   domain pretrain → 静态部署"能否打过"online 顺序学"？
+1. **Catastrophic forgetting**：sequential domain shift 下，trainer 在某 domain 学到
+   的能力，切走再切回时 AL 能恢复多少？
+2. **Online vs offline shuffle pretrain**：同数据量下，online sequential 训出来的
+   draft 能否打过 offline shuffle pretrain 的 static draft？
 
-设计：**ONE Aurora online run，random init，sequential 2 轮 traffic（math → code →
-commonsense → finance → chat → math → code → commonsense → finance → chat），全程
-~250K serving requests**。Live AL 从 ~1.0 爬起，参考用户提供的"Per-Request AL"图。
+**实验设计**：
+- 一次 Aurora online run：random init draft + 1K bootstrap seed，traffic 按
+  math → code → commonsense → finance → chat × 2 轮，每段 24K serving requests
+  （总 240K）
+- 两条 offline shuffle baseline：用 online 看过的同一批样本（120K / 240K），
+  shuffle 后 offline pretrain
+- 主图：x = request index（0–240K），叠 live training 曲线 + frozen-checkpoint
+  eval 横线 + 10 条 baseline 静态参考线（2 baselines × 5 evals）
 
 详细方案见 [EXPERIMENT_PLAN.md](EXPERIMENT_PLAN.md)。codex review prompt 见
 [CODEX_REVIEW_PROMPT.md](CODEX_REVIEW_PROMPT.md)。
 
-## 当前进度
+**新 session 入口**：从下面的 "当前进度" 表看哪个 Phase 是 🚀 RUNNING / ⏳ pending，
+然后到 "立即下一步" 那节找对应命令。代码 issue → CODEX_REVIEW_PROMPT.md 让
+codex 跑一轮再决定要不要改。
+
+## 当前进度（2026-04-28）
 
 | Phase | 状态 | 备注 |
 |---|---|---|
 | Phase 0：setup_aurora.sh + preflight.sh | ✅ 已完成 | aurora env (py3.12) + `_sglang` fork @ `0f2df937` + sglang.patch + Qwen3-4B HF cache 复用 |
-| **Phase 0.5：两条 baseline 训练**（设计变更后重做）| ⏳ 待 sbatch | round1=每 domain 25K (125K total) + round1_2=每 domain 50K (250K total)，5 epoch each；并行 ~6h on 2×8 H200 |
-| Phase 1：static refs bench（baseline × 5 eval）| ⏳ 待 | Phase 0.5 done 后 |
-| Phase 2：smoke run | ⏳ 待 | Phase 1 done 后 |
-| Phase 3：full sequential run | ⏳ 待 | smoke 通过后 |
-| Phase 6：snapshot bench wave | ⏳ 待 | Phase 3 done 后 |
-| Phase 7：analysis 出主图 | ⏳ 待 | Phase 6 done 后 |
+| Phase 0.5a：build_traffic_segments.py | ✅ 已完成 | 10 segments（5 domain × 2 round × 24K）+ baseline_round1.jsonl (120K) + baseline_round1_2.jsonl (240K) + bootstrap_seed_1k.jsonl |
+| **Phase 0.5b：两条 baseline 训练** | 🚀 **运行中** | jobs 81189 (round1_2 on gpuh2001) + 81190 (round1 on gpuh2002)，并行 ~6h |
+| Phase 1：static refs bench（2 baselines × 5 eval）| ⏳ 待 | Phase 0.5 done 后；~30 min |
+| Phase 2：smoke run（10 段 × 1K 请求）| ⏳ 待 | Phase 1 done 后；~1h |
+| Phase 3：full sequential run（10 × 24K = 240K 请求）| ⏳ 待 | smoke 通过后；~3.5h |
+| Phase 6：snapshot bench wave（~50 snapshot × 5 eval × 2 rep = 500 cells）| ⏳ 待 | Phase 3 done 后；~3.3h |
+| Phase 7：analysis 出主图 | ⏳ 待 | Phase 6 done 后；~10 min |
 
-> 设计变更纪录：原 plan 的 3 独立 Aurora run（chat/mixed/math init × 单 math traffic）
-> 不能回答 sequential forgetting，已废弃。详见 EXPERIMENT_PLAN.md §9。
+**设计**：random init draft + 1K bootstrap seed + sequential 2-轮 traffic（math →
+code → commonsense → finance → chat × 2，每段 24K）VS 两条 offline-shuffle 静态
+baseline（120K + 240K，严格匹配 online 的数据曝光量）。详见
+[EXPERIMENT_PLAN.md](EXPERIMENT_PLAN.md)。
 
 ## 目录
 
@@ -45,7 +57,7 @@ experiments/Aurora-demo1/
 ├── run_aurora_sequential.sh       # Phase 2/3：sequential run wrapper
 ├── snapshot_bench_wave.sh         # Phase 6：5 evals × all snapshots × 2 reps
 ├── tools/
-│   ├── build_traffic_segments.py  # 把 5 个 onlinesd_<domain>_50k_with_resp.jsonl shuffle + 切 2×25K = 10 段
+│   ├── build_traffic_segments.py  # 把 5 个 onlinesd_<domain>_50k_with_resp.jsonl shuffle + 切 2×24K = 10 段
 │   ├── parse_sglang_log.py        # SGLang request log → live AL CSV
 │   ├── stable_id.py               # leakage 检查（hash 全 conversation）
 │   ├── dump_run_meta.py           # 落 run_meta.json（含 traffic_seq / per_segment）
@@ -55,8 +67,8 @@ experiments/Aurora-demo1/
 │   ├── sequential_trajectory.py   # 主图：live + frozen + 5 baseline + 10 段背景
 │   ├── forgetting_metrics.py      # peak/return/forgetting/recovery + bootstrap CI
 │   └── alpha_k_per_snapshot.py    # final snapshot 的 α₀..α₅
-├── baseline_train_round1/         # Phase 0.5 round1 输出（125K shuffled）
-├── baseline_train_round1_2/       # Phase 0.5 round1+round2 输出（250K shuffled）
+├── baseline_train_round1/         # Phase 0.5 round1 输出（120K shuffled）
+├── baseline_train_round1_2/       # Phase 0.5 round1+round2 输出（240K shuffled）
 ├── checkpoints/                   # Aurora run 输出（sequential_seed42/checkpoints/...）
 ├── results/                       # bench cells / static_refs / run_meta / live_trace / timeline
 ├── figures/                       # 出图
@@ -71,33 +83,36 @@ experiments/Aurora-demo1/
 ```bash
 cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
 git pull
-
-# Phase 0.5 旧设计废弃；如还有跑着的 in-progress job 全部 scancel
-squeue -u $USER -o "%.10i %.20j %.8T"
-# 看到 aurora_train_init_dr 的全 scancel：
-# scancel <jobid_mixed> <jobid_math>
-
-# 切 traffic 段（无 GPU，~1 分钟）
-python experiments/Aurora-demo1/tools/build_traffic_segments.py
-ls experiments/Aurora-demo1/../../cache/dataset/aurora_segments/round{1,2}/
 ```
 
-### 1. Phase 0.5：训练**两条** baseline（~6h 并行 / ~9h 串行）
-
-两条 baseline 对应 online 走完 round1（125K）和 round2（250K）的数据曝光量。两节点
-并行最优：
+### 0. Phase 0.5a：切 traffic segments（已完成）
 
 ```bash
-# baseline_round1_2 跑得久（~6h），扔 gpuh2001 满核满内存
+python experiments/Aurora-demo1/tools/build_traffic_segments.py
+ls cache/dataset/aurora_segments/round{1,2}/
+ls -lh cache/dataset/aurora_baseline_round1*_shuffled.jsonl cache/dataset/aurora_bootstrap_seed_1k.jsonl
+```
+
+期望 5 × 2 = 10 个 24K segment + 120K baseline-1 + 240K baseline-2 + 1K bootstrap。
+
+### 1. Phase 0.5b：训练**两条** baseline（运行中 / ~6h 并行）
+
+两条 baseline 对应 online 走完 round1（120K）和 round2（240K）的数据曝光量。
+
+```bash
+# baseline_round1_2 跑得久（~6h），gpuh2001
 sbatch --nodelist=gpuh2001 \
        experiments/Aurora-demo1/train_baseline.sh round1_2
 
-# baseline_round1 跑得快（~3h），扔 gpuh2002 限核限内存（jhli 占了一部分）
-sbatch --nodelist=gpuh2002 --cpus-per-task=24 --mem=800G \
+# baseline_round1 跑得快（~3h），gpuh2002
+sbatch --nodelist=gpuh2002 \
        experiments/Aurora-demo1/train_baseline.sh round1
 
 squeue -u $USER -o "%.10i %.20j %.8T %.10M %.6D %R"
 ```
+
+> 如果 gpuh2002 被其他用户占了 CPU/RAM（如长跑 val 任务），加 `--cpus-per-task=24
+> --mem=800G` 限制资源以与他们共存。
 
 完成后两个都得 COMPLETED：
 
@@ -131,10 +146,10 @@ grep -E 'spec_accept_length|loss' "$(cat experiments/Aurora-demo1/results/sequen
 通过判据（必须全部 pass）：
 - 至少 5 个 snapshot 落到 `checkpoints/<run>/checkpoints/<sub>/config.json`
 - traffic_timeline.csv 有 10 行（10 段都跑完）
-- SGLang log 中能 grep 到 `accept_length=` 字段（log level 2 patch 生效）
+- SGLang log 中能 grep 到 `spec_accept_length` 字段（log level 2 patch 生效）
 - live AL trace 起点 ~1.0，第一段（math）末尾爬到 ≥1.5
 
-### 4. Phase 3：full sequential run（~4h）
+### 4. Phase 3：full sequential run（~3.5h）
 
 ```bash
 sbatch experiments/Aurora-demo1/run_aurora_sequential.sh full 42

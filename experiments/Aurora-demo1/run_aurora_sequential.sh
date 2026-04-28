@@ -15,8 +15,8 @@
 # Init draft:  RANDOM (Aurora scratch mode; AL starts at ~1.0 like the
 #              reference figure)
 # Traffic:     2 rounds of math → code → commonsense → finance → chat
-#              = 10 segments × 30K requests = 300K serving requests
-# Per-segment: 30K serving requests (NUM_SAMPLES=30K to send_requests.sh)
+#              = 10 segments × 24K requests = 240K serving requests
+# Per-segment: 24K serving requests (NUM_SAMPLES=24K to send_requests.sh)
 # Trainer:     stays alive across all 10 segments; per-step training is
 #              driven by SGLang's accept/reject callback
 # Snapshots:   save_interval=500 → ~50 snapshots in the run

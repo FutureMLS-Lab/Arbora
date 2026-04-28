@@ -1,23 +1,34 @@
 # Aurora-demo1: Sequential domain shift & catastrophic forgetting
 
-> **执行状态（2026-04-27）**：Phase 0 setup + preflight 已完成。原 Phase 0.5 三个
-> per-domain 重训作业被废弃（设计变更）；新 Phase 0.5 是 ONE 多 domain shuffle baseline 训练。
+> **当前状态（2026-04-28）**：Phase 0 + traffic segment 切片已完成；Phase 0.5 两条
+> baseline 训练已 sbatch 提交（jobs 81189 on gpuh2001 + 81190 on gpuh2002）。预计
+> ~6h 后两条都 COMPLETED。下一步是 Phase 1 静态 bench → Phase 2 smoke → Phase 3 full
+> sequential run。详见 [README.md](README.md) "立即下一步"。
 
 ## 1. Research questions
 
 复现 Aurora（`togethercomputer/aurora`，arXiv:2602.06932）的 online speculator
-training-serving 闭环，回答两个问题：
+training-serving 闭环，量化两个待研究的问题：
 
-1. **Online RL 训练在 sequential domain shift 下会不会出现 catastrophic forgetting？**
-   即：trainer 在 domain A 训出来的能力，被切到 B/C/D 后是否衰减；切回 A 时能否恢复。
-2. **Online 训练的 ceiling 是否低于 randomly shuffled multi-domain offline pretrained
-   draft？** 即：等量数据下，"先 shuffle 训完静态部署" 是否优于 "online 顺序学"。
+1. **Catastrophic forgetting**：online sequential traffic shift 下，trainer 在某个
+   domain 学到的能力，切走再切回时能恢复多少？
+2. **Online 训练 vs offline shuffle pretrain**：等量数据下，把同一批样本 shuffle
+   起来离线 pretrain 的 static draft，AL 是高于还是低于 online sequential 训出来的
+   draft？
 
-## 2. 实验设计（一张图回答）
+## 2. 实验设计（一图回答两个问题）
 
-**ONE Aurora online run，random-init draft + minimal 1K bootstrap seed + sequential
-2-轮 traffic，VS 两条 offline-shuffle 静态参考线（125K + 250K，严格匹配 online 的
-数据曝光量）。**
+**ONE Aurora online run（random-init draft + 1K bootstrap seed + sequential 2-轮
+traffic）VS 两条 offline-shuffle 静态参考线（120K + 240K，严格匹配 online 的数据
+曝光量）。**
+
+主图：x = request index（0 到 240K），叠三层信息：
+- **Live training 曲线**：SGLang per-request log 抓 accept_length，画连续蓝线
+- **Frozen-checkpoint eval 横线**：选几个代表性 snapshot（如 50K / 120K / 200K），
+  静态 bench 在 5 个 domain eval 上，画为水平参考
+- **Offline shuffle baseline 横线**：2 条 baseline × 5 个 eval = **10 条**水平参考
+  线（baseline-1 dashed / baseline-2 dotted），整张图横贯，作 equal-data control 的
+  ceiling reference
 
 ### ⚠ 控制变量设计（**关键，请仔细读**）
 
@@ -29,9 +40,9 @@ Aurora trainer 是 "offline dataset dispatch + online callback" 双源训练，
 - **Bootstrap seed = `aurora_bootstrap_seed_1k.jsonl`**（5 domain × 200 samples = 1K，
   shuffled）：仅供 trainer 启动时的 offline dispatch 路径。1K 样本几分钟跑完，之后
   trainer 完全靠 SGLang callback 驱动。这是接近 "纯 sequential online" 的最小妥协。
-- **Sequential traffic via SGLang callback**：10 段 × 25K = 250K serving requests，
+- **Sequential traffic via SGLang callback**：10 段 × 24K = 240K serving requests，
   按 math → code → commonsense → finance → chat × 2 轮顺序切。每段是 pool 的连续
-  非重叠切片，round1=`pool[0:25K]`, round2=`pool[25K:60K]`。
+  非重叠切片，round1=`pool[0:24K]`, round2=`pool[24K:60K]`。
 
 ### 控制变量对照（2-tier baseline）
 
@@ -39,8 +50,8 @@ Aurora trainer 是 "offline dataset dispatch + online callback" 双源训练，
 
 | 参考线 | 数据 | 训练对象 | 对应 online 时间点 |
 |---|---|---|---|
-| **baseline-1**（125K shuffled）| round1 五个 domain segments cat'd shuffled | 一个静态 draft | online 走完 round 1 时（segment 5 末尾）|
-| **baseline-2**（250K shuffled）| round1 + round2 全部 segments cat'd shuffled | 一个静态 draft | online 走完 round 2 时（segment 10 末尾）|
+| **baseline-1**（120K shuffled）| round1 五个 domain segments cat'd shuffled | 一个静态 draft | online 走完 round 1 时（segment 5 末尾）|
+| **baseline-2**（240K shuffled）| round1 + round2 全部 segments cat'd shuffled | 一个静态 draft | online 走完 round 2 时（segment 10 末尾）|
 
 → 两条参考线在主图上以**水平虚线**画出。比较 online 末端 vs baseline 同数据量的离线
 shuffle，直接回答 "online sequential 是否打得过 offline shuffle pretrain"，equal-data
@@ -64,10 +75,10 @@ round2: math → code → commonsense → finance → chat
 
 | 项 | 值 |
 |---|---|
-| 每段 sample 数 | 30,000 serving requests |
-| 总 sample | 10 段 × 25K = 300,000 |
+| 每段 sample 数 | 24,000 serving requests |
+| 总 sample | 10 段 × 24K = 240,000 |
 | 数据来源 | `cache/dataset/onlinesd_<domain>_50k_with_resp.jsonl`（demo2 50K-per-domain 数据，build_traffic_segments.py 加载后做 deterministic shuffle 再切片）|
-| 不重样保证 | round1 取 shuffled pool [0:25K]，round2 取 [25K:50K]；50K pool 刚好填满两段 |
+| 不重样保证 | round1 取 shuffled pool [0:24K]，round2 取 [24K:48K]；~50K pool 留 ≥2K buffer |
 | 切换机制 | 每段一次独立的 `send_requests.sh` 调用，结束自动起下一段；Aurora trainer 全程不重启 |
 
 ### 2.3 测量
@@ -89,8 +100,8 @@ round2: math → code → commonsense → finance → chat
 
 | 变体 | 数据 | 样本数 | epochs | 时长（8×H200）|
 |---|---|---:|---:|---:|
-| `baseline_round1` | `aurora_baseline_round1_shuffled.jsonl` | 125K | 5 | ~3h |
-| `baseline_round1_2` | `aurora_baseline_round1_2_shuffled.jsonl` | 250K | 5 | ~6h |
+| `baseline_round1` | `aurora_baseline_round1_shuffled.jsonl` | 120K | 5 | ~3h |
+| `baseline_round1_2` | `aurora_baseline_round1_2_shuffled.jsonl` | 240K | 5 | ~6h |
 
 | 训练管道 | SpecForge 的 `scripts/train_eagle3.py`（demo2 验证过的同一管道）|
 | draft_config | Aurora 的 `examples/qwen3-4b-external-with-draft/draft_config.json`（hidden=2560, heads=20/4, layers=1, ttt=5）|
@@ -134,7 +145,7 @@ merged_train_data.jsonl` —— Aurora 自家的混合数据。我们必须 `exp
 | **Phase 0.5：两条 baseline 训练**（round1=~3h, round1_2=~6h）| **~9h** | **~6h** | 8×H200 / 节点 |
 | Phase 1：static refs bench（2 baselines × 5 eval = 10 cells）| ~30 min | ~30 min | 8×H200 |
 | Phase 2：smoke run（10 segments × 1K request = 10K total）| ~1h | ~1h | 8×H200 |
-| Phase 3：full sequential run（10 × 25K = 250K request）| ~3.5h | ~3.5h | 8×H200 |
+| Phase 3：full sequential run（10 × 24K = 240K request）| ~3.5h | ~3.5h | 8×H200 |
 | Phase 6：snapshot bench wave（~50 snapshots × 5 evals × 2 reps = 500 cells）| ~3.3h | ~3.3h | 8×H200 |
 | Phase 7：analysis | ~10 min | ~10 min | 登录节点 |
 | **N=1 合计** | **~16h** | **~13h** | |
@@ -172,7 +183,7 @@ sbatch experiments/Aurora-demo1/snapshot_bench_wave.sh
 
 # Phase 7
 python experiments/Aurora-demo1/tools/parse_sglang_log.py \
-    --log experiments/Aurora-demo1/logs/aurora_sequential_seed42_<jobid>.log \
+    --log "$(cat experiments/Aurora-demo1/results/sequential_seed42/sglang_log_path.txt)" \
     --out experiments/Aurora-demo1/results/sequential_seed42/live_trace.csv \
     --fallback-mtime
 python experiments/Aurora-demo1/analysis/sequential_trajectory.py \
@@ -192,8 +203,8 @@ python experiments/Aurora-demo1/analysis/forgetting_metrics.py \
 
 | 文件 | 内容 |
 |---|---|
-| `figures/sequential_trajectory.png` | **主图**：live AL trace（连续曲线，从 ~1.0 起爬）+ 选中 4 个 frozen checkpoint 的 5-eval bench 横线 + 5 条 baseline 静态参考线 + 10 个 traffic segment 颜色背景 |
-| `figures/forgetting_summary.md` | 每个 domain 的 (peak_round1, end_round1, return_round2, peak_round2, forgetting, recovery, vs_baseline) 表 + 跨 domain bootstrap 95% CI |
+| `figures/sequential_trajectory.png` | **主图**：live AL trace（连续曲线，从 ~1.0 起爬）+ 选中 4 个 frozen checkpoint 的 5-eval bench 横线 + 10 条 baseline 静态参考线（2 baselines × 5 evals，dashed/dotted 区分）+ 10 个 traffic segment 颜色背景 |
+| `figures/forgetting_summary.md` | 每个 domain 的 (peak_round1, end_round1, return_round2, peak_round2, forgetting, recovery, vs_b1, vs_b2) 表 + 跨 domain bootstrap 95% CI |
 | `results/sequential_seed42/run_meta.json` | 复现元数据（git commit / sglang version / yaml dump / port allocation / traffic seq）|
 | `results/sequential_seed42/traffic_timeline.csv` | 10 个 segment 的 (start_unix, end_unix, exit_code, n_samples) |
 | `results/sequential_seed42/live_trace.csv` | 每个 request 的 (req_idx, t_unix, accept_length, output_tokens, prompt_tokens) |

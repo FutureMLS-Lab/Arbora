@@ -32,7 +32,7 @@ fi
 
 # 3. Per-domain training pools (used by Phase 0.5 baseline + Aurora segment slicer).
 # demo2 generated cache/dataset/onlinesd_<domain>_50k_with_resp.jsonl (50K samples each).
-# build_traffic_segments.py slices each pool into round1/round2 (default 25K/segment).
+# build_traffic_segments.py slices each pool into round1/round2 (default 24K/segment).
 echo "Checking per-domain pools (cache/dataset/onlinesd_<domain>_50k_with_resp.jsonl) ..."
 for d in "${DOMAINS[@]}"; do
     F="$REPO_ROOT/cache/dataset/onlinesd_${d}_50k_with_resp.jsonl"

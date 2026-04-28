@@ -2,14 +2,35 @@
 # Shared core invoked by run_aurora_sequential.sh.
 # Sourced, not executed directly.
 #
+# What this does, end-to-end:
+#   1. Patches Aurora's run.sh (env-overridable OUTPUT_DIR/LOG_DIR/LOG_FILE/
+#      SGLANG_LOG + log-level 0→2) into a per-job temp file.
+#   2. Asserts no stale artifacts (idempotence guard).
+#   3. Sets up env: aurora conda env, HF cache, port allocation, OUTPUT_DIR,
+#      SGLANG_LOG, TORCHINDUCTOR_CACHE_DIR. Does NOT export DRAFT_MODEL — that
+#      triggers Aurora's scratch random-init mode.
+#   4. Drops run_meta.json + sglang_log_path.txt (analysis reads these later).
+#   5. Launches Aurora trainer + SGLang serving via the patched run.sh.
+#   6. Waits for SGLang health, then drives sequential traffic via 10
+#      independent send_requests.sh calls (one per segment, each with
+#      DATASET= pointing at the correct round/domain jsonl).
+#   7. Records a row to traffic_timeline.csv per segment (always, even on
+#      segment failure).
+#   8. After all segments done, sleep 60s for trainer flush, send SIGTERM,
+#      capture trainer exit code (treats 143 as success since we sent the term).
+#
 # Required variables set by caller before sourcing:
 #   RUN_NAME         e.g. "sequential"
-#   MODE             "smoke" or "full"
+#   MODE             "smoke" or "full" (smoke shrinks PER_SEGMENT; tag becomes
+#                                       <run>_smoke_seed<S>_<jobid> to never
+#                                       collide with full tags)
 #   SEED             42 / 1337 / ...
-#   FORCE            (optional) "1" to allow rerun into existing non-empty out_dir
+#   FORCE            (optional) "1" to allow rerun; archives any existing
+#                                artifacts to <dir>.bak.<unix_ts>/
 #   TRAFFIC_SEQ      space-separated list of "round{R}/{domain}" segments,
 #                    e.g. "round1/math round1/code round1/commonsense ..."
-#   PER_SEGMENT      requests per segment (default 30000; smoke override 1000)
+#   PER_SEGMENT      requests per segment (default 24000 in run_aurora_sequential.sh;
+#                                          smoke override 1000)
 
 # --- Helpers -----------------------------------------------------------------
 
@@ -149,7 +170,7 @@ run_aurora_core() {
     # 1K-sample mixed seed (200 per domain from round1 head) — just enough for
     # trainer warmup. The online callback dominates within minutes.
     #
-    # Why minimal (vs. balanced 250K): with a large bootstrap, Aurora's offline
+    # Why minimal (vs. e.g. 250K balanced): with a large bootstrap, Aurora's offline
     # dispatch contributes substantially to gradient updates throughout the run,
     # blurring the distinction between "online sequential learning" and
     # "offline shuffle pretraining". A 1K seed gives the trainer just enough
@@ -217,7 +238,7 @@ run_aurora_core() {
         --out "$results_dir/run_meta.json"
 
     # --- OmegaConf overrides for Aurora trainer ---
-    # save_interval=500 → ~50 snapshots in a 250-300K request run.
+    # save_interval=500 → ~50 snapshots in a 240K request run (full mode).
     # smoke override goes to 100 → ~10 snapshots in a 5K-10K smoke.
     local save_interval=500
     [[ "$MODE" == "smoke" ]] && save_interval=100

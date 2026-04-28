@@ -161,7 +161,7 @@ def main() -> int:
     chosen = parse_select_checkpoints(args.select_checkpoints, iters_sorted)
     print(f"Selected {len(chosen)} frozen checkpoints to plot: {chosen}", file=sys.stderr)
 
-    # --- Static baselines (2-tier): baseline_round1 (150K) + baseline_round1_2 (300K) ---
+    # --- Static baselines (2-tier): baseline_round1 (120K) + baseline_round1_2 (240K) ---
     # Drawn as horizontal reference lines per eval. round1 is dashed, round1_2 is dotted.
     static_baselines: dict[str, dict[str, float]] = {"baseline_round1": {}, "baseline_round1_2": {}}
     if args.baseline_static_csv and args.baseline_static_csv.exists():
@@ -210,15 +210,15 @@ def main() -> int:
                        label=f"Eval {ck}/{d} (avg={avg:.3f})")
 
     # Offline shuffle baseline reference lines (2-tier).
-    # round1 (150K) — dashed, round1_2 (300K) — dotted.
+    # round1 (120K) — dashed, round1_2 (240K) — dotted.
     for d, al in static_baselines["baseline_round1"].items():
         ax.axhline(al, color=EVAL_LINE_COLORS.get(d, "black"),
                    linestyle="--", linewidth=1.5, alpha=0.7,
-                   label=f"offline shuffle 150K (=round1) on {d} = {al:.3f}")
+                   label=f"offline shuffle 120K (=round1) on {d} = {al:.3f}")
     for d, al in static_baselines["baseline_round1_2"].items():
         ax.axhline(al, color=EVAL_LINE_COLORS.get(d, "black"),
                    linestyle=":", linewidth=2.0, alpha=0.85,
-                   label=f"offline shuffle 300K (=round1+round2) on {d} = {al:.3f}")
+                   label=f"offline shuffle 240K (=round1+round2) on {d} = {al:.3f}")
 
     ax.set_xlabel("Request Index")
     ax.set_ylabel("Acceptance Length")

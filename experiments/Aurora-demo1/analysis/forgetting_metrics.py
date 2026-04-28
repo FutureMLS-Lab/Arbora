@@ -11,9 +11,9 @@ Final summary (per domain):
   - forgetting[D]      = peak_round1 - return_round2  (positive = forgetting)
   - recovery[D]        = peak_round2 - return_round2  (positive = re-learned)
   - vs_baseline_round1[D]   = end_round1 - baseline_round1_AL[D]
-                              (online round-1 end vs offline-shuffle 150K)
+                              (online round-1 end vs offline-shuffle 120K)
   - vs_baseline_round1_2[D] = peak_round2 - baseline_round1_2_AL[D]
-                              (online round-2 peak vs offline-shuffle 300K)
+                              (online round-2 peak vs offline-shuffle 240K)
 
 The two `vs_baseline_*` columns are equal-data controls: each compares the
 online sequential trajectory at a checkpoint to a static draft trained on
@@ -127,8 +127,8 @@ def main() -> int:
     md = ["# Forgetting metrics", "",
           f"Source frozen csv: `{args.frozen_csv}`",
           f"Timeline: `{args.timeline_csv}`",
-          f"Offline shuffle baseline-1 (round1, 150K samples): {dict(baselines['baseline_round1'])}",
-          f"Offline shuffle baseline-2 (round1+round2, 300K samples): {dict(baselines['baseline_round1_2'])}",
+          f"Offline shuffle baseline-1 (round1, 120K samples): {dict(baselines['baseline_round1'])}",
+          f"Offline shuffle baseline-2 (round1+round2, 240K samples): {dict(baselines['baseline_round1_2'])}",
           "", "| domain | peak_R1 | end_R1 | return_R2 | peak_R2 | forgetting | recovery | vs_b1 (R1 end) | vs_b2 (R2 end) |",
           "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
 
@@ -163,8 +163,8 @@ def main() -> int:
 
         forgetting = peak1 - ret2
         recovery = peak2 - ret2
-        b1 = baselines["baseline_round1"].get(d, float("nan"))      # online R1 end vs offline 150K
-        b2 = baselines["baseline_round1_2"].get(d, float("nan"))    # online R2 peak vs offline 300K
+        b1 = baselines["baseline_round1"].get(d, float("nan"))      # online R1 end vs offline 120K
+        b2 = baselines["baseline_round1_2"].get(d, float("nan"))    # online R2 peak vs offline 240K
         vs_b1 = end1 - b1
         vs_b2 = peak2 - b2
 
@@ -179,9 +179,9 @@ def main() -> int:
     md.append("**Reading the table:**")
     md.append("- `forgetting > 0`: AL on D dropped while trainer was on other domains.")
     md.append("- `recovery > 0`: round2 re-training on D climbed back up from the dip.")
-    md.append("- `vs_b1`: online END-OF-ROUND-1 AL on D minus offline-shuffle-150K AL on D.")
+    md.append("- `vs_b1`: online END-OF-ROUND-1 AL on D minus offline-shuffle-120K AL on D.")
     md.append("  Positive → online sequential beats offline shuffle on equal data; negative → offline wins.")
-    md.append("- `vs_b2`: online ROUND-2-PEAK AL on D minus offline-shuffle-300K AL on D.")
+    md.append("- `vs_b2`: online ROUND-2-PEAK AL on D minus offline-shuffle-240K AL on D.")
     md.append("  Same interpretation, but at 2× exposure.")
     md.append("")
 
@@ -196,8 +196,8 @@ def main() -> int:
     md.append("## Aggregate (across domains)")
     for label, vals in (("forgetting", all_forget),
                         ("recovery", all_recover),
-                        ("vs_baseline_round1 (online_R1_end - offline_150K)", all_vs_b1),
-                        ("vs_baseline_round1_2 (online_R2_peak - offline_300K)", all_vs_b2)):
+                        ("vs_baseline_round1 (online_R1_end - offline_120K)", all_vs_b1),
+                        ("vs_baseline_round1_2 (online_R2_peak - offline_240K)", all_vs_b2)):
         if not vals:
             continue
         m, lo, hi = bootstrap_ci(vals, n_boot=args.bootstrap)

@@ -15,8 +15,8 @@
 # figure — plotted at the wall-clock where online completes each round.
 #
 # Variants benched:
-#   baseline_round1    (150K shuffled, ≡ online round-1 exposure)
-#   baseline_round1_2  (300K shuffled, ≡ online 2-round total exposure)
+#   baseline_round1    (120K shuffled, ≡ online round-1 exposure)
+#   baseline_round1_2  (240K shuffled, ≡ online 2-round total exposure)
 #
 # Spec config (1, 5, 1, 6) — same as Aurora's run.sh defaults.
 # 2 ckpts × 5 evals = 10 cells. 8-GPU wave fits in 2 waves.
