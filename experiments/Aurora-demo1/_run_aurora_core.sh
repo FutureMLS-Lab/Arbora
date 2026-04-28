@@ -59,10 +59,13 @@ _pick_free_port_range() {
         echo "FATAL: 'ss' command not available — cannot probe free port ranges" >&2
         return 1
     fi
-    local base="$1" width="$2" max=50 i=0 candidate end busy
+    local base="$1" width="$2" max=20 i=0 candidate end busy
     while [[ $i -lt $max ]]; do
         candidate=$((base + i * width))
         end=$((candidate + width - 1))
+        if [[ $end -gt 65535 ]]; then
+            break
+        fi
         busy=$(ss -ltn 2>/dev/null | awk '{print $4}' | grep -Eo ':[0-9]+$' | cut -c2- | awk -v lo="$candidate" -v hi="$end" '$1 >= lo && $1 <= hi {print; exit}')
         if [[ -z "$busy" ]]; then
             echo "$candidate"
@@ -293,14 +296,19 @@ run_aurora_core() {
 
     # Port allocation: probe-and-claim near a JOB_ID-derived base
     local port_seed=$((${SLURM_JOB_ID:-$$} % 1000))
-    local ray_worker_seed=$((port_seed % 200))
+    local ray_worker_seed=$((port_seed % 8))
     export SGLANG_PORT=$(_pick_free_port $((30000 + port_seed * 10)))
     export CALLBACK_PORT=$(_pick_free_port $((18000 + port_seed * 10)))
     export MOONCAKE_GRPC_PORT=$(_pick_free_port $((50000 + port_seed * 10)))
     export MOONCAKE_META_PORT=$(_pick_free_port $((20000 + port_seed * 10)))
     export RAY_PORT=$(_pick_free_port $((25000 + port_seed * 10)))
-    export RAY_WORKER_MIN_PORT=$(_pick_free_port_range $((40000 + ray_worker_seed * 100)) 100)
-    export RAY_WORKER_MAX_PORT=$((RAY_WORKER_MIN_PORT + 99))
+    export RAY_WORKER_PORT_SPAN="${RAY_WORKER_PORT_SPAN:-2000}"
+    if ! [[ "$RAY_WORKER_PORT_SPAN" =~ ^[0-9]+$ ]] || [[ "$RAY_WORKER_PORT_SPAN" -lt 200 ]]; then
+        echo "FATAL: RAY_WORKER_PORT_SPAN must be an integer >= 200 (got: $RAY_WORKER_PORT_SPAN)" >&2
+        exit 1
+    fi
+    export RAY_WORKER_MIN_PORT=$(_pick_free_port_range $((36000 + ray_worker_seed * RAY_WORKER_PORT_SPAN)) "$RAY_WORKER_PORT_SPAN")
+    export RAY_WORKER_MAX_PORT=$((RAY_WORKER_MIN_PORT + RAY_WORKER_PORT_SPAN - 1))
 
     # Scratch / random-init mode: do NOT export DRAFT_MODEL.
     # Aurora's run.sh sets DRAFT_MODEL=$OUTPUT_DIR/scratch_draft_model when env unset,
