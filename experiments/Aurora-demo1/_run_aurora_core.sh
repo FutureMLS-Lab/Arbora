@@ -332,7 +332,8 @@ run_aurora_core() {
     export MOONCAKE_GRPC_PORT=$(_pick_free_port $((50000 + port_seed * 10)))
     export MOONCAKE_META_PORT=$(_pick_free_port $((20000 + port_seed * 10)))
     export RAY_PORT=$(_pick_free_port $((25000 + port_seed * 10)))
-    export SGLANG_DIST_INIT_ADDR="127.0.0.1:$(_pick_free_port $((42000 + port_seed * 10)))"
+    export SGLANG_DIST_INIT_HOST="${SGLANG_DIST_INIT_HOST:-$(hostname -I | awk '{print $1}')}"
+    export SGLANG_DIST_INIT_ADDR="${SGLANG_DIST_INIT_HOST}:$(_pick_free_port $((42000 + port_seed * 10)))"
     export RAY_WORKER_PORT_SPAN="${RAY_WORKER_PORT_SPAN:-2000}"
     if ! [[ "$RAY_WORKER_PORT_SPAN" =~ ^[0-9]+$ ]] || [[ "$RAY_WORKER_PORT_SPAN" -lt 200 ]]; then
         echo "FATAL: RAY_WORKER_PORT_SPAN must be an integer >= 200 (got: $RAY_WORKER_PORT_SPAN)" >&2

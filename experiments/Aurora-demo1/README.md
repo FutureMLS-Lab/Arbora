@@ -328,7 +328,17 @@ sbatch --export=ALL,AURORA_CALLBACK_MAX_WAIT=2400,AURORA_SGLANG_MAX_WAIT=2400,RA
 >
 > wrapper 也会在启动阶段自动识别该错误并换新端口重试（`AURORA_SGLANG_START_RETRIES`，默认 3 次）。
 >
-> 另外已给 SGLang 显式注入独立 `--dist-init-addr`（`127.0.0.1:<free_port>`），避免内部 worker/scheduler 端口与 API `--port` 复用冲突。
+> 另外已给 SGLang 显式注入独立 `--dist-init-addr`（默认 `<本机首个IP>:<free_port>`，可用 `SGLANG_DIST_INIT_HOST` 覆盖），避免内部 worker/scheduler 端口与 API `--port` 复用冲突。
+
+先核对登录节点与 GPU 节点 IP（只读）：
+```bash
+# 登录节点
+hostname -f
+hostname -I
+
+# gpuh2001
+srun --nodelist=gpuh2001 --nodes=1 --ntasks=1 --time=00:02:00 bash -lc 'hostname -f; hostname -I'
+```
 
 提交后立刻监控（把 `<jid>` 换成上一条 sbatch 返回的 job id）：
 
