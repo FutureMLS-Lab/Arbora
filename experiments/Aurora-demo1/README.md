@@ -188,7 +188,8 @@ experiments/Aurora-demo1/
 │   ├── stable_id.py               # leakage 检查（hash 全 conversation）
 │   ├── dump_run_meta.py           # 落 run_meta.json（含 traffic_seq / per_segment）
 │   ├── ingest_event_log.py        # snapshot bench wave → frozen_eval_trajectory.csv
-│   └── aggregate_static_refs.py   # static refs bench → static_refs.csv
+│   ├── aggregate_static_refs.py   # static refs bench → static_refs.csv
+│   └── track_sequential_job.py    # 运行中/结束后状态检查 + NEXT_STEP 提示（只读）
 ├── analysis/
 │   ├── sequential_trajectory.py   # 主图：live + frozen + 5 baseline + 10 段背景
 │   ├── forgetting_metrics.py      # peak/return/forgetting/recovery + bootstrap CI
@@ -257,6 +258,15 @@ All three CSVs + static_refs.csv → sequential_trajectory.py → main figure
 ---
 
 ## 7. 立即下一步（按顺序提交即可）
+
+### 7.-2 任务在跑时（必须先做这个，read-only，不影响训练）
+
+```bash
+cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
+python experiments/Aurora-demo1/tools/track_sequential_job.py 81450 --repo-root "$(git rev-parse --show-toplevel)"
+```
+
+这个脚本只做只读查询（`squeue`/`sacct`/日志路径提示），不会改任何 checkpoint、results 或运行中的进程。它会直接打印 `NEXT_STEP`，告诉你此刻下一步该执行什么。
 
 ### 7.-1 一键体检 + 冗余文件清理建议（推荐先跑）
 
