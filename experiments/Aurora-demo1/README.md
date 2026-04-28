@@ -271,6 +271,14 @@ python experiments/Aurora-demo1/tools/doctor_aurora_demo1.py --repo-root "$(git 
 - `verify_runsh_patch.py`（可移植 patch 验证）；
 - 最后输出“建议删除的冗余中间文件”的 `rm` 命令（只打印，不自动删除）。
 
+如果本地没有 `vendor/aurora/.../run.sh`（例如刚 clone 还没跑 setup），可加：
+
+```bash
+python experiments/Aurora-demo1/tools/doctor_aurora_demo1.py \
+  --repo-root "$(git rev-parse --show-toplevel)" \
+  --allow-network
+```
+
 ### 7.0 今日必做（直接复制执行）
 
 > 目标：先拿到一个 **smoke 成功**（10 段全跑完 + 至少 5 个 snapshot）再进入 full run。
@@ -282,6 +290,9 @@ sbatch --export=ALL,AURORA_CALLBACK_MAX_WAIT=2400,AURORA_SGLANG_MAX_WAIT=1200 \
   --cpus-per-task=72 --mem=1200G \
   experiments/Aurora-demo1/run_aurora_sequential.sh smoke 42
 ```
+
+> 说明：`verify_runsh_patch.py` 默认优先使用本地 vendor run.sh；只有显式传
+> `--allow-network` 才会回退拉取 GitHub upstream，避免在无外网节点上误卡住。
 
 提交后立刻监控（把 `<jid>` 换成上一条 sbatch 返回的 job id）：
 

@@ -39,7 +39,10 @@ def load_runsh_text(repo_root: Path, runsh_path: str | None) -> tuple[str, str]:
     if local_vendor.exists():
         return local_vendor.read_text(), str(local_vendor)
 
-    return urllib.request.urlopen(UPSTREAM_RUNSH, timeout=20).read().decode(), UPSTREAM_RUNSH
+    raise FileNotFoundError(
+        "local vendor run.sh not found. Provide --runsh-path explicitly or pass "
+        "--allow-network to fetch upstream."
+    )
 
 
 def main() -> int:
@@ -54,8 +57,13 @@ def main() -> int:
         default=None,
         help=(
             "run.sh path to test (default: use local vendor run.sh when present, "
-            "otherwise fetch upstream from GitHub)"
+            "otherwise require --allow-network to fetch upstream from GitHub)"
         ),
+    )
+    ap.add_argument(
+        "--allow-network",
+        action="store_true",
+        help="Allow fallback fetch from upstream GitHub when local vendor run.sh is absent",
     )
     args = ap.parse_args()
 
@@ -64,7 +72,13 @@ def main() -> int:
     if not core.exists():
         raise SystemExit(f"missing core script: {core}")
 
-    runsh, runsh_src = load_runsh_text(repo_root, args.runsh_path)
+    try:
+        runsh, runsh_src = load_runsh_text(repo_root, args.runsh_path)
+    except FileNotFoundError as exc:
+        if not args.allow_network:
+            raise SystemExit(f"verify_runsh_patch: {exc}")
+        runsh = urllib.request.urlopen(UPSTREAM_RUNSH, timeout=20).read().decode()
+        runsh_src = UPSTREAM_RUNSH
     print(f"verify_runsh_patch: using run.sh source -> {runsh_src}")
     with tempfile.TemporaryDirectory() as td:
         src = Path(td) / "run.sh"

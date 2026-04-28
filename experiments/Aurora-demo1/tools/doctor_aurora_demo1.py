@@ -58,6 +58,11 @@ def main() -> int:
         action="store_true",
         help="Skip verify_runsh_patch.py check",
     )
+    ap.add_argument(
+        "--allow-network",
+        action="store_true",
+        help="Allow verify_runsh_patch.py to fetch upstream run.sh when local vendor copy is absent",
+    )
     args = ap.parse_args()
 
     if args.repo_root:
@@ -97,8 +102,11 @@ def main() -> int:
     if not args.skip_runsh_verify:
         banner("3) run.sh patch verifier")
         verifier = exp_dir / "tools" / "verify_runsh_patch.py"
+        verify_cmd = ["python", str(verifier), "--repo-root", str(repo_root)]
+        if args.allow_network:
+            verify_cmd.append("--allow-network")
         cp = run(
-            ["python", str(verifier), "--repo-root", str(repo_root)],
+            verify_cmd,
             cwd=repo_root,
             check=False,
         )
