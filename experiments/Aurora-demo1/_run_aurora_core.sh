@@ -378,6 +378,29 @@ run_aurora_core() {
 
     # --- Trap-based cleanup ---
     local training_pid="" reqs_pid="" watchdog_pid=""
+    _dump_startup_diagnostics() {
+        echo "==== startup diagnostics (sglang/callback) ====" >&2
+        echo "[diag] host=$(hostname) time=$(date -Iseconds)" >&2
+        echo "[diag] training_pid=${training_pid:-<none>}" >&2
+        if [[ -n "${training_pid:-}" ]]; then
+            ps -fp "$training_pid" >&2 || true
+        fi
+        echo "[diag] health endpoints:" >&2
+        curl -sv --max-time 3 "http://localhost:${SGLANG_PORT}/health" >/dev/null 2>&1 || true
+        curl -sv --max-time 3 "http://localhost:${CALLBACK_PORT}/health" >/dev/null 2>&1 || true
+        echo "[diag] log tail: $log_file" >&2
+        tail -n 120 "$log_file" >&2 || true
+        local ray_session="/tmp/ray/session_latest/logs"
+        if [[ -d "$ray_session" ]]; then
+            echo "[diag] ray error tails from $ray_session" >&2
+            find "$ray_session" -maxdepth 1 -type f \( -name "*.err" -o -name "*.out" \) \
+                | sort | tail -n 8 | while read -r f; do
+                    echo "--- $f (tail -n 40) ---" >&2
+                    tail -n 40 "$f" >&2 || true
+                done
+        fi
+        echo "==== end diagnostics ====" >&2
+    }
     _aurora_cleanup() {
         echo "[cleanup] killing aurora subprocesses" >&2
         [[ -n "${patched_runsh:-}" ]] && rm -f "$patched_runsh"
@@ -402,11 +425,16 @@ run_aurora_core() {
     while ! curl -s "http://localhost:${SGLANG_PORT}/health" > /dev/null 2>&1; do
         sleep 5
         waited=$((waited + 5))
-        if [[ $waited -ge 1200 ]]; then
-            echo "FATAL: sglang not healthy after 1200s" >&2
+        if [[ $waited -ge "$AURORA_SGLANG_MAX_WAIT" ]]; then
+            echo "FATAL: sglang not healthy after ${AURORA_SGLANG_MAX_WAIT}s" >&2
+            _dump_startup_diagnostics
             exit 1
         fi
-        kill -0 "$training_pid" 2>/dev/null || { echo "FATAL: training died early"; exit 1; }
+        if ! kill -0 "$training_pid" 2>/dev/null; then
+            echo "FATAL: training died early" >&2
+            _dump_startup_diagnostics
+            exit 1
+        fi
     done
     echo "sglang ready after ${waited}s; starting watchdog and traffic sequencer"
 

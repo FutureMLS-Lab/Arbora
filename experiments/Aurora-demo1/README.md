@@ -319,6 +319,8 @@ sbatch --export=ALL,AURORA_CALLBACK_MAX_WAIT=2400,AURORA_SGLANG_MAX_WAIT=1200 \
 
 > 说明：`verify_runsh_patch.py` 默认优先使用本地 vendor run.sh；只有显式传
 > `--allow-network` 才会回退拉取 GitHub upstream，避免在无外网节点上误卡住。
+>
+> 若再次出现 `FATAL: sglang not healthy after ...`，主日志现在会自动打印 startup diagnostics（health curl + 主日志 tail + Ray `.err/.out` tail），直接据此定位卡点，无需盲查。
 
 提交后立刻监控（把 `<jid>` 换成上一条 sbatch 返回的 job id）：
 
