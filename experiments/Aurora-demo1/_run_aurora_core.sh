@@ -99,6 +99,24 @@ _kill_port_owners() {
     fi
 }
 
+_pick_node_ip() {
+    # Prefer cluster fabric IPs, avoid docker bridge addresses when possible.
+    local ip
+    for ip in $(hostname -I 2>/dev/null); do
+        [[ "$ip" == 172.16.* ]] && { echo "$ip"; return 0; }
+    done
+    for ip in $(hostname -I 2>/dev/null); do
+        [[ "$ip" == 192.168.* ]] && { echo "$ip"; return 0; }
+    done
+    for ip in $(hostname -I 2>/dev/null); do
+        [[ "$ip" == 127.* ]] && continue
+        [[ "$ip" == 172.17.* ]] && continue
+        echo "$ip"
+        return 0
+    done
+    hostname -I 2>/dev/null | awk '{print $1}'
+}
+
 _patch_aurora_runsh() {
     # Aurora's run.sh hardcodes 4 bash variables that we MUST be able to override
     # from outside, otherwise:
@@ -332,7 +350,8 @@ run_aurora_core() {
     export MOONCAKE_GRPC_PORT=$(_pick_free_port $((50000 + port_seed * 10)))
     export MOONCAKE_META_PORT=$(_pick_free_port $((20000 + port_seed * 10)))
     export RAY_PORT=$(_pick_free_port $((25000 + port_seed * 10)))
-    export SGLANG_DIST_INIT_HOST="${SGLANG_DIST_INIT_HOST:-$(hostname -I | awk '{print $1}')}"
+    export LOCAL_IP="${LOCAL_IP:-$(_pick_node_ip)}"
+    export SGLANG_DIST_INIT_HOST="${SGLANG_DIST_INIT_HOST:-$LOCAL_IP}"
     export SGLANG_DIST_INIT_ADDR="${SGLANG_DIST_INIT_HOST}:$(_pick_free_port $((42000 + port_seed * 10)))"
     export RAY_WORKER_PORT_SPAN="${RAY_WORKER_PORT_SPAN:-2000}"
     if ! [[ "$RAY_WORKER_PORT_SPAN" =~ ^[0-9]+$ ]] || [[ "$RAY_WORKER_PORT_SPAN" -lt 200 ]]; then
