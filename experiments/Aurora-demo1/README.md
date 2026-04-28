@@ -24,7 +24,7 @@ training-serving 闭环，量化两个待研究的问题：
 | Phase 1：static refs bench（2 baselines × 5 domain AL 测试）| ✅ 已完成 | job 81279，10 个 AL 测试任务全 OK，但 round1_2 在 5/5 domain 上 AL 反而**低于** round1 0.03–0.12（详见 §12 Findings）|
 | Phase 0.5b-bis：round1_2 续训 5→8 epoch（验证欠训假设） | ✅ 已完成 | job 81299 on gpuh2001，从 `epoch_4_step_75000` 续训到 `epoch_7_step_120000` |
 | Phase 1-bis：baseline_round1_2 在 5 个 domain 上的 AL 重测 | ✅ 已完成 | job 81366，8-epoch round1_2 只在 code 上超过 round1，4/5 domain 仍低于 round1；最终主图默认不画 baseline2 |
-| Phase 2：smoke run（10 段 × 1K 请求）| 🔧 待重提 | 最新 job 81434 运行 10m 后因 callback readiness 600s 超时退出（`Training callback server failed to start within 600s`）；现已把 callback/sglang wait 改成可配置并通过 `verify_runsh_patch.py` 验证，下一步按 §7.0 重提 smoke |
+| Phase 2：smoke run（10 段 × 1K 请求）| 🔧 待重提（startup 可观测性已重做） | 最新 job 81434 运行 10m 后因 callback readiness 600s 超时退出（`Training callback server failed to start within 600s`）。现已把 callback/sglang wait 改成可配置（`AURORA_CALLBACK_MAX_WAIT` / `AURORA_SGLANG_MAX_WAIT`），并把 startup 阶段做了**可观测性重做**：`_run_aurora_core.sh` 在进入函数第一步就建立 `traffic_timeline_live.csv`（不再卡在 sglang ready 之后才创建），每个 startup 里程碑（`startup_begin → sanity_done → ports_allocated → patch_done → trainer_launched → callback_ready → scratch_draft_ready → sglang_ready → traffic_loop_begin → segment_X_start/done → draining → run_done/fatal`）都会写一行。同时在 sglang wait loop 内每 60s 写一次 `heartbeat` 行，stderr 也会同步打印一行。`tools/monitor_aurora_run.py` 直接读这个 csv 出一行式状态（含"≥10min 没有事件 = 疑似挂起"提示）。Inductor cache 改为 `cache/compiled_kernels/aurora_<mode>_<host>` 跨 job 复用，回避每次 smoke 都冷编译 Qwen3-4B 图。下一步按 §7.0 重提 smoke。 |
 | Phase 3：full sequential run（10 × 24K = 240K 请求）| ⏳ 待 | smoke 通过后；~3.5h |
 | Phase 6：snapshot bench wave（~50 snapshot × 5 eval × 2 rep = 500 cells）| ⏳ 待 | Phase 3 done 后；~3.3h |
 | Phase 7：analysis 出主图 | ⏳ 待 | Phase 6 done 后；~10 min |
@@ -189,7 +189,10 @@ experiments/Aurora-demo1/
 │   ├── dump_run_meta.py           # 落 run_meta.json（含 traffic_seq / per_segment）
 │   ├── ingest_event_log.py        # snapshot bench wave → frozen_eval_trajectory.csv
 │   ├── aggregate_static_refs.py   # static refs bench → static_refs.csv
-│   └── track_sequential_job.py    # 运行中/结束后状态检查 + NEXT_STEP 提示（只读）
+│   ├── monitor_aurora_run.py      # 一行式 startup/段进度监控（读 traffic_timeline_live.csv，只读）
+│   ├── doctor_aurora_demo1.py     # 一键体检（bash -n + py_compile + verify_runsh_patch + 冗余清理建议）
+│   ├── verify_runsh_patch.py      # 验证 _patch_aurora_runsh 在当前 vendor / upstream run.sh 上 patch 全部命中
+│   └── track_sequential_job.py    # 运行中/结束后状态检查 + NEXT_STEP 提示（SLURM 视角，只读）
 ├── analysis/
 │   ├── sequential_trajectory.py   # 主图：live + frozen + 5 baseline + 10 段背景
 │   ├── forgetting_metrics.py      # peak/return/forgetting/recovery + bootstrap CI
@@ -361,15 +364,37 @@ squeue -j <jid> -o "%.18i %.30j %.8T %.10M %.6D %R"
 tail -f experiments/Aurora-demo1/logs/aurora_sequential_<jid>.log
 ```
 
-并行查看 live timeline（segment 开始即写入，不用等结束）：
+**推荐：** 使用一行式阶段监控（自动定位最新 smoke run，安全只读）：
+
+```bash
+# 一次性快照
+python experiments/Aurora-demo1/tools/monitor_aurora_run.py --mode smoke
+
+# 每 30s 自刷新（直到 run_done / fatal / trainer_exit 终态）
+python experiments/Aurora-demo1/tools/monitor_aurora_run.py --mode smoke --watch 30
+```
+
+打印示例：
+```
+PHASE          sglang_ready
+DETAIL         waited=512s,attempt=1
+ELAPSED        00:08:32
+LAST_EVENT     4s ago
+SEGMENTS       0/0 (last started: <none>)
+HANG?          no (terminal=False)
+```
+
+如果你更想用 `tail -f` 直接看原始事件流（每个里程碑一行）：
 ```bash
 RUN_DIR=$(ls -td experiments/Aurora-demo1/results/sequential_smoke_seed42_* | head -1)
 LIVE="$RUN_DIR/traffic_timeline_live.csv"
 if [[ -f "$LIVE" ]]; then
   tail -f "$LIVE"
 else
-  echo "[warn] $LIVE not found yet (older run/older branch or still before timeline init)"
-  ls -lah "$RUN_DIR"
+  # 现在 LIVE 在进入 run_aurora_core 第一步就被创建；如果 LIVE 不在，说明
+  # wrapper 还没进 run_aurora_core 就死了 —— 直接看 SLURM stdout：
+  echo "[warn] $LIVE not found yet — wrapper still in pre-flight; check SLURM stdout"
+  ls -lah experiments/Aurora-demo1/logs/aurora_sequential_<jid>.log
 fi
 ```
 
@@ -481,9 +506,49 @@ cat experiments/Aurora-demo1/results/static_refs/static_refs.csv
 
 **判断**：续训到 8 epoch 后，baseline_round1_2 只在 code 上超过 baseline_round1，4/5 domain 仍低于 baseline_round1。因此按当前决策，最终主图只画 baseline_round1，baseline_round1_2 作为 secondary finding 保留。
 
-### 7.2 Phase 2：smoke run（修复后待重提 / ~1h）
+### 7.2 Phase 2：smoke run（startup 可观测性已重做 / ~1h）
 
-最新失败 job：81433 on gpuh2001。它没有进入训练，失败原因是上一版 Ray worker port range 修复把 `RAY_WORKER_MIN_PORT` 算成了 `83300`，超过 Ray 允许的 `1024-65535` 范围。现在 `_run_aurora_core.sh` 已改成 `40000 + (port_seed % 200) * 100`，worker range 最大为 `59900-59999`，既合法，又和 SGLang / callback / mooncake / Ray head 端口分离。
+**当前一轮重提的判定流程**（拷过去就用）：
+
+```bash
+cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
+
+# 1) Patch + tooling 健康
+python experiments/Aurora-demo1/tools/verify_runsh_patch.py --repo-root "$(git rev-parse --show-toplevel)"
+python experiments/Aurora-demo1/tools/doctor_aurora_demo1.py --repo-root "$(git rev-parse --show-toplevel)"
+
+# 2) 提交 smoke（callback/sglang wait 拉到 2400s，retry 3 次）
+sbatch --export=ALL,AURORA_CALLBACK_MAX_WAIT=2400,AURORA_SGLANG_MAX_WAIT=2400,RAY_WORKER_PORT_SPAN=4000,AURORA_SGLANG_START_RETRIES=3,SGLANG_GPUS=2,SGLANG_TP_SIZE=1 \
+  --cpus-per-task=72 --mem=1200G \
+  experiments/Aurora-demo1/run_aurora_sequential.sh smoke 42
+
+# 3) 启动后立刻打开阶段监控（每 30s 自刷新）
+python experiments/Aurora-demo1/tools/monitor_aurora_run.py --mode smoke --watch 30
+```
+
+`monitor_aurora_run.py` 读 `traffic_timeline_live.csv`。该 csv 在进入 `_run_aurora_core.sh::run_aurora_core` 函数第一步就建立，因此**任何**时刻只要 wrapper 进入函数体，监控就能拿到状态。常见阶段语义：
+
+- `startup_begin` → 进入 wrapper，环境/conda 还没装
+- `sanity_done` → 数据/segment/draft_config sanity 通过
+- `ports_allocated` → SGLang/callback/Ray/dist-init/Ray-worker 全部端口已选好
+- `patch_done` → vendor `run.sh` 已 patch 完毕（写入 `run_patched_<jid>.sh`）
+- `trainer_launched` → patched run.sh 已 fork（注意：此后整体会沉默 ~5–15min 是正常的，trainer 在 init Ray + 编译 inductor + 拉 mooncake）
+- `heartbeat`（每 60s 一行）→ wrapper 还活着，告诉你 `training_alive` / `callback` 两个 health 探测的最新值
+- `callback_ready` → trainer callback `/health` 响应了，scratch draft 接下来会被 trainer 写出
+- `scratch_draft_ready` → `$OUTPUT_DIR/scratch_draft_model/config.json` 出现，SGLang 即将启动
+- `sglang_ready` → SGLang `/health` 通过，开始切 traffic 段
+- `traffic_loop_begin` → 进入 10 段循环
+- `start` / `done` → 每段 send_requests 起停（这两行的 `seg_idx ≥ 0`）
+- `draining` / `run_done` / `trainer_exit` / `fatal` → 收尾
+
+**已知失败 + 当前修复状态**：
+
+最新失败 job：81434 on gpuh2001。失败点：进入 patched `run.sh` 后 callback `/health` 在 600s 内没起来。
+- ✅ 已把 callback/sglang wait 改成 `AURORA_CALLBACK_MAX_WAIT` / `AURORA_SGLANG_MAX_WAIT`，默认 1800s/900s，建议提交时显式 `2400/2400`。
+- ✅ 已把 `TORCHINDUCTOR_CACHE_DIR` 从"per-job 冷起"改成 `cache/compiled_kernels/aurora_<mode>_<host>` 共享：第一次冷编译之后所有 smoke / full / 重试都走热缓存。
+- ✅ Startup 阶段不再"沉默挂起"：sglang wait loop 每 60s 落一行 `heartbeat`，stderr 也会同步一行。等 5min 没有 heartbeat = 监控本身挂了，看 SLURM stdout。
+
+更早失败 job：81433。把 `RAY_WORKER_MIN_PORT` 算成了 `83300`，超过 Ray 允许的 `1024-65535`。已通过 `40000 + (port_seed % 200) * 100`、`_pick_free_port_range` 收窄 + fail-fast 修复。
 
 前一轮真正进入 SGLang 的失败 job 是 81430 on gpuh2001。相比 81428，它已经通过 Qwen3-4B 本地 snapshot、Mooncake conda libstdc++、Ray/trainer、1K bootstrap tokenization、scratch draft materialization、callback server readiness，并且 SGLang 已经成功加载 target/draft 权重。81430 的失败点是 **Ray worker 动态端口与 SGLang port 冲突**：本轮 wrapper 选择 `SGLANG_PORT=34300`，但 vendor `ray start` 没有限制 worker port range，导致 SGLang HTTP server bind `0.0.0.0:34300` 报 `address already in use`，随后 warmup `/model_info` 超时。现在 `_run_aurora_core.sh` patch vendor `ray start`，显式设置 `--min-worker-port/--max-worker-port`，把 Ray worker 端口隔离到独立区间，避免占用 SGLang / callback / mooncake / Ray head 端口。
 
@@ -511,13 +576,33 @@ sbatch --export=ALL,AURORA_CALLBACK_MAX_WAIT=2400,AURORA_SGLANG_MAX_WAIT=2400,RA
 - 81433：未进入训练；Ray worker port range 被算成 `83300-83399`，超过 Ray 上限 65535，已把 range base 修到合法区间。
 - 81434：训练进程存活但 callback readiness 在 600s 超时；现已把 callback/sglang wait 改成 `AURORA_CALLBACK_MAX_WAIT` / `AURORA_SGLANG_MAX_WAIT` 可配置，并通过 patch verifier 验证。
 
-监控命令：
+监控命令（推荐先用 `monitor_aurora_run.py`，等到 traffic 段开始再看 ckpt / sglang.log）：
 
 ```bash
+# 一次性快照（含 ELAPSED / PHASE / SEGMENTS / HANG?）
+python experiments/Aurora-demo1/tools/monitor_aurora_run.py --mode smoke
+
+# 持续监控（每 30s 自刷新到终态退出）
+python experiments/Aurora-demo1/tools/monitor_aurora_run.py --mode smoke --watch 30
+
+# 进入 traffic 段后才有意义的几条
 squeue -j <jobid> -o "%.18i %.30j %.8T %.10M %.6D %R"
 ls -d experiments/Aurora-demo1/checkpoints/sequential_smoke_seed42_*/checkpoints/*/
 cat experiments/Aurora-demo1/results/sequential_smoke_seed42_*/traffic_timeline.csv
 grep -E 'spec_accept_length|loss' "$(cat experiments/Aurora-demo1/results/sequential_smoke_seed42_*/sglang_log_path.txt 2>/dev/null | tail -1)" | head -30
+```
+
+10 分钟没看到段进展时的三条定位命令（按顺序跑）：
+
+```bash
+# 1) wrapper 阶段（PHASE 应在 trainer_launched 之后；HANG? 给疑似挂起判定）
+python experiments/Aurora-demo1/tools/monitor_aurora_run.py --mode smoke
+
+# 2) 主日志末尾（trainer 任何 stack trace / mooncake 报错都在这）
+tail -n 200 experiments/Aurora-demo1/logs/aurora_sequential_<jid>.log
+
+# 3) SGLang 日志末尾（bind 错误 / cuda OOM / weight load 卡点都在这）
+tail -n 200 "$(cat experiments/Aurora-demo1/results/sequential_smoke_seed42_*/sglang_log_path.txt | tail -1)"
 ```
 
 启动前可先做 patch 验证（避免 run.sh 结构变化导致 sed/python rewrite 漏命中）：
