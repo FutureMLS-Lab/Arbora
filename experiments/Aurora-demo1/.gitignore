@@ -2,6 +2,7 @@ vendor/
 checkpoints/
 init_drafts/
 init_drafts_train/
+baseline_train_*/
 results/
 figures/
 logs/
