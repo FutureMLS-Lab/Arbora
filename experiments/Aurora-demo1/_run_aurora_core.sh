@@ -101,6 +101,8 @@ from pathlib import Path
 path = Path(sys.argv[1])
 text = path.read_text()
 lines = []
+in_callback_wait_block = False
+in_sglang_wait_block = False
 for line in text.splitlines():
     if line.startswith("export HF_HOME="):
         lines.append('export HF_HOME="${HF_HOME:-/scratch/shared/huggingface}"')
@@ -110,6 +112,18 @@ for line in text.splitlines():
         lines.append('export TORCHINDUCTOR_CACHE_DIR="${TORCHINDUCTOR_CACHE_DIR:-$ROOT_DIR/cache/compiled_kernels}"')
     elif line.startswith("export AURORA_LOG_LEVEL="):
         lines.append('export AURORA_LOG_LEVEL="${AURORA_LOG_LEVEL:-INFO}"')
+    elif "Waiting for training callback server" in line:
+        in_callback_wait_block = True
+        in_sglang_wait_block = False
+        lines.append(line)
+    elif "Waiting for sglang server to be ready" in line:
+        in_sglang_wait_block = True
+        in_callback_wait_block = False
+        lines.append(line)
+    elif line.startswith("MAX_WAIT=") and in_callback_wait_block:
+        lines.append('MAX_WAIT="${AURORA_CALLBACK_MAX_WAIT:-1800}"')
+    elif line.startswith("MAX_WAIT=") and in_sglang_wait_block:
+        lines.append('MAX_WAIT="${AURORA_SGLANG_MAX_WAIT:-900}"')
     elif line.startswith("LOCAL_IP="):
         lines.append('LOCAL_IP="${LOCAL_IP:-$(hostname -I)}"')
         lines.append('LOCAL_IP="${LOCAL_IP%% *}"')
@@ -129,6 +143,8 @@ PY
     grep -q -- '${HF_DATASETS_CACHE:-' "$dst" || { echo "FATAL: HF_DATASETS_CACHE patch missed" >&2; missing=1; }
     grep -q -- '${TORCHINDUCTOR_CACHE_DIR:-' "$dst" || { echo "FATAL: TORCHINDUCTOR_CACHE_DIR patch missed" >&2; missing=1; }
     grep -q -- '${AURORA_LOG_LEVEL:-' "$dst" || { echo "FATAL: AURORA_LOG_LEVEL patch missed" >&2; missing=1; }
+    grep -q -- 'AURORA_CALLBACK_MAX_WAIT' "$dst" || { echo "FATAL: callback MAX_WAIT patch missed" >&2; missing=1; }
+    grep -q -- 'AURORA_SGLANG_MAX_WAIT' "$dst" || { echo "FATAL: sglang MAX_WAIT patch missed" >&2; missing=1; }
     grep -q -- 'LOCAL_IP="${LOCAL_IP:-$(hostname -I)}"' "$dst" || { echo "FATAL: LOCAL_IP offline patch missed" >&2; missing=1; }
     grep -q -- '--min-worker-port "$RAY_WORKER_MIN_PORT"' "$dst" || { echo "FATAL: Ray worker port patch missed" >&2; missing=1; }
     grep -q -- '--log-requests-level 2' "$dst" \
@@ -283,6 +299,8 @@ run_aurora_core() {
     unset DRAFT_MODEL
     export TARGET_MODEL="$qwen_snapshot"
     export AURORA_LOG_LEVEL=DEBUG
+    export AURORA_CALLBACK_MAX_WAIT="${AURORA_CALLBACK_MAX_WAIT:-1800}"
+    export AURORA_SGLANG_MAX_WAIT="${AURORA_SGLANG_MAX_WAIT:-900}"
 
     # CRITICAL exports (depend on the patched run.sh accepting these via ${VAR:-default}):
     #   OUTPUT_DIR  — must equal Aurora trainer's output_dir override, otherwise
@@ -341,6 +359,7 @@ run_aurora_core() {
     echo "  sglang port:    $SGLANG_PORT  callback=$CALLBACK_PORT  mooncake=$MOONCAKE_GRPC_PORT  ray=$RAY_PORT"
     echo "  ray workers:    ${RAY_WORKER_MIN_PORT}-${RAY_WORKER_MAX_PORT}"
     echo "  mode:           $MODE  seed=$SEED  save_interval=$save_interval"
+    echo "  wait timeouts:  callback=${AURORA_CALLBACK_MAX_WAIT}s  sglang=${AURORA_SGLANG_MAX_WAIT}s"
     echo "  inductor cache: $TORCHINDUCTOR_CACHE_DIR"
     echo "  traffic seq:    $TRAFFIC_SEQ"
     echo "  per segment:    $PER_SEGMENT requests"
