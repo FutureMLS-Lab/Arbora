@@ -261,12 +261,28 @@ All three CSVs + static_refs.csv → sequential_trajectory.py → main figure
 
 ### 7.-2 任务在跑时（必须先做这个，read-only，不影响训练）
 
+先做存在性检查（避免你遇到的 `No such file or directory`）：
+
+```bash
+cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
+test -f experiments/Aurora-demo1/tools/track_sequential_job.py && echo "[OK] tracker exists" || echo "[MISSING] tracker missing, run: git pull --rebase"
+```
+
+若 tracker 存在，执行：
+
 ```bash
 cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
 python experiments/Aurora-demo1/tools/track_sequential_job.py 81450 --repo-root "$(git rev-parse --show-toplevel)"
 ```
 
 这个脚本只做只读查询（`squeue`/`sacct`/日志路径提示），不会改任何 checkpoint、results 或运行中的进程。它会直接打印 `NEXT_STEP`，告诉你此刻下一步该执行什么。
+
+若 tracker 还没同步到本地（临时 fallback，不依赖任何新文件）：
+
+```bash
+squeue -j 81450 -o "%.18i %.30j %.8T %.10M %.6D %R"
+tail -n 120 experiments/Aurora-demo1/logs/aurora_sequential_81450.log
+```
 
 ### 7.-1 一键体检 + 冗余文件清理建议（推荐先跑）
 
