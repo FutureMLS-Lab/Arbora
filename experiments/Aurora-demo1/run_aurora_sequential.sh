@@ -6,7 +6,7 @@
 #SBATCH --gres=gpu:8
 #SBATCH --cpus-per-task=192
 #SBATCH --mem=1900G
-#SBATCH --time=08:00:00
+#SBATCH --time=72:00:00
 #SBATCH --output=experiments/Aurora-demo1/logs/aurora_sequential_%j.log
 #SBATCH --error=experiments/Aurora-demo1/logs/aurora_sequential_%j.log
 #SBATCH --chdir=/data/home/chuyi2024/rw/speculative-decoding/SpecForge
@@ -38,7 +38,7 @@ MODE="${1:-full}"
 SEED="${2:-42}"
 
 REPO_ROOT="/data/home/chuyi2024/rw/speculative-decoding/SpecForge"
-RUN_NAME="sequential"
+RUN_NAME="${RUN_NAME:-sequential}"
 
 # Traffic sequence: 2 rounds × 5 domains, math→code→commonsense→finance→chat repeated.
 # Each "round{R}/{domain}" maps to cache/dataset/aurora_segments/round{R}/{domain}.jsonl.
