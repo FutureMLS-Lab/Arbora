@@ -59,13 +59,29 @@ def main():
     rows = list(csv.DictReader(open(bdir / "traffic_timeline.csv")))
     t0 = int(rows[0]["start_unix"])
     total_s = int(rows[-1]["end_unix"]) - t0
-    sec_per_step = total_s / total_steps
+
+    # Detect actual segment transitions in trainer-step coordinate by finding
+    # the 9 sharpest drops in smoothed acc_len. SGLang time-based mapping is
+    # offset by mooncake buffer lag (trainer sees new domain ~1-2K steps after
+    # sglang switches). Detection-based boundaries align with curve drops.
+    sm = smooth(acc_lens, 100)
+    grad = np.diff(sm)
+    cand = np.argsort(grad)  # most negative first
+    boundaries = []
+    for c in cand:
+        idx = int(c) + 50  # smoothing offset
+        if 200 < idx < total_steps - 200:
+            if all(abs(idx - b) > 800 for b in boundaries):
+                boundaries.append(idx)
+                if len(boundaries) >= 9:
+                    break
+    boundaries.sort()
 
     seg_step_ranges = []
-    for r in rows:
-        s0 = int((int(r["start_unix"]) - t0) / sec_per_step)
-        s1 = int((int(r["end_unix"]) - t0) / sec_per_step)
-        seg_step_ranges.append((s0, min(s1, total_steps)))
+    prev = 0
+    for b in boundaries + [total_steps]:
+        seg_step_ranges.append((prev, b))
+        prev = b
 
     # Convert each trainer step to cumulative requests served
     cum_req_per_step = np.zeros(total_steps, dtype=float)
