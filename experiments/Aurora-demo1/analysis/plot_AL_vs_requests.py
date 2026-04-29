@@ -42,7 +42,7 @@ DOMAIN_COLORS = {
     "finance": "#d62728",    # red
     "chat": "#9467bd",       # purple
 }
-PER_SEG_REQUESTS = 24000
+PER_SEG_DEFAULT = 24000
 
 
 # --- Timestamp parsing -------------------------------------------------------
@@ -145,6 +145,30 @@ def load_segments(timeline_csv):
     return segs
 
 
+def per_seg_requests_from_timeline(timeline_csv, default=PER_SEG_DEFAULT):
+    """Read n_samples from the CSV so Phase 4 (PER_SEGMENT=1000/8000) plots
+    use the right per-segment width. Falls back to the module default
+    (24000) if the column is missing or rows disagree.
+    """
+    rows = list(csv.DictReader(open(timeline_csv)))
+    vals = []
+    for r in rows:
+        v = r.get("n_samples")
+        if v is None or v == "":
+            continue
+        try:
+            vals.append(int(v))
+        except ValueError:
+            pass
+    if not vals:
+        return default
+    if len(set(vals)) > 1:
+        print(f"WARN: traffic_timeline.csv has heterogeneous n_samples "
+              f"({sorted(set(vals))}); using max for axis width.", file=sys.stderr)
+        return max(vals)
+    return vals[0]
+
+
 def step_to_segment(step_ts, segs):
     """For each step's timestamp, return its segment index (-1 if outside any).
 
@@ -159,7 +183,7 @@ def step_to_segment(step_ts, segs):
     return seg_idx
 
 
-def steps_to_cum_requests_ts(step_ts, segs, per_seg=PER_SEG_REQUESTS):
+def steps_to_cum_requests_ts(step_ts, segs, per_seg=PER_SEG_DEFAULT):
     """Convert each step's timestamp to cumulative requests served.
 
     Per-segment, requests served grows linearly from `i*per_seg` at start_unix
@@ -189,7 +213,7 @@ def steps_to_cum_requests_ts(step_ts, segs, per_seg=PER_SEG_REQUESTS):
     return cum_req, seg_idx
 
 
-def steps_to_cum_requests_legacy(total_steps, segs, per_seg=PER_SEG_REQUESTS):
+def steps_to_cum_requests_legacy(total_steps, segs, per_seg=PER_SEG_DEFAULT):
     """Legacy path: assume uniform step rate (NOT recommended; emits warning).
 
     Returns (cum_req[total_steps], seg_idx[total_steps]).
@@ -262,9 +286,12 @@ def main():
     segs = load_segments(bdir / "traffic_timeline.csv")
     if not segs:
         sys.exit("FATAL: traffic_timeline.csv has no rows")
+    per_seg = per_seg_requests_from_timeline(bdir / "traffic_timeline.csv")
+    if per_seg != PER_SEG_DEFAULT:
+        print(f"PER_SEGMENT override from timeline: {per_seg} (default was {PER_SEG_DEFAULT})")
 
     if step_ts is not None:
-        cum_req, seg_idx = steps_to_cum_requests_ts(step_ts, segs)
+        cum_req, seg_idx = steps_to_cum_requests_ts(step_ts, segs, per_seg=per_seg)
         timing_mode = "timestamp-based (per-step)"
         n_assigned = int((seg_idx >= 0).sum())
         print(f"Timing: {timing_mode}; assigned {n_assigned}/{len(acc_lens)} steps to segments")
@@ -274,7 +301,7 @@ def main():
               file=sys.stderr)
         print("      Re-extract the TSV with `grep -E ... | nl` (no -o flag) to get "
               "exact timestamp-based alignment.", file=sys.stderr)
-        cum_req, seg_idx = steps_to_cum_requests_legacy(len(acc_lens), segs)
+        cum_req, seg_idx = steps_to_cum_requests_legacy(len(acc_lens), segs, per_seg=per_seg)
         timing_mode = "legacy (uniform step-rate, APPROXIMATE)"
 
     end_AL = end_of_segment_AL(acc_lens, seg_idx, segs,
@@ -286,7 +313,7 @@ def main():
     for i in range(len(segs)):
         in_seg = np.where(seg_idx == i)[0]
         if len(in_seg) == 0:
-            end_REQ.append((i + 1) * PER_SEG_REQUESTS - int(PER_SEG_REQUESTS * 0.05))
+            end_REQ.append((i + 1) * per_seg - int(per_seg * 0.05))
             continue
         if step_ts is not None:
             dt = max(segs[i][2] - segs[i][1], 1)
@@ -313,8 +340,8 @@ def main():
     # AL line and these regions are aligned by construction now (cum_req is
     # interpolated within each segment from i*PER_SEG to (i+1)*PER_SEG).
     for i in range(len(segs)):
-        x0 = i * PER_SEG_REQUESTS / 1000
-        x1 = (i + 1) * PER_SEG_REQUESTS / 1000
+        x0 = i * per_seg / 1000
+        x1 = (i + 1) * per_seg / 1000
         domain = SEGMENTS[i].split("/")[1]
         # Same color for same domain across R1/R2; R2 slightly darker.
         ax.axvspan(x0, x1, alpha=0.12 if i < 5 else 0.22, color=DOMAIN_COLORS[domain])
@@ -325,10 +352,15 @@ def main():
     assigned = seg_idx >= 0
     ax.plot(x[assigned], acc_lens[assigned], color="#9aa0a6", linewidth=0.4,
             alpha=0.55, label="raw")
-    sm = smooth(acc_lens[assigned], 200)
+    # Smooth window scales with per_seg so an extreme PER_SEGMENT=1000 run
+    # (~125 steps/segment) doesn't bleed smoothing across segment boundaries
+    # the way a hardcoded 200 would.
+    smooth_win = int(np.clip(per_seg / 20, 20, 200))
+    sm = smooth(acc_lens[assigned], smooth_win)
     x_assigned = x[assigned]
     ax.plot(x_assigned[len(x_assigned) - len(sm):], sm,
-            color="#c0392b", linewidth=2.0, label="smoothed (window=200)")
+            color="#c0392b", linewidth=2.0,
+            label=f"smoothed (window={smooth_win})")
 
     for i, (er, ea) in enumerate(zip(end_REQ, end_AL)):
         if np.isnan(ea):
@@ -341,19 +373,19 @@ def main():
 
     ymax = max(acc_lens.max() * 1.10, 4.2)
     for i, seg in enumerate(SEGMENTS):
-        x_mid = (i + 0.5) * PER_SEG_REQUESTS / 1000
+        x_mid = (i + 0.5) * per_seg / 1000
         ax.text(x_mid, ymax * 0.97, seg.split("/")[-1],
                 ha="center", va="top", fontsize=9, alpha=0.85,
                 fontweight="bold" if i >= 5 else "normal",
                 color="#1a73e8" if i >= 5 else "#5f6368")
 
-    r2_start = 5 * PER_SEG_REQUESTS / 1000
+    r2_start = 5 * per_seg / 1000
     ax.axvline(r2_start, color="#1a73e8", linestyle="-", alpha=0.45, linewidth=1.8)
     ax.text(r2_start, ymax * 0.06, "  Round 2 begins\n  (revisit each domain)",
             color="#1a73e8", fontsize=11, fontweight="bold", va="bottom")
 
     for i in range(1, 10):
-        ax.axvline(i * PER_SEG_REQUESTS / 1000, color="black", linestyle=":",
+        ax.axvline(i * per_seg / 1000, color="black", linestyle=":",
                    alpha=0.30, linewidth=0.7)
 
     ax.axhline(y=1.0, color="#c0392b", linestyle="--", alpha=0.4, linewidth=1,
@@ -361,16 +393,20 @@ def main():
 
     ax.set_xlabel("Requests served by SGLang (K)")
     ax.set_ylabel("acc_len")
-    title = ("Aurora online training: acc_len trajectory across 240K requests\n"
-             "(2 rounds × 5 domains × 24K req per segment)")
+    total_K = len(segs) * per_seg / 1000
+    title = (f"Aurora online training: acc_len trajectory across {int(total_K)}K requests\n"
+             f"(2 rounds × 5 domains × {per_seg // 1000 if per_seg >= 1000 else per_seg}"
+             f"{'K' if per_seg >= 1000 else ''} req per segment)")
     if step_ts is None:
         title += "  [WARN: APPROXIMATE — TSV missing timestamps]"
     ax.set_title(title)
     ax.legend(loc="lower right")
-    ax.set_xlim(0, 240)
+    ax.set_xlim(0, total_K)
     ax.set_ylim(0, ymax)
-    ax.set_xticks(np.arange(0, 241, 24))
-    ax.set_xticklabels([str(int(t)) for t in np.arange(0, 241, 24)])
+    # One tick per segment boundary so ticks always line up with the shading.
+    tick_step = per_seg / 1000
+    ax.set_xticks(np.arange(0, total_K + tick_step / 2, tick_step))
+    ax.set_xticklabels([f"{t:g}" for t in np.arange(0, total_K + tick_step / 2, tick_step)])
 
     run_tag = bdir.name.split("_FINAL_")[0]
     fig_dir = Path("experiments/Aurora-demo1/figures") / run_tag

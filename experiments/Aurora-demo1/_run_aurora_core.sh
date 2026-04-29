@@ -457,10 +457,17 @@ run_aurora_core() {
         --out "$results_dir/run_meta.json"
 
     # --- OmegaConf overrides for Aurora trainer ---
-    # save_interval=500 → ~50 snapshots in a 240K request run (full mode).
-    # smoke override goes to 100 → ~10 snapshots in a 5K-10K smoke.
-    local save_interval=500
-    [[ "$MODE" == "smoke" ]] && save_interval=100
+    # save_interval default 500 (full → ~50 snapshots in 240K req) or 100
+    # (smoke → ~10 snapshots in 5–10K). Env override SAVE_INTERVAL wins —
+    # Phase 4 PER_SEGMENT=1000 needs save_interval=20 to keep ~6 ckpts/segment.
+    local save_interval
+    if [[ -n "${SAVE_INTERVAL:-}" ]]; then
+        save_interval="$SAVE_INTERVAL"
+    elif [[ "$MODE" == "smoke" ]]; then
+        save_interval=100
+    else
+        save_interval=500
+    fi
     local overrides=(
         "output_dir=$out_dir"
         "cache_dir=$repo_root/cache"
