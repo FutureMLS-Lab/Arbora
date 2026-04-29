@@ -254,16 +254,18 @@ All three CSVs + static_refs.csv → sequential_trajectory.py → main figure
 | Phase 0.5a：build_traffic_segments.py | <1 min | <1 min | 登录节点（已完成）|
 | **Phase 0.5b：两条 baseline 训练**（round1=~3h, round1_2=~6h，实测 2h17m + 4h35m）| **~9h** | **~6h** | 8×H200 / 节点（已完成）|
 | Phase 1：static refs bench（2 baselines × 5 eval = 10 cells）| ~30 min | ~30 min | 8×H200 |
-| Phase 2：smoke run（10 segments × 1K request = 10K total）| ~1h | ~1h | 8×H200 |
+| Phase 2：smoke run（10 segments × 1K request = 10K total）| ~50 min | ~50 min | 8×H200 |
 | Phase 3：full sequential run（10 × 24K = 240K request）| ~16h | ~16h | 8×H200 |
-| Phase 4a：extreme PER_SEGMENT=1000（10 × 1K = 10K request）| ~15 min | ~15 min | 8×H200 |
-| Phase 4b：mid PER_SEGMENT=8000（10 × 8K = 80K request）| ~1.5h | ~1.5h | 8×H200 |
+| Phase 4a：extreme PER_SEGMENT=1000（10 × 1K = 10K request）| ~50 min | ~50 min | 8×H200 |
+| Phase 4b：mid PER_SEGMENT=8000（10 × 8K = 80K request）| **~4.5h** | ~4.5h | 8×H200 |
 | Phase 5：cross-PER_SEGMENT 分析 + Scylla log-linear 拟合 | ~30 min | ~30 min | 登录节点 |
 | Phase 6：snapshot bench wave（~50 snapshots × 5 evals × 2 reps = 500 cells）| ~3.3h | ~3.3h | 8×H200 |
 | Phase 7：analysis | ~10 min | ~10 min | 登录节点 |
-| **N=1 合计** | **~22h** | **~19h**（4a/4b 并行） | |
+| **N=1 合计** | **~25h** | **~21h**（4a/4b 不同节点并行可并） | |
 
-> N=2 可选扩展：再跑一遍 Phase 3（seed=1337）+ 再 bench wave，加 ~7-8h。仅当 N=1 出现
+> SGLang 平均吞吐 ~5 req/s（实测 Phase 3 = 240K/16h；Phase 4a = 10K/0.8h；Phase 4b 进行中也对得上）。
+> 我之前 README 早期估的"Phase 3 ~3.5h、Phase 4b ~1.5h"是按更高速率瞎心算，**已修正**。
+> N=2 可选扩展：再跑一遍 Phase 3（seed=1337）+ 再 bench wave，加 ~20h。仅当 N=1 出现
 > "趋势但 CI 跨 0" 才触发。**已决策不跑 sequential_seed43**（2026-04-29），算力改投 Phase 4。
 
 ---
