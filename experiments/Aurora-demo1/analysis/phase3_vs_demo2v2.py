@@ -75,11 +75,18 @@ def load_phase3():
         s1 = int((int(r["end_unix"]) - t0) / sec_per_step)
         seg_ranges.append((s0, min(s1, len(acc_lens))))
 
-    # End-of-segment = mean of last 10% steps
+    # End-of-segment: skip last 5% as transition margin (mooncake buffer
+    # leak from next domain), take 15% window before that.
     end_AL = []
     for s0, s1 in seg_ranges:
         n = s1 - s0
-        tail = acc_lens[s1 - max(int(n * 0.1), 50): s1]
+        margin = max(int(n * 0.05), 30)
+        win = max(int(n * 0.15), 100)
+        end = s1 - margin
+        start = max(s0, end - win)
+        tail = acc_lens[start:end]
+        if len(tail) == 0:
+            tail = acc_lens[s0:s1]
         end_AL.append(tail.mean())
     end_AL = np.array(end_AL)
 
