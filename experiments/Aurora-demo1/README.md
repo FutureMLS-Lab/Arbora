@@ -933,7 +933,39 @@ debug 用 ckpt，新设计不依赖。
 - **recovery rate**：round2 重训能否回到 round1 peak
 - 下一步算法改进入口（replay buffer / EWC / 多 domain shuffle online buffer 等）
 
-### 反直觉发现（Phase 1，2026-04-28）
+### Phase 4a: data-starved regime confirmed (2026-04-29)
+
+**Job 82678 / gpuh2001 / 48min wall / 1234 trainer steps（~123 step/段）/ exit_code=143（SIGTERM-after-drain，正常）**
+
+师兄对话明确要求 (`1000*8` baseline + "再极端一点" + 复习 Scylla `2505.07858`)：
+
+| 师兄说的 | 落到我们的实验 | 状态 |
+|---|---|---|
+| `1000*8`（1000 step × 8 bs = 8K samples/段）| **Phase 4b**（PER_SEGMENT=8000 ≈ 1000 step × bs8 = 8K samples/段）| 🚀 跑中（job 82679，PD→R） |
+| 再极端一点（< 1000\*8）| **Phase 4a**（PER_SEGMENT=1000 ≈ 123 step × bs8 = ~1K samples/段，比 1000\*8 极端 8×）| ✅ 完成 |
+| bs=8 | bs=8 全 phase fix | ✅ |
+| Scylla data-axis 验证 | 三点 PER_SEGMENT ∈ {1K, 8K, 24K}（log10 间距 0.9 / 0.48）拟合 log-linear | 🚀 4b 跑完即出 |
+
+Phase 4a end-of-segment AL（last 10% steady-state，timestamp-based mapping）：
+
+| domain | R1 end_AL | R2 end_AL | Δ(R2−R1) |
+|---|---:|---:|---:|
+| math | 1.127 | 1.827 | +0.700 |
+| code | 0.863 | 1.148 | +0.285 |
+| commonsense | 0.860 | 1.087 | +0.227 |
+| finance | 0.802 | 1.018 | +0.215 |
+| chat | 0.849 | 1.018 | +0.169 |
+| **mean** | **0.900** | **1.220** | **+0.319** |
+
+**核心 finding**：R1 全 5 段 end_AL **< 1.0**（math 例外），**低于 random init baseline**——speculator 在 PER_SEGMENT=1000 下根本没爬过基线就被切走。R2 end_AL 也只有 ~1.0–1.8，**整轮 peak smoothed AL = 1.153**，远低于 sequential_seed42 (PER_SEGMENT=24K) 的 ~3.x。Δ 全部正且单调（math 最大 +0.700，chat 最小 +0.169），说明 R2 不是"恢复"而是"再学一遍 + 起点更高"。这是师兄想要的 **data-starved regime** 的清晰锚点，等 4b/3a 拼齐后做三点 log-linear 拟合判定 Scylla data-axis 在 online sequential 下是否成立。
+
+候选论证方向（4b/3a 数据齐后 finalize）：
+- **(A) 三点全在一条 log-linear 上** → Scylla data-axis 在 online sequential 下仍成立；写"online sequential 不破坏 data-axis scaling"
+- **(B) 1K 点显著低于 8K-24K 拟合的延伸线** → 在 PER_SEGMENT < X 时 forgetting + 欠拟合主导，Scylla data-axis 在 online 下 break；写"online sequential 在小数据下打破 Scylla data-axis"——**这是更有 paper 价值的发现**
+
+Phase 5（脚本 `analysis/scylla_per_segment_fit.py`）会出 x=log10(PER_SEGMENT)、y=end_AL_R2、5 条 domain 曲线 + 3 点拟合残差，直接判定 (A)/(B)。
+
+
 
 5-epoch 训练下，**baseline_round1_2（240K shuffled）在 5/5 eval domain 上 AL 反而比 baseline_round1（120K shuffled）低 0.03–0.12**：
 
