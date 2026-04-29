@@ -232,7 +232,7 @@ def main():
     ap.add_argument("--runs", nargs="+",
                     default=["sequential_seed42", "shuffled_seed42", "sequential_seed43"])
     ap.add_argument("--out", type=Path,
-                    default=Path("experiments/Aurora-demo1/results/comparison_figures"))
+                    default=Path("experiments/Aurora-demo1/figures/comparison_runs"))
     args = ap.parse_args()
 
     setup_style()

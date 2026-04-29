@@ -151,7 +151,8 @@ def main():
     ax.set_xticks(np.arange(0, 241, 24))
     ax.set_xticklabels([str(int(t)) for t in np.arange(0, 241, 24)])
 
-    fig_dir = bdir / "figures"
+    run_tag = bdir.name.split("_FINAL_")[0]
+    fig_dir = Path("experiments/Aurora-demo1/figures") / run_tag
     fig_dir.mkdir(exist_ok=True)
     out = fig_dir / "06_AL_vs_requests.png"
     plt.savefig(out)

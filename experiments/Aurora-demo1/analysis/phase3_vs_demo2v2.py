@@ -243,7 +243,7 @@ def main():
     print(f"Phase 3 R1 end_AL: {r1}")
     print(f"Phase 3 R2 end_AL: {r2}")
 
-    out = Path("experiments/Aurora-demo1/results/comparison_with_demo2v2")
+    out = Path("experiments/Aurora-demo1/figures/comparison_with_demo2v2")
     out.mkdir(exist_ok=True, parents=True)
     fig1_R1_vs_specialist(r1, out)
     print(f"  -> p3_R1_vs_v2_specialist.png")

@@ -298,7 +298,9 @@ def main():
     setup_style()
     backup_dir = find_backup_dir(sys.argv[1] if len(sys.argv) > 1 else None)
     print(f"Backup dir: {backup_dir}")
-    fig_dir = backup_dir / "figures"
+    # Unified output: experiments/Aurora-demo1/figures/<run_tag>/
+    run_tag = backup_dir.name.split("_FINAL_")[0]
+    fig_dir = Path("experiments/Aurora-demo1/figures") / run_tag
     fig_dir.mkdir(exist_ok=True)
 
     steps, accs, acc_lens = parse_acc_len(backup_dir / "acc_len_per_step.tsv")
