@@ -33,6 +33,15 @@ import numpy as np
 
 DOMAINS = ["math", "code", "commonsense", "finance", "chat"]
 SEGMENTS = [f"round{r}/{d}" for r in (1, 2) for d in DOMAINS]
+# 5 distinct colors, one per domain. Same-domain segments (R1 + R2) share
+# color so the eye groups "math at start" with "math at middle".
+DOMAIN_COLORS = {
+    "math": "#1f77b4",       # blue
+    "code": "#ff7f0e",       # orange
+    "commonsense": "#2ca02c", # green
+    "finance": "#d62728",    # red
+    "chat": "#9467bd",       # purple
+}
 PER_SEG_REQUESTS = 24000
 
 
@@ -300,7 +309,9 @@ def main():
     for i in range(len(segs)):
         x0 = i * PER_SEG_REQUESTS / 1000
         x1 = (i + 1) * PER_SEG_REQUESTS / 1000
-        ax.axvspan(x0, x1, alpha=0.10, color=cmap(i * 2))
+        domain = SEGMENTS[i].split("/")[1]
+        # Same color for same domain across R1/R2; R2 slightly darker.
+        ax.axvspan(x0, x1, alpha=0.12 if i < 5 else 0.22, color=DOMAIN_COLORS[domain])
 
     x = cum_req / 1000  # in K
     # Plot only assigned steps to avoid stray points at x=0 from steps that
