@@ -7,6 +7,13 @@ Key metric: end-of-segment acc_len (mean of last 10% trainer steps in each segme
 This is more meaningful than per-segment mean: it captures "what the model knows
 AFTER training on this domain", not "what the model knew on average during it".
 
+Step-to-segment mapping uses each step's TIMESTAMP from the trainer log when
+available (regenerate the TSV with `grep -E ... | nl` — no -o flag — to keep
+timestamps). The trainer's per-step rate is non-uniform (different domain
+sequence lengths and SGLang serving rates change buffer-fill speed), so a
+global average rate misassigns steps near segment boundaries. Falls back to
+the legacy global-rate mapping with a warning if timestamps aren't present.
+
 Usage:
     python plot_phase3_results.py [BACKUP_DIR]
 
@@ -15,6 +22,7 @@ Outputs PNGs into <BACKUP_DIR>/figures/.
 import sys
 import re
 import csv
+import datetime
 from pathlib import Path
 import matplotlib.pyplot as plt
 import matplotlib as mpl
@@ -60,9 +68,38 @@ def find_backup_dir(arg=None):
     return candidates[-1]
 
 
+_TS_PATTERNS = [
+    re.compile(r"\[?(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})[.,](\d+)\]?"),
+    re.compile(r"\[?(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})()\]?"),
+]
+
+
+def _parse_line_ts(line):
+    for pat in _TS_PATTERNS:
+        m = pat.search(line)
+        if not m:
+            continue
+        date_s, time_s, frac_s = m.group(1), m.group(2), m.group(3)
+        try:
+            dt = datetime.datetime.strptime(f"{date_s} {time_s}", "%Y-%m-%d %H:%M:%S")
+            if frac_s:
+                dt = dt + datetime.timedelta(milliseconds=int(frac_s.ljust(3, "0")[:3]))
+            return dt.timestamp()
+        except ValueError:
+            continue
+    return None
+
+
 def parse_acc_len(tsv_path):
-    """Return (steps, accs, acc_lens) from acc_len_per_step.tsv (one entry per trainer step)."""
-    steps, accs, acc_lens = [], [], []
+    """Return (steps, accs, acc_lens, step_ts_or_None).
+
+    step_ts_or_None is a numpy array of unix seconds when the TSV preserves
+    trainer log timestamps on each line (regenerate with `grep -E ... | nl`,
+    not `grep -oE`). When the legacy `-o`-stripped TSV is encountered,
+    timestamps are unavailable and step_ts_or_None is None.
+    """
+    steps, accs, acc_lens, step_ts = [], [], [], []
+    n_with_ts = 0
     with open(tsv_path) as f:
         for i, line in enumerate(f, 1):
             m = re.search(r"acc=([\d.]+),\s*acc_len=([\d.]+)", line)
@@ -70,41 +107,84 @@ def parse_acc_len(tsv_path):
                 steps.append(i)
                 accs.append(float(m.group(1)))
                 acc_lens.append(float(m.group(2)))
-    return np.array(steps), np.array(accs), np.array(acc_lens)
+                ts = _parse_line_ts(line)
+                step_ts.append(ts if ts is not None else float("nan"))
+                if ts is not None:
+                    n_with_ts += 1
+    acc_lens_arr = np.array(acc_lens)
+    have_ts = n_with_ts >= max(int(0.95 * len(acc_lens)), 1)
+    if not have_ts:
+        return np.array(steps), np.array(accs), acc_lens_arr, None
+    step_ts_arr = np.array(step_ts, dtype=float)
+    if np.isnan(step_ts_arr).any():
+        last = step_ts_arr[~np.isnan(step_ts_arr)][0]
+        for i in range(len(step_ts_arr)):
+            if np.isnan(step_ts_arr[i]):
+                step_ts_arr[i] = last
+            else:
+                last = step_ts_arr[i]
+    return np.array(steps), np.array(accs), acc_lens_arr, step_ts_arr
 
 
-def parse_segment_step_ranges(timeline_csv, total_steps):
-    """Map segments to trainer-step intervals via linear time→step interp.
-
-    Returns list of (step_start, step_end) tuples, one per segment.
-    """
+def load_segments(timeline_csv):
     rows = list(csv.DictReader(open(timeline_csv)))
-    t0 = int(rows[0]["start_unix"])
-    total_seconds = int(rows[-1]["end_unix"]) - t0
-    sec_per_step = total_seconds / total_steps
+    return [(r["segment"], int(r["start_unix"]), int(r["end_unix"])) for r in rows]
+
+
+def parse_segment_step_ranges_legacy(segs, total_steps):
+    """Legacy: map segments to step ranges via uniform step rate (APPROXIMATE)."""
+    t0 = segs[0][1]
+    total_seconds = segs[-1][2] - t0
+    sec_per_step = total_seconds / max(total_steps, 1)
     ranges = []
-    for r in rows:
-        s0 = int((int(r["start_unix"]) - t0) / sec_per_step)
-        s1 = int((int(r["end_unix"]) - t0) / sec_per_step)
+    for _, st, et in segs:
+        s0 = int((st - t0) / sec_per_step)
+        s1 = int((et - t0) / sec_per_step)
         ranges.append((s0, min(s1, total_steps)))
     return ranges, total_seconds
 
 
-def end_of_segment_metrics(acc_lens, seg_ranges, frac=0.10):
-    """For each segment, compute mean acc_len over its last `frac` of steps."""
+def parse_segment_step_ranges_ts(step_ts, segs):
+    """Map segments to step index ranges by per-step timestamp lookup."""
+    ranges = []
+    for _, t0, t1 in segs:
+        in_seg = np.where((step_ts >= t0) & (step_ts <= t1))[0]
+        if len(in_seg) == 0:
+            ranges.append((0, 0))
+        else:
+            ranges.append((int(in_seg[0]), int(in_seg[-1]) + 1))
+    return ranges, segs[-1][2] - segs[0][1]
+
+
+def end_of_segment_metrics(acc_lens, seg_ranges, frac=0.10,
+                           step_ts=None, segs=None):
+    """Mean acc_len in the last 15% of segment time (skipping last 5% as
+    transition margin). When step_ts and segs are given, windowing is by time
+    inside [start_unix, end_unix]; otherwise by step index inside seg_ranges.
+    """
     ends = []
-    for s0, s1 in seg_ranges:
+    for i, (s0, s1) in enumerate(seg_ranges):
         n = s1 - s0
-        # Skip last 5% (transition zone where sglang has switched but trainer
-        # is still draining the previous-segment mooncake buffer).
-        margin = max(int(n * 0.05), 30)
-        win = max(int(n * 0.15), 100)
-        end = s1 - margin
-        start = max(s0, end - win)
-        tail = acc_lens[start: end]
+        if n <= 0:
+            ends.append(float("nan"))
+            continue
+        if step_ts is not None and segs is not None:
+            t0, t1 = segs[i][1], segs[i][2]
+            dt = max(t1 - t0, 1)
+            win_end_t = t1 - 0.05 * dt
+            win_start_t = win_end_t - 0.15 * dt
+            seg_ts = step_ts[s0:s1]
+            mask = (seg_ts >= win_start_t) & (seg_ts <= win_end_t)
+            tail = acc_lens[s0:s1][mask]
+        else:
+            margin = max(int(n * 0.05), 30)
+            win = max(int(n * 0.15), 100)
+            end = s1 - margin
+            start = max(s0, end - win)
+            tail = acc_lens[start:end]
         if len(tail) == 0:
             tail = acc_lens[s0:s1]
-        ends.append(tail.mean())
+        ends.append(float(tail.mean()))
     return np.array(ends)
 
 
@@ -303,9 +383,17 @@ def main():
     fig_dir = Path("experiments/Aurora-demo1/figures") / run_tag
     fig_dir.mkdir(exist_ok=True)
 
-    steps, accs, acc_lens = parse_acc_len(backup_dir / "acc_len_per_step.tsv")
-    seg_ranges, total_seconds = parse_segment_step_ranges(backup_dir / "traffic_timeline.csv", steps[-1])
-    end_al = end_of_segment_metrics(acc_lens, seg_ranges, frac=0.10)
+    steps, accs, acc_lens, step_ts = parse_acc_len(backup_dir / "acc_len_per_step.tsv")
+    segs = load_segments(backup_dir / "traffic_timeline.csv")
+    if step_ts is not None:
+        seg_ranges, total_seconds = parse_segment_step_ranges_ts(step_ts, segs)
+        end_al = end_of_segment_metrics(acc_lens, seg_ranges, step_ts=step_ts, segs=segs)
+        print(f"Timing: per-step timestamps from TSV (exact mapping)")
+    else:
+        print("WARN: TSV missing timestamps; falling back to global-rate mapping. "
+              "Re-extract with `grep -E ... | nl` (no -o).", file=sys.stderr)
+        seg_ranges, total_seconds = parse_segment_step_ranges_legacy(segs, steps[-1])
+        end_al = end_of_segment_metrics(acc_lens, seg_ranges)
     print(f"Total: {steps[-1]} steps, {total_seconds}s. Segment step ranges:")
     for seg, (s0, s1), e in zip(SEGMENTS, seg_ranges, end_al):
         print(f"  {seg:25s}: steps [{s0:>6d}, {s1:>6d})  end_AL={e:.3f}")
