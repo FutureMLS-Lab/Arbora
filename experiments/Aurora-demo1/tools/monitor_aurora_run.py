@@ -36,28 +36,59 @@ TERMINAL_PHASES = {"run_done", "fatal", "trainer_exit"}
 
 
 def list_run_dirs(repo_root: Path, mode: str) -> list[Path]:
-    pat = "sequential_smoke_seed*_*" if mode == "smoke" else "sequential_seed*"
-    return sorted(
-        (repo_root / "experiments" / "Aurora-demo1" / "results").glob(pat),
-        key=lambda p: p.stat().st_mtime if p.exists() else 0,
-        reverse=True,
-    )
+    """List candidate run directories under results/.
+
+    smoke mode: legacy `sequential_smoke_seed<S>_<jobid>` only (job_id-suffixed).
+    full mode: any run that wrote a `traffic_timeline_live.csv` — covers
+    sequential_seed42 / shuffled_seed42 / phase4_extreme_seed42 / arbitrary
+    custom RUN_NAME without each having to be listed here.
+    """
+    results = repo_root / "experiments" / "Aurora-demo1" / "results"
+    if not results.exists():
+        return []
+    if mode == "smoke":
+        cands = list(results.glob("sequential_smoke_seed*_*"))
+    else:
+        # Any subdir containing traffic_timeline_live.csv is a real run dir.
+        cands = [p for p in results.iterdir()
+                 if p.is_dir() and (p / "traffic_timeline_live.csv").exists()]
+    return sorted(cands, key=lambda p: p.stat().st_mtime if p.exists() else 0,
+                  reverse=True)
 
 
 def find_run_dir_by_job_id(repo_root: Path, mode: str, job_id: str) -> Path | None:
-    """Resolve `--job-id 81502` to results/sequential_smoke_seed*_81502.
+    """Resolve `--job-id N` to the matching results/<run_tag>/ directory.
 
-    smoke run dirs are named `sequential_smoke_seed<S>_<jobid>` (see
-    `_run_aurora_core.sh`'s run_tag); full run dirs do NOT include the jobid,
-    so for full mode we just return the unique dir if it exists.
+    smoke run dirs encode jobid in their name (`sequential_smoke_seed<S>_<jid>`).
+    full run dirs don't, so we read each candidate's `run_meta.json` and match
+    the SLURM job id stored there. Falls back to mtime-newest dir whose
+    traffic_timeline_live.csv was created after the job started.
     """
     results = repo_root / "experiments" / "Aurora-demo1" / "results"
     if mode == "smoke":
         cands = sorted(results.glob(f"sequential_smoke_seed*_{job_id}"))
         return cands[0] if cands else None
-    # full mode: dir name doesn't carry job_id
-    cands = sorted(results.glob("sequential_seed*"))
-    return cands[0] if cands else None
+    # full mode: scan run_meta.json for slurm_job_id match
+    import json
+    for d in list_run_dirs(repo_root, mode):
+        meta = d / "run_meta.json"
+        if not meta.exists():
+            continue
+        try:
+            jid = str(json.loads(meta.read_text()).get("slurm_job_id", ""))
+        except (json.JSONDecodeError, OSError):
+            continue
+        if jid == str(job_id):
+            return d
+    # Fallback: log file pattern aurora_<run_tag>_<jid>.log → derive run_tag
+    logs = repo_root / "experiments" / "Aurora-demo1" / "logs"
+    for log in logs.glob(f"aurora_*_{job_id}.log"):
+        # strip "aurora_" prefix and "_<jid>.log" suffix
+        run_tag = log.stem[len("aurora_"):-(len(str(job_id)) + 1)]
+        cand = results / run_tag
+        if cand.is_dir() and (cand / "traffic_timeline_live.csv").exists():
+            return cand
+    return None
 
 
 def find_latest_run_dir(
@@ -161,12 +192,17 @@ def main() -> int:
         "--job-id",
         default=None,
         help=(
-            "SLURM job id (e.g. 81502) — picks results/sequential_smoke_seed*_<job_id>/. "
-            "Use this when you just sbatch'd and the new run dir hasn't been created "
-            "yet (avoids picking a stale older run dir by mtime)."
+            "SLURM job id (e.g. 82678) — full mode looks it up from run_meta.json "
+            "in any results/<run_tag>/, or from the aurora_<run_tag>_<jid>.log "
+            "filename. Use this right after sbatch when the new run dir hasn't "
+            "settled yet (avoids picking a stale older run dir by mtime)."
         ),
     )
-    ap.add_argument("--mode", default="smoke", choices=["smoke", "full"])
+    ap.add_argument("--mode", default="full", choices=["smoke", "full"],
+                    help="full = any RUN_NAME with traffic_timeline_live.csv "
+                         "(default; covers Phase 3/4 RUN_NAME=sequential/"
+                         "shuffled/phase4_*); smoke = legacy "
+                         "sequential_smoke_seed<S>_<jid> dirs only.")
     ap.add_argument(
         "--repo-root",
         default=None,
