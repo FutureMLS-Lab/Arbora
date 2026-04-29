@@ -748,11 +748,13 @@ python experiments/Aurora-demo1/analysis/plot_phase3_results.py
 
 固定其它轴（bs=8/step、seed=42、5 domain × 2 round），扫 `PER_SEGMENT ∈ {1000, 8000, 24000}`：
 
-| Run | PER_SEGMENT | 总 req | trainer steps/段 | save_interval | 墙钟 |
-|---|---|---|---|---|---|
-| **phase4_extreme_seed42**（4a） | 1000 | 10K | ~125 | 20（≈6 ckpt/段） | ~15 min |
-| **phase4_mid_seed42**（4b）     | 8000 | 80K | ~1000 | 100（≈10 ckpt/段） | ~1.5h |
-| **sequential_seed42**（已完成，3a） | 24000 | 240K | ~3000 | 500（≈6 ckpt/段） | ~16h |
+| Run | RUN_NAME (env) | 实际 run_tag | PER_SEGMENT | 总 req | trainer steps/段 | save_interval | 墙钟 |
+|---|---|---|---|---|---|---|---|
+| **4a** | `phase4_extreme` | `phase4_extreme_seed42` | 1000 | 10K | ~125 | 20（≈6 ckpt/段） | ~15 min |
+| **4b** | `phase4_mid`     | `phase4_mid_seed42`     | 8000 | 80K | ~1000 | 100（≈10 ckpt/段） | ~1.5h |
+| **3a (已完成)** | `sequential` | `sequential_seed42` | 24000 | 240K | ~3000 | 500 | ~16h |
+
+> **命名陷阱**：`_run_aurora_core.sh` 里 `run_tag="${RUN_NAME}_seed${SEED}"` 自动追加 `_seed<S>`。**RUN_NAME 不要自带 `_seed42` 后缀**，否则 run_tag 会出现 `phase4_extreme_seed42_seed42` 这种双后缀。2026-04-29 第一次提 4a/4b 我用了 `RUN_NAME=phase4_extreme_seed42` 导致 82678 / 82679 两个 run 的 dir 名是 `phase4_*_seed42_seed42`——data 没事但路径丑。修复方式：以后 RUN_NAME 只写 base（`phase4_extreme`），seed 让脚本自己拼。
 
 log 轴上等距三点（log10 间隔 0.9 / 0.48），三点拟合 log-linear。
 
@@ -762,17 +764,20 @@ log 轴上等距三点（log10 间隔 0.9 / 0.48），三点拟合 log-linear。
 # Phase 4a：极端小 PER_SEGMENT。MODE=full 让 run_tag 不带 _smoke_<jid> 后缀。
 # 钉 gpuh2001 是因为 jhli 长期占 gpuh2001 的 120 CPU；脚本默认 cpu=72 / mem=1200G
 # 已能与之共存（详见下方"资源踩坑"段）。
+# RUN_NAME=phase4_extreme（不带 _seed42，脚本会自动拼成 run_tag=phase4_extreme_seed42）。
 sbatch --nodelist=gpuh2001 \
-    --export=ALL,RUN_NAME=phase4_extreme_seed42,PER_SEGMENT=1000,SAVE_INTERVAL=20,AURORA_CALLBACK_MAX_WAIT=2400,AURORA_SGLANG_MAX_WAIT=2400,RAY_WORKER_PORT_SPAN=4000,SGLANG_GPUS=2,SGLANG_TP_SIZE=1 \
+    --export=ALL,RUN_NAME=phase4_extreme,PER_SEGMENT=1000,SAVE_INTERVAL=20,AURORA_CALLBACK_MAX_WAIT=2400,AURORA_SGLANG_MAX_WAIT=2400,RAY_WORKER_PORT_SPAN=4000,SGLANG_GPUS=2,SGLANG_TP_SIZE=1 \
     experiments/Aurora-demo1/run_aurora_sequential.sh full 42
 
 # Phase 4b：中等 PER_SEGMENT。不钉节点（4a 跑完释放 gpuh2001 / 21:30 释放 gpuh2002 谁先空谁上）。
 sbatch \
-    --export=ALL,RUN_NAME=phase4_mid_seed42,PER_SEGMENT=8000,SAVE_INTERVAL=100,AURORA_CALLBACK_MAX_WAIT=2400,AURORA_SGLANG_MAX_WAIT=2400,RAY_WORKER_PORT_SPAN=4000,SGLANG_GPUS=2,SGLANG_TP_SIZE=1 \
+    --export=ALL,RUN_NAME=phase4_mid,PER_SEGMENT=8000,SAVE_INTERVAL=100,AURORA_CALLBACK_MAX_WAIT=2400,AURORA_SGLANG_MAX_WAIT=2400,RAY_WORKER_PORT_SPAN=4000,SGLANG_GPUS=2,SGLANG_TP_SIZE=1 \
     experiments/Aurora-demo1/run_aurora_sequential.sh full 42
 ```
 
 ⚠️ `PER_SEGMENT` 和 `SAVE_INTERVAL` 是 env-overridable（`run_aurora_sequential.sh` 默认 smoke=1000/full=24000；`SAVE_INTERVAL` 默认 smoke=100/full=500）。**MODE=full 下传 env 会覆盖默认值，且 run_tag 不会带 `_smoke_<jobid>`**，方便 `compare_runs.py` 直接命中。
+
+> **历史记录**：第一轮提交（2026-04-29 17:13）用了 `RUN_NAME=phase4_extreme_seed42` / `phase4_mid_seed42`（含 `_seed42` 后缀），实际 run_tag 是 `phase4_extreme_seed42_seed42` / `phase4_mid_seed42_seed42`。82678 已在 gpuh2001 跑这一双后缀路径上，**不重启**——分析脚本按实际 run_tag 找数据，等价。82679 (4b) 还 PD 没起，起来时也会拿到双后缀名，与 4a 一致。下面 §7.4.2 backup snippet 同时支持单后缀（推荐）和双后缀（实际跑出来的）。
 
 #### 7.4.1.bis 资源踩坑（2026-04-29）
 
@@ -780,8 +785,16 @@ sbatch \
 
 #### 7.4.2 Phase 4 收尾（每个 run 完成后跑相同的 backup snippet）
 
+`PHASE4_RUN_TAGS` 那行根据**实际**起来的 run_tag 填——单后缀（推荐 future 用法）或双后缀（2026-04-29 第一轮跑出来的实际值）：
+
 ```bash
-for RUN in phase4_extreme_seed42 phase4_mid_seed42; do
+# 实际跑起来的 run_tag。若是 future 跑（RUN_NAME=phase4_extreme），值是单后缀；
+# 2026-04-29 这一轮（RUN_NAME=phase4_extreme_seed42）值是双后缀。改一行即可。
+PHASE4_RUN_TAGS=(phase4_extreme_seed42_seed42 phase4_mid_seed42_seed42)
+# 推荐 future 写法：
+# PHASE4_RUN_TAGS=(phase4_extreme_seed42 phase4_mid_seed42)
+
+for RUN in "${PHASE4_RUN_TAGS[@]}"; do
   TS=$(date +%Y%m%d_%H%M%S)
   BD=experiments/Aurora-demo1/results/${RUN}_FINAL_$TS
   TLOG=$(ls experiments/Aurora-demo1/logs/aurora_${RUN}_*.log 2>/dev/null | head -1)
@@ -790,17 +803,19 @@ for RUN in phase4_extreme_seed42 phase4_mid_seed42; do
   cp experiments/Aurora-demo1/results/$RUN/traffic_timeline.csv "$BD/"
   cp experiments/Aurora-demo1/results/$RUN/run_meta.json "$BD/" 2>/dev/null
   grep -E 'acc=[0-9.]+, acc_len=[0-9.]+' "$TLOG" | nl > "$BD/acc_len_per_step.tsv"
+  echo "[ok] $RUN backup -> $BD ($(wc -l < $BD/acc_len_per_step.tsv) rows)"
 done
 
-# 单 run 主图（自动从 traffic_timeline.csv 的 n_samples 列识别 PER_SEGMENT）
-python experiments/Aurora-demo1/analysis/plot_AL_vs_requests.py  # 默认找 sequential_seed42_FINAL_*
-# Phase 4 各 run 需要传指定的 backup dir：
-python experiments/Aurora-demo1/analysis/plot_phase3_results.py \
-    experiments/Aurora-demo1/results/phase4_extreme_seed42_FINAL_$TS
+# 单 run 主图（plot_phase3_results 接受显式 backup dir 参数；
+# plot_AL_vs_requests 默认找 sequential_seed42_FINAL_* 所以 phase4 不能直接跑它）
+for RUN in "${PHASE4_RUN_TAGS[@]}"; do
+  python experiments/Aurora-demo1/analysis/plot_phase3_results.py \
+      "$(ls -td experiments/Aurora-demo1/results/${RUN}_FINAL_* | head -1)"
+done
 
-# 跨 PER_SEGMENT 三点对比图（Phase 5）：
+# 跨 PER_SEGMENT 三点对比图（Phase 5），run name 列表也按实际 run_tag 给
 python experiments/Aurora-demo1/analysis/compare_runs.py \
-    --runs phase4_extreme_seed42 phase4_mid_seed42 sequential_seed42 \
+    --runs "${PHASE4_RUN_TAGS[0]}" "${PHASE4_RUN_TAGS[1]}" sequential_seed42 \
     --out experiments/Aurora-demo1/figures/phase4_per_segment_sweep
 ```
 
