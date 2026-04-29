@@ -114,6 +114,13 @@ def parse_acc_len(source):
                 step_ts_arr[i] = last
             else:
                 last = step_ts_arr[i]
+    # Dedupe rank-duplicated entries (DP=2 emits same step twice).
+    _, uniq_idx = np.unique(step_ts_arr, return_index=True)
+    uniq_idx.sort()
+    if len(uniq_idx) < len(step_ts_arr):
+        step_ts_arr = step_ts_arr[uniq_idx]
+        acc_lens_arr = acc_lens_arr[uniq_idx]
+        accs_arr = accs_arr[uniq_idx]
     return accs_arr, acc_lens_arr, step_ts_arr
 
 

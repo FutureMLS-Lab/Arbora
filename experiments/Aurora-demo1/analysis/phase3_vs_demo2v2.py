@@ -111,6 +111,12 @@ def load_phase3():
                     step_ts_arr[i] = last
                 else:
                     last = step_ts_arr[i]
+        # Dedupe rank-duplicated entries (DP=2 logs same step twice).
+        _, uniq_idx = np.unique(step_ts_arr, return_index=True)
+        uniq_idx.sort()
+        if len(uniq_idx) < len(step_ts_arr):
+            step_ts_arr = step_ts_arr[uniq_idx]
+            acc_lens = acc_lens[uniq_idx]
         seg_ranges = []
         for _, t0, t1 in segs:
             in_seg = np.where((step_ts_arr >= t0) & (step_ts_arr <= t1))[0]

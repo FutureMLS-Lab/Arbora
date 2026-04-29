@@ -127,7 +127,17 @@ def parse_acc_len(tsv_path):
                 step_ts_arr[i] = last
             else:
                 last = step_ts_arr[i]
-    return np.array(steps), np.array(accs), acc_lens_arr, step_ts_arr
+    # Dedupe rank-duplicated lines: trainer DP=2 emits the same acc_len twice
+    # (rank 0 + rank 1) at every step with the same timestamp. Keep one per
+    # unique timestamp.
+    accs_arr = np.array(accs)
+    _, uniq_idx = np.unique(step_ts_arr, return_index=True)
+    uniq_idx.sort()
+    if len(uniq_idx) < len(step_ts_arr):
+        step_ts_arr = step_ts_arr[uniq_idx]
+        acc_lens_arr = acc_lens_arr[uniq_idx]
+        accs_arr = accs_arr[uniq_idx]
+    return np.arange(1, len(acc_lens_arr) + 1), accs_arr, acc_lens_arr, step_ts_arr
 
 
 def load_segments(timeline_csv):

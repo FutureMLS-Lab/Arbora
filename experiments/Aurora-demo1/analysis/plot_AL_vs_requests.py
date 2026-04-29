@@ -128,6 +128,12 @@ def parse_acc_len_tsv(path):
                 step_ts[i] = last
             else:
                 last = step_ts[i]
+    # Dedupe rank-duplicated entries (DP=2 emits same step twice).
+    _, uniq_idx = np.unique(step_ts, return_index=True)
+    uniq_idx.sort()
+    if len(uniq_idx) < len(step_ts):
+        step_ts = step_ts[uniq_idx]
+        acc_lens = acc_lens[uniq_idx]
     return acc_lens, step_ts
 
 
