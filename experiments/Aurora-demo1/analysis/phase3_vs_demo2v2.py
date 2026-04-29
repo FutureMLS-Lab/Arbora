@@ -11,6 +11,7 @@ Phase 3 numbers loaded from the sequential_seed42_FINAL_* backup.
 import sys
 import re
 import csv
+import datetime
 from pathlib import Path
 import matplotlib.pyplot as plt
 import matplotlib as mpl
@@ -44,8 +45,35 @@ def setup_style():
     })
 
 
+_TS_PATTERNS = [
+    re.compile(r"\[?(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})[.,](\d+)\]?"),
+    re.compile(r"\[?(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})()\]?"),
+]
+
+
+def _parse_line_ts(line):
+    for pat in _TS_PATTERNS:
+        m = pat.search(line)
+        if not m:
+            continue
+        date_s, time_s, frac_s = m.group(1), m.group(2), m.group(3)
+        try:
+            dt = datetime.datetime.strptime(f"{date_s} {time_s}", "%Y-%m-%d %H:%M:%S")
+            if frac_s:
+                dt = dt + datetime.timedelta(milliseconds=int(frac_s.ljust(3, "0")[:3]))
+            return dt.timestamp()
+        except ValueError:
+            continue
+    return None
+
+
 def load_phase3():
-    """Load Phase 3 R1 and R2 end-of-segment AL from sequential_seed42_FINAL_* backup."""
+    """Load Phase 3 R1 and R2 end-of-segment AL from sequential_seed42_FINAL_* backup.
+
+    Uses per-step timestamps from the TSV (regenerated with `grep -E ... | nl`)
+    to map each trainer step onto its segment exactly. Falls back to a global-
+    average step rate (APPROXIMATE) when timestamps are missing.
+    """
     base = Path("experiments/Aurora-demo1/results")
     backups = sorted(base.glob("sequential_seed42_FINAL_*"))
     if not backups:
@@ -53,41 +81,81 @@ def load_phase3():
     bdir = backups[-1]
     print(f"Phase 3 backup: {bdir}")
 
-    # acc_len source
     tsv = bdir / "acc_len_per_step.tsv"
     timeline = bdir / "traffic_timeline.csv"
 
-    acc_lens = []
+    acc_lens, step_ts = [], []
+    n_with_ts = 0
     with open(tsv) as f:
         for line in f:
             m = re.search(r"acc_len=([\d.]+)", line)
             if m:
                 acc_lens.append(float(m.group(1)))
+                ts = _parse_line_ts(line)
+                step_ts.append(ts if ts is not None else float("nan"))
+                if ts is not None:
+                    n_with_ts += 1
     acc_lens = np.array(acc_lens)
+    have_ts = n_with_ts >= max(int(0.95 * len(acc_lens)), 1)
 
     rows = list(csv.DictReader(open(timeline)))
-    t0 = int(rows[0]["start_unix"])
-    total_s = int(rows[-1]["end_unix"]) - t0
-    sec_per_step = total_s / len(acc_lens)
-    seg_ranges = []
-    for r in rows:
-        s0 = int((int(r["start_unix"]) - t0) / sec_per_step)
-        s1 = int((int(r["end_unix"]) - t0) / sec_per_step)
-        seg_ranges.append((s0, min(s1, len(acc_lens))))
+    segs = [(r["segment"], int(r["start_unix"]), int(r["end_unix"])) for r in rows]
 
-    # End-of-segment: skip last 5% as transition margin (mooncake buffer
-    # leak from next domain), take 15% window before that.
+    if have_ts:
+        print("Phase 3 timing: per-step timestamps (exact mapping)")
+        step_ts_arr = np.array(step_ts, dtype=float)
+        if np.isnan(step_ts_arr).any():
+            last = step_ts_arr[~np.isnan(step_ts_arr)][0]
+            for i in range(len(step_ts_arr)):
+                if np.isnan(step_ts_arr[i]):
+                    step_ts_arr[i] = last
+                else:
+                    last = step_ts_arr[i]
+        seg_ranges = []
+        for _, t0, t1 in segs:
+            in_seg = np.where((step_ts_arr >= t0) & (step_ts_arr <= t1))[0]
+            if len(in_seg):
+                seg_ranges.append((int(in_seg[0]), int(in_seg[-1]) + 1))
+            else:
+                seg_ranges.append((0, 0))
+    else:
+        print("Phase 3 timing: APPROXIMATE (no per-step timestamps; regenerate TSV with `grep -E`)")
+        t0_seg = segs[0][1]
+        total_s = segs[-1][2] - t0_seg
+        sec_per_step = total_s / len(acc_lens)
+        seg_ranges = []
+        for _, st, et in segs:
+            s0 = int((st - t0_seg) / sec_per_step)
+            s1 = int((et - t0_seg) / sec_per_step)
+            seg_ranges.append((s0, min(s1, len(acc_lens))))
+        step_ts_arr = None
+
+    # End-of-segment: skip last 5% transition margin, take 15% window before
+    # that. With timestamps, window is by time inside [start_unix, end_unix];
+    # otherwise by step index.
     end_AL = []
-    for s0, s1 in seg_ranges:
+    for i, (s0, s1) in enumerate(seg_ranges):
         n = s1 - s0
-        margin = max(int(n * 0.05), 30)
-        win = max(int(n * 0.15), 100)
-        end = s1 - margin
-        start = max(s0, end - win)
-        tail = acc_lens[start:end]
+        if n <= 0:
+            end_AL.append(0.0)
+            continue
+        if have_ts:
+            t0_seg, t1_seg = segs[i][1], segs[i][2]
+            dt = max(t1_seg - t0_seg, 1)
+            win_end = t1_seg - 0.05 * dt
+            win_start = win_end - 0.15 * dt
+            seg_ts = step_ts_arr[s0:s1]
+            mask = (seg_ts >= win_start) & (seg_ts <= win_end)
+            tail = acc_lens[s0:s1][mask]
+        else:
+            margin = max(int(n * 0.05), 30)
+            win = max(int(n * 0.15), 100)
+            end_idx = s1 - margin
+            start_idx = max(s0, end_idx - win)
+            tail = acc_lens[start_idx:end_idx]
         if len(tail) == 0:
             tail = acc_lens[s0:s1]
-        end_AL.append(tail.mean())
+        end_AL.append(float(tail.mean()))
     end_AL = np.array(end_AL)
 
     # Map domain → R1 / R2 end_AL
