@@ -81,6 +81,34 @@ find "$CDIR/checkpoints" -mindepth 1 -maxdepth 1 -type d -name 'iter_*' | wc -l
 grep -oE 'acc_len=[0-9.]+' "$TLOG" | awk 'NR%200==0' | tail -10
 ```
 
+### Backup snapshot (after job finishes)
+
+Generates a per-run backup directory with timeline + per-step trainer
+metrics. Note that the per-step TSV must KEEP each line's timestamp prefix —
+analysis scripts read those timestamps to map trainer steps onto traffic
+segments exactly. The trainer's per-step rate is non-uniform across domains
+(different sequence length and SGLang serving rate change buffer-fill speed),
+so a global-average rate misassigns steps near boundaries and pushes the
+end-of-segment AL measurement into the next domain's window.
+
+```bash
+for RUN in sequential_seed42 shuffled_seed42 sequential_seed43; do
+  TS=$(date +%Y%m%d_%H%M%S)
+  BD=experiments/Aurora-demo1/results/${RUN}_FINAL_$TS
+  # Match the run's actual log (aurora_<run_tag>_*.log) — NOT a hardcoded
+  # "sequential" prefix; a shuffled run lives at aurora_shuffled_seed42_*.log.
+  TLOG=$(ls experiments/Aurora-demo1/logs/aurora_${RUN}_*.log 2>/dev/null | head -1)
+  [[ -z "$TLOG" ]] && { echo "skip $RUN: no log"; continue; }
+  mkdir -p "$BD"
+  cp experiments/Aurora-demo1/results/$RUN/traffic_timeline.csv "$BD/"
+  cp experiments/Aurora-demo1/results/$RUN/run_meta.json "$BD/" 2>/dev/null
+  # Keep the FULL matching line (timestamp prefix + acc=…/acc_len=…); drop
+  # the legacy `-o` flag that stripped timestamps and forced analysis to
+  # fall back to a global-rate (approximate) step→segment mapping.
+  grep -E 'acc=[0-9.]+, acc_len=[0-9.]+' "$TLOG" | nl > "$BD/acc_len_per_step.tsv"
+done
+```
+
 ### Reference Targets
 | Time | Segments done | Ckpts | acc_len target |
 |------|---------------|-------|----------------|

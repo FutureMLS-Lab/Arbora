@@ -3,8 +3,13 @@
 
 Auto-locates each run's data:
   1. If `results/{run_name}_FINAL_*/acc_len_per_step.tsv` exists, use that backup.
-  2. Otherwise, read raw acc_len from `logs/aurora_{run_name}_*.log`.
+  2. Otherwise, read raw acc_len from `logs/aurora_{run_name}_*.log` directly.
 Timeline always comes from `results/{run_name}/traffic_timeline.csv`.
+
+Step-to-segment mapping uses each step's TIMESTAMP from the trainer log when
+available (TSV regenerated with `grep -E ... | nl`, NOT `grep -oE`). Falls
+back to a global-rate mapping with a warning otherwise — that path is
+APPROXIMATE because trainer step rate is non-uniform across domains.
 
 Usage:
     python compare_runs.py
@@ -13,6 +18,7 @@ Usage:
 import argparse
 import re
 import csv
+import datetime
 from pathlib import Path
 import matplotlib.pyplot as plt
 import matplotlib as mpl
@@ -34,8 +40,35 @@ def setup_style():
     })
 
 
+_TS_PATTERNS = [
+    re.compile(r"\[?(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})[.,](\d+)\]?"),
+    re.compile(r"\[?(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})()\]?"),
+]
+
+
+def _parse_line_ts(line):
+    for pat in _TS_PATTERNS:
+        m = pat.search(line)
+        if not m:
+            continue
+        date_s, time_s, frac_s = m.group(1), m.group(2), m.group(3)
+        try:
+            dt = datetime.datetime.strptime(f"{date_s} {time_s}", "%Y-%m-%d %H:%M:%S")
+            if frac_s:
+                dt = dt + datetime.timedelta(milliseconds=int(frac_s.ljust(3, "0")[:3]))
+            return dt.timestamp()
+        except ValueError:
+            continue
+    return None
+
+
 def find_run_data(run_name, exp_dir=Path("experiments/Aurora-demo1")):
-    """Returns (acc_len_source, timeline_csv) or (None, None) if missing."""
+    """Returns (acc_len_source, timeline_csv) or (None, None) if missing.
+
+    Looks for a backup TSV first; if missing, falls back to the trainer log
+    matching the run's actual run_tag (NOT a hardcoded "sequential" prefix —
+    a `shuffled_seed42` run's log lives at `aurora_shuffled_seed42_*.log`).
+    """
     backups = sorted((exp_dir / "results").glob(f"{run_name}_FINAL_*"))
     if backups:
         bdir = backups[-1]
@@ -47,8 +80,7 @@ def find_run_data(run_name, exp_dir=Path("experiments/Aurora-demo1")):
     tl_live = live / "traffic_timeline.csv"
     if not tl_live.exists():
         return None, None
-    seed_part = run_name.split("seed")[-1] if "seed" in run_name else ""
-    log_pattern = f"aurora_sequential_seed{seed_part}_*.log"
+    log_pattern = f"aurora_{run_name}_*.log"
     logs = sorted((exp_dir / "logs").glob(log_pattern))
     if logs:
         return logs[-1], tl_live
@@ -56,39 +88,95 @@ def find_run_data(run_name, exp_dir=Path("experiments/Aurora-demo1")):
 
 
 def parse_acc_len(source):
-    """Extract (acc, acc_len) from .tsv or aurora trainer .log."""
-    accs, acc_lens = [], []
+    """Extract (acc, acc_len, step_ts_or_None) from .tsv or aurora trainer .log."""
+    accs, acc_lens, step_ts = [], [], []
+    n_with_ts = 0
     with open(source) as f:
         for line in f:
             m = re.search(r"acc=([\d.]+),\s*acc_len=([\d.]+)", line)
             if m:
                 accs.append(float(m.group(1)))
                 acc_lens.append(float(m.group(2)))
-    return np.array(accs), np.array(acc_lens)
+                ts = _parse_line_ts(line)
+                step_ts.append(ts if ts is not None else float("nan"))
+                if ts is not None:
+                    n_with_ts += 1
+    accs_arr = np.array(accs)
+    acc_lens_arr = np.array(acc_lens)
+    have_ts = len(acc_lens) > 0 and n_with_ts >= int(0.95 * len(acc_lens))
+    if not have_ts:
+        return accs_arr, acc_lens_arr, None
+    step_ts_arr = np.array(step_ts, dtype=float)
+    if np.isnan(step_ts_arr).any():
+        last = step_ts_arr[~np.isnan(step_ts_arr)][0]
+        for i in range(len(step_ts_arr)):
+            if np.isnan(step_ts_arr[i]):
+                step_ts_arr[i] = last
+            else:
+                last = step_ts_arr[i]
+    # Dedupe rank-duplicated entries (DP=2 emits same step twice).
+    _, uniq_idx = np.unique(step_ts_arr, return_index=True)
+    uniq_idx.sort()
+    if len(uniq_idx) < len(step_ts_arr):
+        step_ts_arr = step_ts_arr[uniq_idx]
+        acc_lens_arr = acc_lens_arr[uniq_idx]
+        accs_arr = accs_arr[uniq_idx]
+    return accs_arr, acc_lens_arr, step_ts_arr
 
 
-def parse_seg_ranges(timeline_csv, total_steps):
+def parse_seg_ranges(timeline_csv, total_steps, step_ts=None):
+    """Map traffic segments to step index ranges.
+
+    With step_ts: exact per-step timestamp lookup against [start_unix, end_unix].
+    Without: legacy global-average step rate (APPROXIMATE; emits warning at
+    call site).
+    """
     rows = list(csv.DictReader(open(timeline_csv)))
     if not rows:
-        return [], 0
-    t0 = int(rows[0]["start_unix"])
-    total_s = int(rows[-1]["end_unix"]) - t0
+        return [], 0, []
+    segs = [(r["segment"], int(r["start_unix"]), int(r["end_unix"])) for r in rows]
+    total_s = segs[-1][2] - segs[0][1]
     if total_s <= 0:
-        return [], 0
-    sec_per_step = total_s / total_steps
+        return [], 0, segs
+    if step_ts is not None:
+        ranges = []
+        for _, t0, t1 in segs:
+            in_seg = np.where((step_ts >= t0) & (step_ts <= t1))[0]
+            if len(in_seg) == 0:
+                ranges.append((0, 0))
+            else:
+                ranges.append((int(in_seg[0]), int(in_seg[-1]) + 1))
+        return ranges, total_s, segs
+    sec_per_step = total_s / max(total_steps, 1)
     ranges = []
-    for r in rows:
-        s0 = int((int(r["start_unix"]) - t0) / sec_per_step)
-        s1 = int((int(r["end_unix"]) - t0) / sec_per_step)
+    for _, st, et in segs:
+        s0 = int((st - segs[0][1]) / sec_per_step)
+        s1 = int((et - segs[0][1]) / sec_per_step)
         ranges.append((s0, min(s1, total_steps)))
-    return ranges, total_s
+    return ranges, total_s, segs
 
 
-def end_of_segment(acc_lens, ranges, frac=0.10):
+def end_of_segment(acc_lens, ranges, frac=0.10, step_ts=None, segs=None):
+    """Mean acc_len in last `frac` of segment time (or last `frac` of steps if
+    no timestamps). Skips a 5% trailing margin to avoid the buffer-drain
+    transition into the next domain.
+    """
     ends = []
-    for s0, s1 in ranges:
+    for i, (s0, s1) in enumerate(ranges):
         n = s1 - s0
-        tail = acc_lens[s1 - max(int(n * frac), 50): s1]
+        if n <= 0:
+            ends.append(0.0)
+            continue
+        if step_ts is not None and segs is not None:
+            t0, t1 = segs[i][1], segs[i][2]
+            dt = max(t1 - t0, 1)
+            win_end_t = t1 - 0.05 * dt
+            win_start_t = win_end_t - max(frac, 0.05) * dt
+            seg_ts = step_ts[s0:s1]
+            mask = (seg_ts >= win_start_t) & (seg_ts <= win_end_t)
+            tail = acc_lens[s0:s1][mask]
+        else:
+            tail = acc_lens[s1 - max(int(n * frac), 50): s1]
         ends.append(tail.mean() if len(tail) else 0.0)
     return np.array(ends)
 
@@ -105,15 +193,17 @@ def load_run(run_name):
         print(f"  [SKIP] {run_name}: no data found")
         return None
     print(f"  [LOAD] {run_name}  source={src.name}  timeline={tl.name}")
-    accs, acc_lens = parse_acc_len(src)
+    accs, acc_lens, step_ts = parse_acc_len(src)
     if len(acc_lens) == 0:
         print(f"    no acc_len entries in {src}")
         return None
-    ranges, total_s = parse_seg_ranges(tl, len(acc_lens))
+    if step_ts is None:
+        print(f"    WARN: no timestamps in {src.name}; segment mapping is APPROXIMATE.")
+    ranges, total_s, segs = parse_seg_ranges(tl, len(acc_lens), step_ts=step_ts)
     if not ranges:
         print(f"    timeline empty or invalid")
         return None
-    end_AL = end_of_segment(acc_lens, ranges)
+    end_AL = end_of_segment(acc_lens, ranges, step_ts=step_ts, segs=segs)
     return {
         "name": run_name,
         "acc_lens": acc_lens,
@@ -121,6 +211,7 @@ def load_run(run_name):
         "end_AL": end_AL,
         "total_steps": len(acc_lens),
         "total_s": total_s,
+        "have_ts": step_ts is not None,
     }
 
 
