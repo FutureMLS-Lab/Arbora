@@ -228,7 +228,10 @@ def fig1_full_trajectory(steps, acc_lens, seg_ranges, fig_dir):
     ax.set_title("Phase 3: acc_len Trajectory Across 10 Sequential Segments (240K Requests)")
     ax.legend(loc="lower right")
     ax.set_ylim(0, ymax)
-    ax.set_xlim(0, steps[-1])
+    # Clip x-axis to the last actually-segmented step (TSV may have extra
+    # entries past the last segment's timestamp from rank-duplicated trainer
+    # log lines; those carry no segment info so we don't visualize them).
+    ax.set_xlim(0, seg_ranges[-1][1])
     plt.savefig(fig_dir / "01_acc_len_full_trajectory.png")
     plt.close()
 
