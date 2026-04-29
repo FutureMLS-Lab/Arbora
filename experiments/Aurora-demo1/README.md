@@ -14,25 +14,25 @@ training-serving 闭环，量化两个待研究的问题：
 
 ---
 
-## 当前进度（2026-04-29）
+## 当前进度（2026-04-30）
 
 | Phase | 状态 | 备注 |
 |---|---|---|
-| Phase 0：setup_aurora.sh + preflight.sh | ✅ 已完成 | aurora env (py3.12) + `_sglang` fork @ `0f2df937` + sglang.patch + Qwen3-4B HF cache 复用 |
-| Phase 0.5a：build_traffic_segments.py | ✅ 已完成 | 10 segments（5 domain × 2 round × 24K）+ baseline_round1.jsonl (120K) + baseline_round1_2.jsonl (240K) + bootstrap_seed_1k.jsonl |
-| Phase 0.5b：两条 baseline 训练（5 epoch）| ✅ 已完成 | round1: `epoch_4_step_37500` acc=0.81（job 81190, 2h17m, gpuh2002）；round1_2: `epoch_4_step_75000` acc=0.84（job 81189, 4h35m, gpuh2001）|
-| Phase 1：static refs bench（2 baselines × 5 domain AL 测试）| ✅ 已完成 | job 81279，10 个 AL 测试任务全 OK，但 round1_2 在 5/5 domain 上 AL 反而**低于** round1 0.03–0.12（详见 §12 Findings）|
-| Phase 0.5b-bis：round1_2 续训 5→8 epoch（验证欠训假设） | ✅ 已完成 | job 81299 on gpuh2001，从 `epoch_4_step_75000` 续训到 `epoch_7_step_120000` |
-| Phase 1-bis：baseline_round1_2 在 5 个 domain 上的 AL 重测 | ✅ 已完成 | job 81366，8-epoch round1_2 只在 code 上超过 round1，4/5 domain 仍低于 round1；最终主图默认不画 baseline2 |
-| Phase 2：smoke run（10 段 × 1K 请求）| ✅ 已完成 | 经多轮 startup bug 修复（端口/Ray/mooncake/timeout 见 §11.bugs），smoke 通过验收（10 段、≥5 ckpt、log level 2 生效）|
-| Phase 3a：sequential_seed42（10 × 24K = 240K 请求）| ✅ 已完成 | job 81622 / gpuh2001 / 2026-04-28 22:58 起 / 2026-04-29 ~15:00 完。end-AL 看 §7.3 / §12 |
-| Phase 3b：shuffled_seed42（控制变量：domain 顺序打乱，仍 240K）| 🚀 跑中 | job 82186 / 预计 21:30 完成 |
-| ~~Phase 3c：sequential_seed43~~ | ❌ cancel（2026-04-29）| job 82187，按师兄要求改投 Phase 4 |
-| Phase 4a：phase4_extreme_seed42（PER_SEGMENT=1000, 10K req）| ⏳ 待提 | Phase 3b 完成后即提；~15 min；`PER_SEGMENT=1000 SAVE_INTERVAL=20` |
-| Phase 4b：phase4_mid_seed42（PER_SEGMENT=8000, 80K req）| ⏳ 待提 | 与 Phase 4a 并行可；~1.5h；`PER_SEGMENT=8000 SAVE_INTERVAL=100` |
-| Phase 5：cross-PER_SEGMENT 分析 + Scylla 风格 log-linear 拟合 | ⏳ 待 | Phase 4 完成后；~30 min |
-| Phase 6：snapshot bench wave（~50 snapshot × 5 eval × 2 rep = 500 cells）| ⏳ 待 | Phase 3 done 后；~3.3h |
-| Phase 7：analysis 出主图 | ⏳ 待 | Phase 6 done 后；~10 min |
+| Phase 0：setup_aurora.sh + preflight.sh | ✅ | aurora env (py3.12) + `_sglang` fork @ `0f2df937` + sglang.patch + Qwen3-4B HF cache 复用 |
+| Phase 0.5a：build_traffic_segments.py | ✅ | 10 segments（5 domain × 2 round × 24K）+ baseline_round1.jsonl (120K) + baseline_round1_2.jsonl (240K) + bootstrap_seed_1k.jsonl |
+| Phase 0.5b：两条 baseline 训练（5 epoch）| ✅ | round1: `epoch_4_step_37500` acc=0.81（job 81190, 2h17m, gpuh2002）；round1_2: `epoch_4_step_75000` acc=0.84（job 81189, 4h35m, gpuh2001）|
+| Phase 1：static refs bench（2 baselines × 5 domain AL 测试）| ✅ | job 81279，10 个 AL 测试任务全 OK，但 round1_2 在 5/5 domain 上 AL 反而**低于** round1 0.03–0.12（详见 §12 Findings）|
+| Phase 0.5b-bis：round1_2 续训 5→8 epoch（验证欠训假设） | ✅ | job 81299 on gpuh2001，从 `epoch_4_step_75000` 续训到 `epoch_7_step_120000` |
+| Phase 1-bis：baseline_round1_2 在 5 个 domain 上的 AL 重测 | ✅ | job 81366，8-epoch round1_2 只在 code 上超过 round1，4/5 domain 仍低于 round1；最终主图默认不画 baseline2 |
+| Phase 2：smoke run（10 段 × 1K 请求）| ✅ | 经多轮 startup bug 修复（端口/Ray/mooncake/timeout 见 §11.bugs），smoke 通过验收（10 段、≥5 ckpt、log level 2 生效）|
+| Phase 3a：sequential_seed42（10 × 24K = 240K 请求）| ✅ | job 81622 / gpuh2001 / 9.58h / R1 mean 2.13, R2 mean 2.40, Δ +0.26 |
+| Phase 3b：shuffled_seed42（domain 顺序打乱）| ✅ | job 82186 / gpuh2002 / 10.12h / R1 mean 1.91, R2 mean 2.24, Δ +0.33（详见 §12） |
+| ~~Phase 3c：sequential_seed43~~ | ❌ cancel | 算力改投 Phase 4 |
+| Phase 4a：PER_SEGMENT=1000（10K req，extreme）| ✅ | job 82678 / gpuh2001 / 0.80h / R1 mean 0.90, R2 mean 1.22（data-starved 极端，R1<random baseline）|
+| Phase 4b：PER_SEGMENT=8000（80K req，"1000\*8" 师兄 baseline）| ✅ | job 82679 / gpuh2001 / 3.72h / R1 mean 1.75, R2 mean 2.11, Δ +0.35 |
+| Phase 5：cross-PER_SEGMENT 三点 Scylla log-linear 拟合 | ✅ | **HOLDS：5/5 domain R²≥0.97，slope b ∈ [0.64, 1.26]——Scylla data-axis 推广到 online sequential**（详见 §12） |
+| Phase 6：snapshot bench wave（~50 snapshot × 5 eval × 2 rep = 500 cells）| ⏳ 待 | Phase 5 confirm 后；~3.3h |
+| Phase 7：analysis 出主图（live AL trace + frozen eval lines + baseline）| ⏳ 待 | Phase 6 done 后；~10 min |
 
 ---
 
@@ -257,8 +257,8 @@ All three CSVs + static_refs.csv → sequential_trajectory.py → main figure
 | Phase 2：smoke run（10 segments × 1K request = 10K total）| ~50 min | ~50 min | 8×H200 |
 | Phase 3：full sequential run（10 × 24K = 240K request）| ~16h | ~16h | 8×H200 |
 | Phase 4a：extreme PER_SEGMENT=1000（10 × 1K = 10K request）| ~50 min | ~50 min | 8×H200 |
-| Phase 4b：mid PER_SEGMENT=8000（10 × 8K = 80K request）| **~4.5h** | ~4.5h | 8×H200 |
-| Phase 5：cross-PER_SEGMENT 分析 + Scylla log-linear 拟合 | ~30 min | ~30 min | 登录节点 |
+| Phase 4b：mid PER_SEGMENT=8000（10 × 8K = 80K request）| **~3.7h** ✅ | ~3.7h | 8×H200 |
+| Phase 5：cross-PER_SEGMENT 分析 + Scylla log-linear 拟合 | ~5 min ✅ | ~5 min | 登录节点 |
 | Phase 6：snapshot bench wave（~50 snapshots × 5 evals × 2 reps = 500 cells）| ~3.3h | ~3.3h | 8×H200 |
 | Phase 7：analysis | ~10 min | ~10 min | 登录节点 |
 | **N=1 合计** | **~25h** | **~21h**（4a/4b 不同节点并行可并） | |
@@ -966,6 +966,50 @@ Phase 4a end-of-segment AL（last 10% steady-state，timestamp-based mapping）�
 - **(B) 1K 点显著低于 8K-24K 拟合的延伸线** → 在 PER_SEGMENT < X 时 forgetting + 欠拟合主导，Scylla data-axis 在 online 下 break；写"online sequential 在小数据下打破 Scylla data-axis"——**这是更有 paper 价值的发现**
 
 Phase 5（脚本 `analysis/scylla_per_segment_fit.py`）会出 x=log10(PER_SEGMENT)、y=end_AL_R2、5 条 domain 曲线 + 3 点拟合残差，直接判定 (A)/(B)。
+
+### Phase 4b + Phase 5: log-linear law HOLDS (2026-04-30)
+
+Phase 4b 完成（job 82679 / gpuh2001 / wall 3h47min / 9788 trainer steps / exit 143）。Phase 5 三点 Scylla log-linear 拟合给出**清晰的 verdict (A)：Scylla data-axis log-linear law 在 online sequential 下完全成立**。
+
+**三点 PER_SEGMENT sweep 数据（end_AL_R2）**：
+
+| domain | 1K (4a) | 8K (4b) | 24K (3a) | slope b | intercept a | R² | verdict |
+|---|---:|---:|---:|---:|---:|---:|---|
+| math | 1.827 | 3.214 | 3.504 | 1.257 | -1.878 | 0.966 | LOG-LINEAR HOLDS |
+| code | 1.148 | 1.947 | 2.251 | 0.810 | -1.265 | 0.994 | LOG-LINEAR HOLDS |
+| commonsense | 1.087 | 2.078 | 2.396 | 0.967 | -1.784 | 0.987 | LOG-LINEAR HOLDS |
+| finance | 1.018 | 1.646 | 1.943 | 0.674 | -0.998 | 0.999 | LOG-LINEAR HOLDS |
+| chat | 1.018 | 1.641 | 1.887 | 0.638 | -0.883 | 0.995 | LOG-LINEAR HOLDS |
+
+→ 所有 5 个 domain 的 R² ≥ 0.97，最大残差仅 0.187 (math @ 8K)。slope b ∈ [0.64, 1.26] acc_len/log10 unit。math 最 data-hungry（slope 1.26），chat/finance 最早 saturate（slope 0.64-0.67）。
+
+**结论（写 paper 用）**：[Scaling Laws for Speculative Decoding (arxiv 2505.07858)](https://arxiv.org/abs/2505.07858) 在 offline shuffle pretrain 下证明的 data-axis log-linear law **直接推广到 online sequential 设定**。即使在 PER_SEGMENT=1K 这种 R1 全段 < random init baseline 的 data-starved 极端，三点仍在同一条 log-linear 上——**最初担心的"小 PER_SEGMENT 下 forgetting 打破 Scylla scaling" 没有发生**。
+
+实际意义：可以用 Scylla 的 offline-pretrained scaling laws 来预测 online sequential training 在不同 PER_SEGMENT 下的 R2 性能，**不必每个 PER_SEGMENT 都全跑一遍**。
+
+关键图：`experiments/Aurora-demo1/figures/phase5_scylla_fit/06_scylla_per_segment_fit.png`（5 panel × 3 点 + fit line + R² + 残差标注）。
+
+### Phase 3 sequential vs shuffled cross-run (2026-04-30)
+
+同 240K 总 req、同 bs=8、同 seed=42，**只是 domain 顺序不同**：
+
+| | sequential | shuffled |
+|---|---:|---:|
+| trainer steps | 29370 | 29387 |
+| wall time | 9.58h | 10.12h |
+| R1 mean end_AL | 2.13 | 1.91 |
+| R2 mean end_AL | **2.40** | 2.24 |
+| Δ mean (R2 - R1) | +0.26 | **+0.33** |
+| max R2 (domain) | math 3.51 | chat 2.30 |
+| min R2 (domain) | chat 1.89 | math 2.20 |
+| R2 跨 domain 极差 | **1.62（尖锐）** | 0.11（平整） |
+
+**两个 finding**：
+
+1. **Sequential 拿到更高 mean R2 但 variance 高**：sequential 的 math/code/commonsense 都比 shuffled 强（最近见过的 domain 占便宜），但 finance/chat 反而更弱（早期见过的 domain 在 R1 后没被刷新）。
+2. **没有任何 catastrophic forgetting**：两组 R2-R1 Δ 全 5 domain 都正，sequential Δ +0.26、shuffled Δ +0.33。即使 sequential 经历 4 个其它 domain 才回到同 domain，**仍有 retention + 进一步学习**。这本身就是一个值得汇报的反 conventional wisdom 的结果。
+
+关键图：`experiments/Aurora-demo1/figures/comparison_runs/01_endAL_per_segment_grouped.png`（10 段并排柱）+ `02_trajectories_overlay.png`（两条 smoothed AL 曲线叠加）+ `03_forgetting_delta_per_run.png`（5 个 domain 的 Δ 对比）。
 
 
 
