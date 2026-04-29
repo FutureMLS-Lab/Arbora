@@ -760,15 +760,23 @@ log 轴上等距三点（log10 间隔 0.9 / 0.48），三点拟合 log-linear。
 
 ```bash
 # Phase 4a：极端小 PER_SEGMENT。MODE=full 让 run_tag 不带 _smoke_<jid> 后缀。
-sbatch --export=ALL,RUN_NAME=phase4_extreme_seed42,PER_SEGMENT=1000,SAVE_INTERVAL=20,AURORA_CALLBACK_MAX_WAIT=2400,AURORA_SGLANG_MAX_WAIT=2400,RAY_WORKER_PORT_SPAN=4000,SGLANG_GPUS=2,SGLANG_TP_SIZE=1 \
+# 钉 gpuh2001 是因为 jhli 长期占 gpuh2001 的 120 CPU；脚本默认 cpu=72 / mem=1200G
+# 已能与之共存（详见下方"资源踩坑"段）。
+sbatch --nodelist=gpuh2001 \
+    --export=ALL,RUN_NAME=phase4_extreme_seed42,PER_SEGMENT=1000,SAVE_INTERVAL=20,AURORA_CALLBACK_MAX_WAIT=2400,AURORA_SGLANG_MAX_WAIT=2400,RAY_WORKER_PORT_SPAN=4000,SGLANG_GPUS=2,SGLANG_TP_SIZE=1 \
     experiments/Aurora-demo1/run_aurora_sequential.sh full 42
 
-# Phase 4b：中等 PER_SEGMENT。可与 4a 并行（不同节点）。
-sbatch --export=ALL,RUN_NAME=phase4_mid_seed42,PER_SEGMENT=8000,SAVE_INTERVAL=100,AURORA_CALLBACK_MAX_WAIT=2400,AURORA_SGLANG_MAX_WAIT=2400,RAY_WORKER_PORT_SPAN=4000,SGLANG_GPUS=2,SGLANG_TP_SIZE=1 \
+# Phase 4b：中等 PER_SEGMENT。不钉节点（4a 跑完释放 gpuh2001 / 21:30 释放 gpuh2002 谁先空谁上）。
+sbatch \
+    --export=ALL,RUN_NAME=phase4_mid_seed42,PER_SEGMENT=8000,SAVE_INTERVAL=100,AURORA_CALLBACK_MAX_WAIT=2400,AURORA_SGLANG_MAX_WAIT=2400,RAY_WORKER_PORT_SPAN=4000,SGLANG_GPUS=2,SGLANG_TP_SIZE=1 \
     experiments/Aurora-demo1/run_aurora_sequential.sh full 42
 ```
 
-⚠️ 重要：`PER_SEGMENT` 和 `SAVE_INTERVAL` 现在都是 env-overridable（`run_aurora_sequential.sh` 默认 smoke=1000/full=24000；`SAVE_INTERVAL` 在 `_run_aurora_core.sh` 默认 smoke=100/full=500）。**MODE=full 下传 env 会覆盖默认值，且 run_tag 不会带 `_smoke_<jobid>`**，方便 `compare_runs.py` 直接定位。
+⚠️ `PER_SEGMENT` 和 `SAVE_INTERVAL` 是 env-overridable（`run_aurora_sequential.sh` 默认 smoke=1000/full=24000；`SAVE_INTERVAL` 默认 smoke=100/full=500）。**MODE=full 下传 env 会覆盖默认值，且 run_tag 不会带 `_smoke_<jobid>`**，方便 `compare_runs.py` 直接命中。
+
+#### 7.4.1.bis 资源踩坑（2026-04-29）
+
+第一次提 Phase 4a/4b 用了脚本原 SBATCH 默认 `cpu=192,mem=1900G`（满节点），SLURM 把 StartTime 估到 3 天后，因为 jhli 在 gpuh2001 跑了 CPU-only 的 `1.MoTe2_AA_4.41_band`（占 120/192 CPU，3-day TimeLimit）。**SBATCH 默认已改为 `cpu=72,mem=1200G`**——与 jhli 共存的可调度配方，也是 README §7.0.1 之前 smoke 用过的那一套。需要满节点（已知整节点空）才用 `--cpus-per-task=192 --mem=1900G` 显式覆盖。GPU 仍要 `--gres=gpu:8`：jhli 那种 CPU-only 计算不挤 GPU。
 
 #### 7.4.2 Phase 4 收尾（每个 run 完成后跑相同的 backup snippet）
 

@@ -4,8 +4,17 @@
 #SBATCH --partition=h200
 #SBATCH --nodes=1
 #SBATCH --gres=gpu:8
-#SBATCH --cpus-per-task=192
-#SBATCH --mem=1900G
+# CPU/Mem default to a coexistence-friendly footprint (72 CPUs / 1200G RAM,
+# matching README §7.0.1 / §7.4 precedent). Aurora actually uses ~20–30 CPU
+# threads under steady state — 72 is generous. Override only when the node
+# is known-empty:
+#   sbatch --cpus-per-task=192 --mem=1900G ...   # full-node, only when alone
+# Reason for the default: shared partitions where other CPU-only jobs (e.g.
+# DFT band calculations) leave 72 CPU + plenty of RAM. The earlier 192/1900G
+# default left every Phase 4 PD with reason=Resources for ~3 days waiting
+# for the other user's TimeLimit.
+#SBATCH --cpus-per-task=72
+#SBATCH --mem=1200G
 #SBATCH --time=72:00:00
 #SBATCH --output=experiments/Aurora-demo1/logs/aurora_sequential_%j.log
 #SBATCH --error=experiments/Aurora-demo1/logs/aurora_sequential_%j.log
