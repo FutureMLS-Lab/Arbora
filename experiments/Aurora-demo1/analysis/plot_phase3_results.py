@@ -34,6 +34,10 @@ SEGMENTS = [
     "round2/math", "round2/code", "round2/commonsense", "round2/finance", "round2/chat",
 ]
 DOMAINS = ["math", "code", "commonsense", "finance", "chat"]
+DOMAIN_COLORS = {
+    "math": "#1f77b4", "code": "#ff7f0e", "commonsense": "#2ca02c",
+    "finance": "#d62728", "chat": "#9467bd",
+}
 
 
 def setup_style():
@@ -200,7 +204,8 @@ def fig1_full_trajectory(steps, acc_lens, seg_ranges, fig_dir):
     fig, ax = plt.subplots(figsize=(15, 5.5))
     cmap = plt.cm.tab20
     for i, (s0, s1) in enumerate(seg_ranges):
-        ax.axvspan(s0, s1, alpha=0.10, color=cmap(i * 2))
+        d = SEGMENTS[i].split("/")[1]
+        ax.axvspan(s0, s1, alpha=0.12 if i < 5 else 0.22, color=DOMAIN_COLORS[d])
     ax.plot(steps, acc_lens, color="#9aa0a6", linewidth=0.4, alpha=0.55, label="raw (per step)")
     sm = smooth(acc_lens, 200)
     ax.plot(steps[len(steps) - len(sm):], sm, color="#c0392b", linewidth=2.0, label="smoothed (window=200)")
@@ -236,8 +241,9 @@ def fig2_per_segment_box(acc_lens, seg_ranges, fig_dir):
                     boxprops=dict(linewidth=1), medianprops=dict(color="black", linewidth=1.6),
                     whiskerprops=dict(linewidth=1), capprops=dict(linewidth=1))
     for patch, i in zip(bp["boxes"], range(10)):
-        patch.set_facecolor(cmap(i * 2))
-        patch.set_alpha(0.65)
+        d = SEGMENTS[i].split("/")[1]
+        patch.set_facecolor(DOMAIN_COLORS[d])
+        patch.set_alpha(0.45 if i < 5 else 0.75)
     labels = [s.replace("/", "\n") for s in SEGMENTS]
     ax.set_xticklabels(labels, fontsize=10)
     # Round dividers
