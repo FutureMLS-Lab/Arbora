@@ -221,7 +221,7 @@ run_aurora_core() {
     local exp_dir="$repo_root/experiments/Aurora-demo1"
     local vendor="$exp_dir/vendor/aurora"
     local example="$vendor/examples/qwen3-4b-external-with-draft"
-    local segments_dir="$repo_root/cache/dataset/aurora_segments"
+    local segments_dir="${AURORA_SEGMENTS_DIR:-$repo_root/cache/dataset/aurora_segments}"
 
     local run_tag="${RUN_NAME}_seed${SEED}"
     [[ "$MODE" == "smoke" ]] && run_tag="${RUN_NAME}_smoke_seed${SEED}_${SLURM_JOB_ID:-$$}"
