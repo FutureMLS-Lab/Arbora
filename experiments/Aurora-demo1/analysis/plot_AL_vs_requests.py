@@ -76,13 +76,23 @@ def main():
         seg_req_start = i * PER_SEG_REQUESTS
         cum_req_per_step[s0:s1] = seg_req_start + (np.arange(n) / n) * PER_SEG_REQUESTS
 
-    # End-of-segment AL points
+    # End-of-segment AL points (skip last 5% as transition margin to avoid
+    # leaking into next segment, take 15% window before that as steady-state)
     end_AL = []
     end_REQ = []
     for i, (s0, s1) in enumerate(seg_step_ranges):
-        tail = acc_lens[s1 - max(int((s1 - s0) * 0.10), 50): s1]
+        n = s1 - s0
+        margin = max(int(n * 0.05), 30)
+        win = max(int(n * 0.15), 100)
+        end = s1 - margin
+        start = max(s0, end - win)
+        tail = acc_lens[start:end]
+        if len(tail) == 0:
+            tail = acc_lens[s0:s1]
         end_AL.append(tail.mean())
-        end_REQ.append((i + 1) * PER_SEG_REQUESTS)
+        # Marker positioned 5% before segment boundary to reflect that the
+        # measurement is "just before the next-domain transition"
+        end_REQ.append((i + 1) * PER_SEG_REQUESTS - int(PER_SEG_REQUESTS * 0.05))
 
     setup_style()
     fig, ax = plt.subplots(figsize=(15, 5.8))
