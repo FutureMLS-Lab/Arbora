@@ -396,6 +396,13 @@ run_aurora_core() {
     local ray_seed_slots=$((ray_max_seed + 1))
     local ray_worker_seed=$((port_seed % ray_seed_slots))
     local ray_worker_base=$((ray_base + ray_worker_seed * RAY_WORKER_PORT_SPAN))
+    # Skip Ray's hardcoded dashboard_agent_http port 52365 if range includes it
+    local _skip_attempts=0
+    while [[ $ray_worker_base -le 52365 ]] && [[ $((ray_worker_base + RAY_WORKER_PORT_SPAN - 1)) -ge 52365 ]] && [[ $_skip_attempts -lt $ray_seed_slots ]]; do
+        ray_worker_seed=$(( (ray_worker_seed + 1) % ray_seed_slots ))
+        ray_worker_base=$((ray_base + ray_worker_seed * RAY_WORKER_PORT_SPAN))
+        _skip_attempts=$((_skip_attempts + 1))
+    done
     export RAY_WORKER_MIN_PORT=$(_pick_free_port_range "$ray_worker_base" "$RAY_WORKER_PORT_SPAN")
     if [[ -z "${RAY_WORKER_MIN_PORT:-}" ]]; then
         echo "FATAL: failed to allocate Ray worker port range (base=$ray_worker_base span=$RAY_WORKER_PORT_SPAN)" >&2
@@ -466,6 +473,11 @@ run_aurora_core() {
         "decode.speculative_eagle_topk=1"
         "decode.speculative_num_draft_tokens=6"
     )
+
+    if [[ -n "${AURORA_EXTRA_OVERRIDES:-}" ]]; then
+        read -r -a _extra <<< "$AURORA_EXTRA_OVERRIDES"
+        overrides+=( "${_extra[@]}" )
+    fi
 
     echo "=============================================="
     echo "Aurora sequential run: $run_tag"
