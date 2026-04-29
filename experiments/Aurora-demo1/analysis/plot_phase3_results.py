@@ -95,7 +95,13 @@ def end_of_segment_metrics(acc_lens, seg_ranges, frac=0.10):
     ends = []
     for s0, s1 in seg_ranges:
         n = s1 - s0
-        tail = acc_lens[s1 - max(int(n * frac), 50): s1]
+        # Skip last 5% (transition zone where sglang has switched but trainer
+        # is still draining the previous-segment mooncake buffer).
+        margin = max(int(n * 0.05), 30)
+        win = max(int(n * 0.15), 100)
+        end = s1 - margin
+        start = max(s0, end - win)
+        tail = acc_lens[start: end]
         if len(tail) == 0:
             tail = acc_lens[s0:s1]
         ends.append(tail.mean())
