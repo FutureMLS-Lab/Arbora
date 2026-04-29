@@ -372,7 +372,7 @@ def write_summary(steps, acc_lens, seg_ranges, end_al, total_seconds, fig_dir):
     r1 = end_al[:5]
     r2 = end_al[5:]
     delta = r2 - r1
-    summary_path = fig_dir.parent / "summary.txt"
+    summary_path = fig_dir / "summary.txt"
     with open(summary_path, "w") as f:
         f.write("=== Phase 3 Sequential Run Summary ===\n\n")
         f.write(f"Total trainer steps: {len(steps)}\n")
