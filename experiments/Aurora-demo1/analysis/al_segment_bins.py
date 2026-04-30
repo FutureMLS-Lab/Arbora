@@ -217,13 +217,14 @@ def plot_bins(
                 color="#9aa0a6", linewidth=0.4, alpha=0.55, zorder=2,
                 label="raw per-step")
 
-    # --- Per-bin mean: one line PER segment, anchored to segment boundaries ---
-    # Each segment's red line spans the FULL [seg_start, seg_end] range. The
-    # first/last bin's mean is anchored at the boundary x; intermediate bin
-    # midpoints carry markers ("o") showing the actual data positions. This
-    # matches what plot_AL_vs_requests.py's smoothed line does, so the user
-    # can read off "AL at the start/end of this domain" precisely instead of
-    # eyeballing where the line should extrapolate to.
+    # --- Per-bin mean: one line PER segment, midpoints only ---
+    # The line goes through real bin midpoints — no horizontal anchor
+    # extensions to seg boundaries. Earlier draft anchored at seg_start/seg_end
+    # using the first/last bin's mean to "fill the gap"; the resulting flat
+    # horizontal shelves at each segment's left and right edges looked ugly.
+    # The gray raw layer covers the actual first/last training step in each
+    # segment, so "AL at the start/end of this domain" is still readable from
+    # raw — just not from the smoothed red line.
     #
     # NO std band: the gray raw layer already shows per-step spread; a red
     # ±std fill stacked on top would just be redundant noise.
@@ -237,24 +238,15 @@ def plot_bins(
         seg_rows = sorted(by_seg.get(s, []), key=lambda r: r["bin_idx"])
         if not seg_rows:
             continue
-        # Bin midpoints (real data positions).
         xs_mid = np.array([
             (s * per_seg + (r["bin_start_req"] + r["bin_end_req"]) / 2.0) / 1000.0
             for r in seg_rows
         ])
         ys_mid = np.array([r["mean_AL"] for r in seg_rows])
-        # Anchor first/last bin at segment boundaries so the line covers [0, PER_SEG]
-        # within-segment. The y at the anchor uses the first/last bin's mean —
-        # i.e., the bin's value is interpreted as covering its full bin range.
-        seg_start_x = s * per_seg / 1000.0
-        seg_end_x = (s + 1) * per_seg / 1000.0
-        xs = np.concatenate([[seg_start_x], xs_mid, [seg_end_x]])
-        ys = np.concatenate([[ys_mid[0]], ys_mid, [ys_mid[-1]]])
 
         label = f"binned mean ({bin_kind_label})" if not line_label_used else None
         line_label_used = True
-        ax.plot(xs, ys, color="#c0392b", linewidth=1.8, zorder=4, label=label)
-        # Markers ONLY at real bin midpoints (not at the anchor extrapolations).
+        ax.plot(xs_mid, ys_mid, color="#c0392b", linewidth=1.8, zorder=4, label=label)
         ax.plot(xs_mid, ys_mid, "o", color="#c0392b", markersize=2.6,
                 markerfacecolor="white", markeredgewidth=1.0, zorder=5)
 
@@ -289,18 +281,14 @@ def plot_bins(
         ax.axvline(i * per_seg / 1000.0, color="black", linestyle=":",
                    alpha=0.30, linewidth=0.7, zorder=1)
 
-    # --- Random-init baseline (trainer-log floor = 0, per README §10.bis) ---
-    ax.axhline(y=0.0, color="#c0392b", linestyle="--", alpha=0.4, linewidth=1,
-               zorder=1, label="random init baseline (trainer acc_len floor=0)")
-
+    # No explicit baseline axhline. The y-axis bottom IS y=0 (trainer-log
+    # floor per README §10.bis); the y-tick at 0 + the canvas bottom edge
+    # together convey the floor. An explicit dashed line on TOP of the
+    # x-axis spine just looks like "two origins".
     ax.set_xlabel("Requests served by SGLang (K)")
-    ax.set_ylabel("acc_len  (raw per-step + binned mean)")
+    ax.set_ylabel("acc_len  (raw per-step + binned mean; floor=0 = random init)")
     ax.set_xlim(0, total_K)
-    # Pull the y-axis bottom slightly below 0 so the random-init baseline at
-    # y=0 isn't fused with the x-axis spine — otherwise the dashed line is
-    # invisible. ~7% headroom gives the baseline visible breathing room
-    # without wasting much canvas.
-    ax.set_ylim(-0.07 * ymax, ymax)
+    ax.set_ylim(0, ymax)
     # One tick per segment boundary so ticks line up with the shading.
     tick_step = per_seg / 1000.0
     ax.set_xticks(np.arange(0, total_K + tick_step / 2, tick_step))
