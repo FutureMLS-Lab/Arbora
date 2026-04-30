@@ -1055,6 +1055,12 @@ awk -F, '$2=="round1/code" {print $1, $2}' "$RUN/traffic_timeline.csv" | wc -l  
 注意 `<run_tag_base>` 和 `<run_tag>` 不同：SBATCH log 用 base name (`phase6_4round_codereuse`)，
 trainer log 用 full run_tag (`phase6_4round_codereuse_seed42`)。
 
+**变量大小写区分（看代码时易踩）**：`_run_aurora_core.sh` 里两个变量名只差大小写：
+- `LOG_FILE` (全大写, **export**给 patched run.sh 用) = trainer log 路径，per-step `acc=, acc_len=` 行落点
+- `$log_file` (lowercase local) = wrapper 自己的 SBATCH log 路径，`bash "$patched_runsh" ... > "$log_file" 2>&1` 把整个 patched 子进程的 stdout/stderr 收到这里
+
+**分析脚本 (`al_segment_bins.py`、`forgetting_metrics_4round.py`、`compare_runs.py`、`plot_AL_vs_requests.py`) 只吃 trainer log（`LOG_FILE`），不吃 SBATCH log（`$log_file`）**。前者通过 `results/<run>/trainer_log_path.txt` 一锤定音；或 cleanup 阶段已经把 acc_len 抽到 `results/<run>/acc_len_per_step.tsv`，分析脚本直接读这个 tsv 就够。
+
 **轻量监控（一次性 sanity check）**：
 
 ```bash
@@ -1160,6 +1166,28 @@ n_steps, mean_AL, median_AL, std_AL, p10_AL, p90_AL
 `bin_start_pct` / `bin_end_pct` 在 reqs 桶下也是按 `bin / per_seg * 100` 反算填齐的，
 不是 NaN，方便事后跨 bin_kind 对比。
 
+##### 段间 gap step 归属（设计选择）
+
+每段的 `traffic_timeline.csv` 写 `(start_unix, end_unix)`。SGLang `segment N done`
+和 `segment N+1 start` 之间有 ~1-3 秒 gap（trainer 还在跑那一段最后一批的 step、
+HTTP 收尾、新段 jsonl 加载）。这些"gap step"的 timestamp 既 ≥ 上一段的 `end_unix`
+也 ≤ 下一段的 `start_unix`，**`steps_to_cum_requests_ts` 把它们标 `seg_idx = -1`，
+`al_segment_bins.py` 的 `keep = seg_idx >= 0` 显式丢弃**。
+
+设计意图：把 gap step 强行塞给前/后段都会污染该段的 AL 估计。**丢弃几个 step
+对每段 ~3000 step（full）来说统计上可忽略**（smoke 4round shortfall 实测 41/2500
+= 1.6%）。如果未来想精确归属，可以改 `plot_AL_vs_requests.py:steps_to_cum_requests_ts`
+把 gap 折半分给两端，但目前没必要。
+
+##### 0-match 的 cleanup 行为（不是失败）
+
+`_run_aurora_core.sh` cleanup 阶段 `grep -E 'acc=...' "$LOG_FILE" | nl > acc_tsv || true`
+有 `|| true` 兜底——`set -o pipefail` 下 0-match 的 grep 会让整个 pipeline 返回 1，
+没有 `|| true` 会被 `set -e` kill 掉 cleanup。**0-match 的结果是空 tsv + stderr WARN
+"`no acc_len lines matched in $LOG_FILE`"**，整体 SBATCH job 仍然标记 success（exit 0）。
+任何 acc_len 行真的没产生（trainer crash 早期、segment 0 没启动）才会 0-match，那种
+情况下 segment timeline 也基本是空的。
+
 ##### 事后扩展
 
 per-step tsv 在 cluster 本地保留（`results/<run>/acc_len_per_step.tsv`）。任何"前 1% /
@@ -1203,8 +1231,15 @@ sbatch experiments/Aurora-demo1/snapshot_bench_phase6_4round_codereuse.sh
 # → results/frozen_eval_trajectory_phase6_4round_codereuse.csv
 ```
 
-bench glob `phase6_<shape>_seed*` 自动跳 smoke run（smoke run_tag 是
-`phase6_<shape>_smoke_seed42_<jobid>`，没有 `_seed*_FINAL_*` 形态）。
+bench glob `phase6_<shape>_seed*` 通过**两道过滤**跳过 smoke + 备份目录：
+1. **glob 位置**：smoke run_tag = `phase6_<shape>_smoke_seed42_<jobid>`（`_smoke_` 在 `_seed` 前），不匹配 `phase6_<shape>_seed*`
+2. **`case *smoke* continue` 显式 fallback**：即使将来命名约定变化让 glob 误匹配 smoke，循环开头的 `*smoke*) continue` 兜底跳过
+
+注意：bench glob **写死成 `phase6_codetwice_seed*` / `phase6_4round_codereuse_seed*`**。
+如果未来改 `RUN_NAME` 自定义后缀（比如 `phase6_codetwice_v2`），bench 不会自动发现，
+要同步改 bench 脚本的 glob 行 (line 59)。`_FINAL_<ts>` 备份目录目前不属于过滤范围 ——
+若手工把 backup 目录也放进 `checkpoints/` 里，bench 会重复扫一遍；约定上 backup
+应该只进 `results/`，`checkpoints/` 只放训练 run 本身的目录。
 
 ---
 
