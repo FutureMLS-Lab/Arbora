@@ -217,11 +217,16 @@ def plot_bins(
                 color="#9aa0a6", linewidth=0.4, alpha=0.55, zorder=2,
                 label="raw per-step")
 
-    # --- Per-bin mean: one line PER segment (no cross-boundary connectors) ---
-    # Connecting last-bin-of-seg-N to first-bin-of-seg-(N+1) would interpolate
-    # across the domain switch — visually misleading. Drop the connector and
-    # let the visible gap at each boundary BE the signal of the abrupt domain
-    # change. The raw gray layer still covers the full x-axis density.
+    # --- Per-bin mean: one line PER segment, anchored to segment boundaries ---
+    # Each segment's red line spans the FULL [seg_start, seg_end] range. The
+    # first/last bin's mean is anchored at the boundary x; intermediate bin
+    # midpoints carry markers ("o") showing the actual data positions. This
+    # matches what plot_AL_vs_requests.py's smoothed line does, so the user
+    # can read off "AL at the start/end of this domain" precisely instead of
+    # eyeballing where the line should extrapolate to.
+    #
+    # NO connector across segment boundaries — the visible gap at each domain
+    # switch IS the signal of the abrupt domain change.
     by_seg: dict[int, list[dict]] = defaultdict(list)
     for r in rows:
         by_seg[r["seg_idx"]].append(r)
@@ -230,18 +235,29 @@ def plot_bins(
         seg_rows = sorted(by_seg.get(s, []), key=lambda r: r["bin_idx"])
         if not seg_rows:
             continue
-        xs = np.array([
+        # Bin midpoints (real data positions).
+        xs_mid = np.array([
             (s * per_seg + (r["bin_start_req"] + r["bin_end_req"]) / 2.0) / 1000.0
             for r in seg_rows
         ])
-        ys = np.array([r["mean_AL"] for r in seg_rows])
-        sd = np.array([r["std_AL"] for r in seg_rows])
+        ys_mid = np.array([r["mean_AL"] for r in seg_rows])
+        sd_mid = np.array([r["std_AL"] for r in seg_rows])
+        # Anchor first/last bin at segment boundaries so the line covers [0, PER_SEG]
+        # within-segment. The y at the anchor uses the first/last bin's mean —
+        # i.e., the bin's value is interpreted as covering its full bin range.
+        seg_start_x = s * per_seg / 1000.0
+        seg_end_x = (s + 1) * per_seg / 1000.0
+        xs = np.concatenate([[seg_start_x], xs_mid, [seg_end_x]])
+        ys = np.concatenate([[ys_mid[0]], ys_mid, [ys_mid[-1]]])
+        sd = np.concatenate([[sd_mid[0]], sd_mid, [sd_mid[-1]]])
+
         label = f"binned mean ({bin_kind_label})" if not line_label_used else None
         line_label_used = True
         ax.fill_between(xs, np.maximum(ys - sd, 0.0), ys + sd,
                         color="#c0392b", alpha=0.18, linewidth=0, zorder=3)
         ax.plot(xs, ys, color="#c0392b", linewidth=1.8, zorder=4, label=label)
-        ax.plot(xs, ys, "o", color="#c0392b", markersize=2.6,
+        # Markers ONLY at real bin midpoints (not at the anchor extrapolations).
+        ax.plot(xs_mid, ys_mid, "o", color="#c0392b", markersize=2.6,
                 markerfacecolor="white", markeredgewidth=1.0, zorder=5)
 
     # --- Domain labels at top of each band; show occurrence index when a
