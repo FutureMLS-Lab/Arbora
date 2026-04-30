@@ -117,37 +117,55 @@ baseline_round1_2 [240K]）。
 
 ### 4.2 Offline Cross-domain Matrix（draft-demo2）
 
-**实验设计**：训 6 个 specialist（5 个 domain + 1 个 mixed）+ 1 个 ablation
-（`mix_no_math` = 不含 math 的 mixed），每个 specialist 在 5 个 eval domain 上 bench
-acceptance length。最终矩阵 7 × 5 = 35 cells。
+**实验设计**：训 6 specialist（5 domain + mixed）+ 1 ablation `mix_no_math`，
+在 5 个 eval domain 上 bench accept_length，得到 **7 × 5 = 35 cells**。两个
+版本 v1（per-run vocab）/ v2（shared vocab + mix_no_math）共享同一份
+5-domain × 50K data pool。**v2 是主分析对象**——v1 仅作对照（math 行 v1 ≡ v2，
+直接证 vocab axis 零贡献）。
 
-**两个版本**：
-- **v1**（per-run vocab）：每个 specialist 自训自己的 32K vocab
-- **v2**（shared vocab）：所有 specialist 共用 mixed-derived shared vocab，
-  消除 vocab 这一变量
-- 加上 `mix_no_math` ablation 论证"mixed 在 math 上的优势主要靠 math 数据本身"
+#### 4.2.1 主图 1：v2 7×5 accept-length matrix
 
-**关键产物**（`../draft-demo2/figures_v1/` + `figures_v2/` + `figures_mix_no_math/`）：
+![v2 7x5 accept-length matrix](../draft-demo2/figures_v2/matrix.png)
 
-![Accept-length matrix v1](../draft-demo2/figures_v1/matrix.png)
-- 6×5 accept_length matrix（v1）
-- specialist diag vs off-diag bar：[../draft-demo2/figures_v1/diag_vs_offdiag.png](../draft-demo2/figures_v1/diag_vs_offdiag.png)
-- specialist 不对称热力图 `M[A→B]−M[B→A]`：[../draft-demo2/figures_v1/asymmetry.png](../draft-demo2/figures_v1/asymmetry.png)
-- per-token α_k 主图（修复 demo1 acc_k 错位）：[../draft-demo2/figures_v1/per_token_accept_rate.png](../draft-demo2/figures_v1/per_token_accept_rate.png)
-- vocab coverage matrix：[../draft-demo2/figures_v1/vocab_coverage_matrix.png](../draft-demo2/figures_v1/vocab_coverage_matrix.png)
+7 行（chat / code / cs / finance / math / mixed / mix_no_math）× 5 eval column。
+diag（specialist 自域）显著高于 off-diag（cross-domain），平均差 ~0.5 AL。
+mix_no_math 行是 ablation：从 mixed 训练集去掉 10K math sample，重训。结果：
 
-**核心 insight**（draft-demo2 README §⭐）：
-1. **EAGLE3 32K draft vocab 不是 distribution shift 的瓶颈**——即使训练集完全
-   不含某 domain，top-32K 仍 cover 测试 token 的 99%+
+- `mixed → math = 3.10` vs `mix_no_math → math = 2.56` → **Δ_math = +0.54**
+- 非-math 4 列 |Δ| < 0.07（控制干净）
+
+→ **mixed 在 math 上的领先 95% 来自那 10K math 数据，5% 来自多域混合本身**
+（详细数字见 [`matrix.csv`](../draft-demo2/figures_v2/matrix.csv)）。
+
+#### 4.2.2 主图 2：vocab coverage matrix
+
+![vocab coverage matrix](../draft-demo2/figures_v1/vocab_coverage_matrix.png)
+
+把 6 个 train set 各自的 top-32K vocab 对其它 5 个 eval set token 频率做 coverage
+matrix。**所有 train→eval 组合 top-32K coverage ≥ 99.4%**——即使 `mix_no_math`
+（完全不含 math 数据）的 vocab 仍 cover 住 math 测试 token **99.51%**。
+
+→ **cross-domain accept_length 退化不可能归因于 vocab 不覆盖**，必须来自 capability
+学习失败。这是 §4.2.1 那张 matrix 解释链的源头。
+
+CSV：[`vocab_coverage_matrix.csv`](../draft-demo2/figures_v1/vocab_coverage_matrix.csv)
+
+#### 4.2.3 v1 vs v2 对照（不主图，直接陈述）
+
+v1（per-run vocab）和 v2（shared vocab）配对实验测的就是"vocab 是不是 bottleneck"。
+关键观察：math 行 v1 与 v2 **byte-identical**——shared vocab 没改变 acceptance length。
+v1 主图 + 完整对照见 §A 附录。
+
+#### 4.2.4 Key insights（draft-demo2 README §⭐ 总结）
+
+1. **EAGLE3 32K vocab 不是 distribution shift 瓶颈**——top-32K 已 cover ≥ 99.4%（vocab fig 实证）
 2. **真正瓶颈是 capability**——specialist 没见过其它 domain 的 token 序列模式
-3. **多域混合 generalization 极弱**（`mix_no_math` ablation 证）：mixed 在 math 上
-   领先 95% 来自 math 数据本身，5% 来自多域混合
-4. **"靠继续 train 摆脱 vocab 问题"成立**：vocab 既不是瓶颈，后续 domain-aware
-   data-mix 消融可直接变数据，不用担心 vocab 混杂
+3. **多域混合 generalization 极弱**——mix_no_math ablation 显示 mixed→math 优势 95% 来自 math 数据本身
+4. **后续 domain-aware data-mix 研究可直接变数据**，不用担心 vocab 混杂
 
-这一节为 demo1 online 部分**铺平**了一个关键假设：online sequential 下观测到的
-domain shift forgetting 现象不归因于 vocab（vocab 本就 cover 住），归因于
-capability 学习/遗忘动态。
+→ **桥到 demo1 online 部分**：online sequential 下观测到的 cross-domain forgetting
+**不归因于 vocab**，归因于 capability 学习/遗忘动态。这就让 continual learning 文献的
+"forgetting"概念和 spec dec 的 acceptance rate 之间建立了语义桥梁。
 
 ### 4.3 Online Sequential vs Offline Shuffle（Aurora-demo1 Phase 3）
 
@@ -161,12 +179,50 @@ shuffled 把同样 240K samples 随机切成 10 个 cross-domain mixed segment�
 | sequential_seed42 | 81622 / gpuh2001 | 9.58h | 2.13 | 2.40 | +0.26 |
 | shuffled_seed42 | 82186 / gpuh2002 | 10.12h | 1.91 | 2.24 | +0.33 |
 
-**配套图**：
+#### 4.3.1 sequential 主轨迹（核心 figure）
 
-![Sequential AL trajectory across 240K reqs](figures/sequential_seed42/06_AL_vs_requests.png)
+![sequential AL trajectory across 240K reqs](figures/sequential_seed42/06_AL_vs_requests.png)
 
-主图（cum_req X 轴，10 段背景色）：[figures/sequential_seed42/06_AL_vs_requests.png](figures/sequential_seed42/06_AL_vs_requests.png)
-跨 run 同图叠加：[figures/comparison_runs/04_same_image_overlay.png](figures/comparison_runs/04_same_image_overlay.png)
+X = 累计 reqs (0–240K)，Y = acc_len。10 段域背景色（R1 + R2）+ smoothed 红线。
+**论文最重要的"forgetting + recovery 一目了然"图**——每段切换时红线突降（forgetting），
+段内迅速回升（learning），R2 段比 R1 同 domain 的 peak 高（recovery beyond R1）。
+
+#### 4.3.2 sequential R1 vs R2 配对柱（forgetting 量化）
+
+![sequential R1 vs R2 paired bar](figures/sequential_seed42/03_forgetting_R1_vs_R2.png)
+
+5 个 domain 的 R1 / R2 end_AL 配对柱。R2 普遍高于 R1（recovery 超越 R1 peak），
+但 forgetting=peak_R1−return_R2 仍然是正值（第二次切回时丢了一截）。直接答师兄
+"forgetting 有没有发生 + 多严重"。
+
+#### 4.3.3 sequential R2 段 recovery dynamics
+
+![sequential R2 recovery dynamics](figures/sequential_seed42/05_round2_recovery_dynamics.png)
+
+5 个 R2 段 normalize 段内进度后叠加，看回到同 domain 的爬升速度。所有 5 个 domain
+都在段开头 ~10–20% 进度时已经追上甚至超过 R1 peak——**recovery 比 forgetting 快**。
+这是 paper 解释 forgetting 机制的"可观测可解释"证据。
+
+#### 4.3.4 cross-run：sequential vs shuffled 同图叠加（核心对比）
+
+![sequential vs shuffled trajectories with seq shading](figures/comparison_runs/04_trajectories_with_seq_shading.png)
+
+红线 sequential 跟着 domain 段背景起伏（forgetting + recovery）；蓝线 shuffled
+单调平滑爬升（无 domain switch 冲击）。**"online sequential 不输 offline shuffle"
+的最直观 viz**——红线 R2 平均 (2.40) 高于蓝线 R2 平均 (2.24)，但形态完全不同。
+
+#### 4.3.5 cross-run：forgetting Δ 配对柱
+
+![sequential vs shuffled forgetting delta](figures/comparison_runs/03_forgetting_delta_per_run.png)
+
+5 个 domain × 2 run 的 ΔR2−R1 配对柱。**直接答"哪个 schedule forgetting 更重？"**——
+shuffled 的 ΔR2−R1 (+0.33) 略高于 sequential 的 (+0.26)，意味着 shuffled 在 R1
+没充分学到，所以 R2 涨幅更大；sequential R1 已经接近 plateau，R2 涨幅就小。这同时
+论证 sequential **不需要靠"留 capacity 给 R2"**就能做到 R2 mean 更高。
+
+数字汇总（[comparison_summary.txt](figures/comparison_runs/comparison_summary.txt)
++ [sequential_seed42/summary.txt](figures/sequential_seed42/summary.txt)）：sequential
+R1+R2 平均 vs shuffled R1+R2 平均 → sequential 整体领先 +0.16 AL。
 
 ### 4.4 Traffic-shape Variations（Aurora-demo1 Phase 6）
 
@@ -359,30 +415,86 @@ online sequential，**首次系统量化了 cross-domain forgetting / recovery
 
 ## Appendix A：图与表索引
 
-> 论文实际选用的图集中在此 quick-reference。所有路径相对本文档
-> （`experiments/Aurora-demo1/Outline.md`）。
+> 路径全部相对本文档（`experiments/Aurora-demo1/Outline.md`）。论文里要发的
+> 主图在 §A.1，supplement 用的次要图在 §A.2，明确不发的图在 §A.3。
 
-### A.1 必入图（核心 figure）
+### A.1 主图（论文正文用，已 inline 在前文 §4.x）
 
-| ref | path | 用途 |
-|---|---|---|
-| Fig 1 | `../draft-demo2/figures_v1/matrix.png` | 6×5 cross-domain accept_length matrix（offline baseline） |
-| Fig 2 | `../draft-demo2/figures_v1/diag_vs_offdiag.png` | specialist self vs cross-domain bar |
-| Fig 3 | `../draft-demo2/figures_v1/per_token_accept_rate.png` | per-token α_k 主图（修复 demo1 acc_k bug） |
-| Fig 4 | `figures/sequential_seed42/06_AL_vs_requests.png` | online sequential 240K req trajectory（10 段 + R2 begin 分隔） |
-| Fig 5 | `figures/comparison_runs/04_same_image_overlay.png` | sequential vs shuffled 同图叠加 |
-| Fig 6 | `figures/phase6_4round_codereuse_seed42_FINAL_<ts>/al_segment_bins_pct.png` | 4round full per-segment AL trajectory（待 phase6 full 完成）|
-| Fig 7 | `figures/phase6_codetwice_seed42_FINAL_<ts>/al_segment_bins_pct.png` | codetwice full per-segment AL trajectory（待 phase6 full 完成）|
+| ref | inline 在 | path | 用途 |
+|---|---|---|---|
+| Fig 1 | §4.2.1 | `../draft-demo2/figures_v2/matrix.png` | **v2** 7×5 accept_length matrix（含 mix_no_math 行；offline cross-domain capability matrix）|
+| Fig 2 | §4.2.2 | `../draft-demo2/figures_v1/vocab_coverage_matrix.png` | **vocab coverage matrix**（证 vocab 不是 bottleneck）|
+| Fig 3 | §4.3.1 | `figures/sequential_seed42/06_AL_vs_requests.png` | online sequential 240K req trajectory（核心 forgetting+recovery viz） |
+| Fig 4 | §4.3.2 | `figures/sequential_seed42/03_forgetting_R1_vs_R2.png` | R1 vs R2 配对柱（forgetting 量化） |
+| Fig 5 | §4.3.3 | `figures/sequential_seed42/05_round2_recovery_dynamics.png` | R2 段 recovery dynamics（5 段 normalize 叠加）|
+| Fig 6 | §4.3.4 | `figures/comparison_runs/04_trajectories_with_seq_shading.png` | sequential vs shuffled 同图叠加（红线 vs 蓝线 + domain shading）|
+| Fig 7 | §4.3.5 | `figures/comparison_runs/03_forgetting_delta_per_run.png` | sequential vs shuffled ΔR2−R1 配对柱 |
+| Fig 8 | §4.4.4 | `figures/phase6_codetwice_smoke/al_segment_bins_pct.png` | phase6 codetwice smoke 段内 AL 轨迹（pct binning） |
+| Fig 9 | §4.4.4 | `figures/phase6_4round_codereuse_smoke/al_segment_bins_pct.png` | phase6 4round_codereuse smoke 段内 AL 轨迹（20 段叠加，pct binning） |
+| Fig 10 | (pending §5.4) | `figures/phase6_codetwice_seed42_FINAL_<ts>/al_segment_bins_pct.png` | phase6 codetwice **full** 主图（待 phase6 full）|
+| Fig 11 | (pending §5.4) | `figures/phase6_4round_codereuse_seed42_FINAL_<ts>/al_segment_bins_pct.png` | phase6 4round **full** 主图（待 phase6 full）|
 
-### A.2 备用 / 选入图
+### A.2 Supplementary（论文附录用）
 
-- specialist 不对称：`../draft-demo2/figures_v1/asymmetry.png`
-- vocab coverage matrix：`../draft-demo2/figures_v1/vocab_coverage_matrix.png`
-- mix_no_math 行：`../draft-demo2/figures_mix_no_math/matrix.png`
-- shuffled 主图：`figures/shuffled_seed42/06_AL_vs_requests.png`
-- phase6 codetwice / 4round 备用版本（reqs bins）：`figures/phase6_<shape>_seed42_FINAL_<ts>/al_segment_bins_reqs.png`（待）
+#### A.2.1 demo2 v2 supplementary（`../draft-demo2/figures_v2/`）
 
-### A.3 必入表
+| 文件 | 用途 |
+|---|---|
+| `diag_vs_offdiag.png` | specialist self vs cross-domain bar |
+| `asymmetry.png` | specialist 非对称 `M[A→B]−M[B→A]` |
+| `convergence_curves.png` | 180 cell 收敛曲线（6 spec × 5 eval × 6 ckpt 顺时间） |
+| `per_token_accept_rate.png` | per-token α_k 主图（修复 demo1 acc_k 三重错位） |
+| `per_token_accept_rate_conditional.png` | teacher-forced 上界 + free-run surrogate 条件链 |
+| `per_token_accept_rate_95CI.png` | 条件链 + 95% CI |
+
+#### A.2.2 demo2 v1 supplementary（`../draft-demo2/figures_v1/`，per-run vocab 对照）
+
+| 文件 | 用途 |
+|---|---|
+| `matrix.png` | v1 6×5（v2 主图 v1 对照；math 行 byte-identical） |
+| `diag_vs_offdiag.png` | v1 specialist self vs cross |
+| `asymmetry.png` | v1 specialist 非对称 |
+| `convergence_curves.png` | v1 收敛 |
+| `per_token_accept_rate*.png` (×3) | v1 α_k 三件套 |
+
+#### A.2.3 Aurora-demo1 sequential 单 run supplementary（`figures/sequential_seed42/`）
+
+| 文件 | 用途 |
+|---|---|
+| `01_acc_len_full_trajectory.png` | trainer step 全过程曲线（debug 用，X = step 不是 cum_req） |
+| `02_per_segment_distribution.png` | 10 段 box plot |
+| `04_segment_durations.png` | R1 vs R2 段墙钟（spec dec speedup 验证） |
+
+#### A.2.4 Aurora-demo1 shuffled 单 run supplementary（`figures/shuffled_seed42/`）
+
+| 文件 | 用途 |
+|---|---|
+| `01_acc_len_full_trajectory.png` ~ `05_*.png` | 与 sequential 同 schema 5 张（无 06 主图，因 shuffled segment 是 mixed 不画段背景）|
+
+#### A.2.5 Aurora-demo1 cross-run supplementary（`figures/comparison_runs/`）
+
+| 文件 | 用途 |
+|---|---|
+| `01_endAL_per_segment_grouped.png` | 10 段并排柱（信息量被 03 / 04 覆盖） |
+| `02_trajectories_overlay.png` | 简单两条曲线叠加（信息量被 04 覆盖） |
+
+#### A.2.6 phase6 smoke supplementary（`figures/phase6_<shape>_smoke/`）
+
+| 文件 | 用途 |
+|---|---|
+| `al_segment_bins_reqs.png` | reqs binning 版（pct 版已入 Fig 8 / 9） |
+
+### A.3 明确不入图（防止占空间或误读）
+
+| 路径 | 不入原因 |
+|---|---|
+| `figures/phase4_extreme_seed42_seed42/01..05_*.png` | Phase 4 PER_SEGMENT scan 是 separate research thread（Scylla data-axis），本文 forgetting 主线不需要 |
+| `figures/phase4_mid_seed42_seed42/01..05_*.png` | 同上 |
+| `figures/phase5_scylla_fit/06_scylla_per_segment_fit.png` | Scylla data-axis 拟合，separate paper |
+| `figures/comparison_with_demo2v2/` | dev 分支已删除生成脚本（commit `601e2c6`），结论已不可信，**别讲** |
+| `figures/sequential_trajectory.png` | 计划中 Phase 6 (sequential bench wave) 完成后的 frozen-eval overlay 主图，但 phase6 sequential bench 还没跑（未来工作） |
+
+### A.4 必入表
 
 | ref | source | 内容 |
 |---|---|---|
@@ -391,7 +503,7 @@ online sequential，**首次系统量化了 cross-domain forgetting / recovery
 | Table 3 | `figures/forgetting_summary.md`（pending） | sequential domain × (peak_R1, end_R1, return_R2, peak_R2, forgetting, recovery) |
 | Table 4 | `figures/phase6_4round_codereuse_seed42_FINAL_<ts>/forgetting_metrics_4round.md`（pending） | 4round R1..R4 的 peak/end/return + cross-round forgetting/recovery + code anchor caveat 单独段 |
 
-### A.4 关键 commit refs（reproducibility）
+### A.5 关键 commit refs（reproducibility）
 
 - `_run_aurora_core.sh` 默认 segment timeout 14400s + auto-extract `acc_len_per_step.tsv`：commits `e0839a0` / `0b83c03`
 - `al_segment_bins.py` cumulative-x 单图 + raw layer + 无 std band：commits `acf1638` / `a029ded` / `b769e3e` / `d2d5eae`

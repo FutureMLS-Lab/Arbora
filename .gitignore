@@ -203,7 +203,9 @@ experiments/draft-demo1/results/
 experiments/draft-demo2/checkpoints
 experiments/draft-demo2/checkpoints/
 experiments/draft-demo2/checkpoints_v*/
-experiments/draft-demo2/figures_v*/
+# Note: experiments/draft-demo2/figures_v*/ are NOT ignored — they're <1MB each
+# and the paper outline (experiments/Aurora-demo1/Outline.md) embeds them as
+# inline images for GitHub rendering. Keep them tracked.
 experiments/draft-demo2/results
 experiments/draft-demo2/results/
 experiments/draft-demo2/results_v*/
