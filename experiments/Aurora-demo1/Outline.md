@@ -117,37 +117,128 @@ baseline_round1_2 [240K]）。
 
 ### 4.2 Offline Cross-domain Matrix（draft-demo2）
 
-**实验设计**：训 6 个 specialist（5 个 domain + 1 个 mixed）+ 1 个 ablation
-（`mix_no_math` = 不含 math 的 mixed），每个 specialist 在 5 个 eval domain 上 bench
-acceptance length。最终矩阵 7 × 5 = 35 cells。
+**实验设计**：训 6 个 specialist（5 domain + 1 个 mixed）+ 1 个 ablation
+（`mix_no_math` = 不含 math 的 mixed），每 specialist 在 5 个 eval domain
+上 bench accept_length，最终 **7 × 5 = 35 cells**。两个版本：
 
-**两个版本**：
-- **v1**（per-run vocab）：每个 specialist 自训自己的 32K vocab
-- **v2**（shared vocab）：所有 specialist 共用 mixed-derived shared vocab，
-  消除 vocab 这一变量
-- 加上 `mix_no_math` ablation 论证"mixed 在 math 上的优势主要靠 math 数据本身"
+| 版本 | vocab 处理 | 用途 |
+|---|---|---|
+| **v1**（`figures_v1/`） | 每 specialist 自训 32K vocab | 对照 |
+| **v2**（`figures_v2/`） | 全部共用 mixed-derived shared vocab + 加 `mix_no_math` 行 | **主分析对象**（消除 vocab 这一变量） |
 
-**关键产物**（`../draft-demo2/figures_v1/` + `figures_v2/` + `figures_mix_no_math/`）：
+两版用同一份 5-domain × 50K data pool；v1/v2 在 math 行 byte-identical →
+**vocab 不是 bottleneck** 的直接实证。
 
-![Accept-length matrix v1](../draft-demo2/figures_v1/matrix.png)
-- 6×5 accept_length matrix（v1）
-- specialist diag vs off-diag bar：[../draft-demo2/figures_v1/diag_vs_offdiag.png](../draft-demo2/figures_v1/diag_vs_offdiag.png)
-- specialist 不对称热力图 `M[A→B]−M[B→A]`：[../draft-demo2/figures_v1/asymmetry.png](../draft-demo2/figures_v1/asymmetry.png)
-- per-token α_k 主图（修复 demo1 acc_k 错位）：[../draft-demo2/figures_v1/per_token_accept_rate.png](../draft-demo2/figures_v1/per_token_accept_rate.png)
-- vocab coverage matrix：[../draft-demo2/figures_v1/vocab_coverage_matrix.png](../draft-demo2/figures_v1/vocab_coverage_matrix.png)
+#### 4.2.1 v2（shared vocab + mix_no_math 7×5 matrix）—— 主要结果
 
-**核心 insight**（draft-demo2 README §⭐）：
-1. **EAGLE3 32K draft vocab 不是 distribution shift 的瓶颈**——即使训练集完全
-   不含某 domain，top-32K 仍 cover 测试 token 的 99%+
-2. **真正瓶颈是 capability**——specialist 没见过其它 domain 的 token 序列模式
+**Accept-length 7×5 matrix**（核心图）：
+
+![v2 accept-length matrix](../draft-demo2/figures_v2/matrix.png)
+
+**Specialist diag vs off-diag**（self-domain vs cross-domain bar）：
+
+![v2 diag vs off-diag](../draft-demo2/figures_v2/diag_vs_offdiag.png)
+
+**Specialist 非对称热力图 `M[A→B] − M[B→A]`**：
+
+![v2 asymmetry](../draft-demo2/figures_v2/asymmetry.png)
+
+**180 cell 收敛曲线（6 specialist × 5 eval × 6 ckpt 顺时间）**：
+
+![v2 convergence curves](../draft-demo2/figures_v2/convergence_curves.png)
+
+**Per-token α_k 主图**（修复 demo1 `train/acc_k` 三重错位：eval/train、
+`eval()` / `train()`、teacher-forced / free-run）：
+
+![v2 per-token accept rate](../draft-demo2/figures_v2/per_token_accept_rate.png)
+
+**条件链 α_k**：teacher-forced 上界（前 k-1 都对的条件下 k 对的概率）+
+free-run surrogate（seq-parallel 近似 anchor 链）：
+
+![v2 conditional alpha_k](../draft-demo2/figures_v2/per_token_accept_rate_conditional.png)
+
+**条件链 + 95% CI**：
+
+![v2 95% CI](../draft-demo2/figures_v2/per_token_accept_rate_95CI.png)
+
+附带 CSV / sanity：
+- [`matrix.csv`](../draft-demo2/figures_v2/matrix.csv)（7×5 数字）
+- [`convergence_summary.csv`](../draft-demo2/figures_v2/convergence_summary.csv)
+- [`accept_length_theo_vs_bench.csv`](../draft-demo2/figures_v2/accept_length_theo_vs_bench.csv)（理论 AL `1 + Σ cond_fr_parallel` vs bench AL）
+
+#### 4.2.2 v1（per-run vocab，对照实验）
+
+v1 每个 specialist 自训自己的 32K vocab。和 v2（shared vocab）做 paired
+对比，测的是"vocab 这一轴是不是 bottleneck"。
+
+**v1 6×5 matrix**：
+
+![v1 accept-length matrix](../draft-demo2/figures_v1/matrix.png)
+
+**v1 diag vs off-diag**：
+
+![v1 diag vs off-diag](../draft-demo2/figures_v1/diag_vs_offdiag.png)
+
+**v1 asymmetry**：
+
+![v1 asymmetry](../draft-demo2/figures_v1/asymmetry.png)
+
+**v1 convergence**：
+
+![v1 convergence curves](../draft-demo2/figures_v1/convergence_curves.png)
+
+**v1 per-token α_k 主图**：
+
+![v1 per-token accept rate](../draft-demo2/figures_v1/per_token_accept_rate.png)
+
+**v1 条件链 α_k**：
+
+![v1 conditional alpha_k](../draft-demo2/figures_v1/per_token_accept_rate_conditional.png)
+
+**v1 条件链 + 95% CI**：
+
+![v1 95% CI](../draft-demo2/figures_v1/per_token_accept_rate_95CI.png)
+
+附带 CSV：[`matrix.csv`](../draft-demo2/figures_v1/matrix.csv) /
+[`convergence_summary.csv`](../draft-demo2/figures_v1/convergence_summary.csv) /
+[`accept_length_theo_vs_bench.csv`](../draft-demo2/figures_v1/accept_length_theo_vs_bench.csv)
+
+**v1 → v2 对比关键观察**：math 行 v1 与 v2 **byte-identical**（`figures_v1/matrix.csv`
+math 行 == `figures_v2/matrix.csv` math 行）。这一致性证明：vocab 是否 shared
+对 acceptance length **几乎没有影响**——top-32K 已经 cover 住，剩下的差异
+完全来自 capability。
+
+#### 4.2.3 Vocab coverage analysis（vocab 不是 bottleneck 的源头）
+
+把 6 个 train set 各自的 top-32K vocab 对其它 5 个 eval set 的 token 频率
+做 coverage matrix，看"训练集 A 的 vocab 能 cover 多少 eval B 的 token"。
+
+![vocab coverage matrix](../draft-demo2/figures_v1/vocab_coverage_matrix.png)
+
+CSV：[`vocab_coverage_matrix.csv`](../draft-demo2/figures_v1/vocab_coverage_matrix.csv)
+
+**关键观察**：所有 train→eval 组合 top-32K coverage **≥ 99.4%**——即使
+`mix_no_math`（完全不含 math 数据）的 vocab 仍 cover 住 math 测试 token
+**99.51%**。所以 cross-domain accept_length 退化**不可能归因于 vocab 不覆盖**，
+必然来自 **capability 学习失败**（specialist 没见过其它 domain 的 token 序列模式）。
+
+#### 4.2.4 Key insights（draft-demo2 README §⭐ 总结）
+
+1. **EAGLE3 32K draft vocab 不是 distribution shift 的瓶颈**——即使训练集
+   完全不含某 domain，top-32K 仍 cover 测试 token 的 99%+；v1/v2 math 行
+   byte-identical 证 vocab axis 几乎零贡献。
+2. **真正瓶颈是 capability**——specialist 没见过其它 domain 的 token 序列模式。
 3. **多域混合 generalization 极弱**（`mix_no_math` ablation 证）：mixed 在 math 上
-   领先 95% 来自 math 数据本身，5% 来自多域混合
+   领先 95% 来自 math 数据本身，5% 来自多域混合。`figures_v2/matrix.csv` 数字：
+   `mixed → math = 3.10` vs `mix_no_math → math = 2.56` → **Δ_math = +0.54**；
+   非-math 4 个 eval 上 |Δ| < 0.07（控制干净）。
 4. **"靠继续 train 摆脱 vocab 问题"成立**：vocab 既不是瓶颈，后续 domain-aware
-   data-mix 消融可直接变数据，不用担心 vocab 混杂
+   data-mix 消融可直接变数据，不用担心 vocab 混杂。
 
-这一节为 demo1 online 部分**铺平**了一个关键假设：online sequential 下观测到的
-domain shift forgetting 现象不归因于 vocab（vocab 本就 cover 住），归因于
-capability 学习/遗忘动态。
+→ **对接到 demo1 online 部分**：online sequential 下观测到的 cross-domain
+forgetting 现象**不归因于 vocab**（vocab 本就 cover 住），归因于 capability
+学习/遗忘动态。这就让"传统 continual learning 文献的 forgetting 概念"和
+"spec dec acceptance rate"之间建立了语义桥梁。
 
 ### 4.3 Online Sequential vs Offline Shuffle（Aurora-demo1 Phase 3）
 
@@ -362,25 +453,51 @@ online sequential，**首次系统量化了 cross-domain forgetting / recovery
 > 论文实际选用的图集中在此 quick-reference。所有路径相对本文档
 > （`experiments/Aurora-demo1/Outline.md`）。
 
-### A.1 必入图（核心 figure）
+### A.1 必入图（核心 figure，论文正文）
 
 | ref | path | 用途 |
 |---|---|---|
-| Fig 1 | `../draft-demo2/figures_v1/matrix.png` | 6×5 cross-domain accept_length matrix（offline baseline） |
-| Fig 2 | `../draft-demo2/figures_v1/diag_vs_offdiag.png` | specialist self vs cross-domain bar |
-| Fig 3 | `../draft-demo2/figures_v1/per_token_accept_rate.png` | per-token α_k 主图（修复 demo1 acc_k bug） |
-| Fig 4 | `figures/sequential_seed42/06_AL_vs_requests.png` | online sequential 240K req trajectory（10 段 + R2 begin 分隔） |
-| Fig 5 | `figures/comparison_runs/04_same_image_overlay.png` | sequential vs shuffled 同图叠加 |
-| Fig 6 | `figures/phase6_4round_codereuse_seed42_FINAL_<ts>/al_segment_bins_pct.png` | 4round full per-segment AL trajectory（待 phase6 full 完成）|
-| Fig 7 | `figures/phase6_codetwice_seed42_FINAL_<ts>/al_segment_bins_pct.png` | codetwice full per-segment AL trajectory（待 phase6 full 完成）|
+| Fig 1a | `../draft-demo2/figures_v2/matrix.png` | **v2** 7×5 cross-domain accept_length matrix（含 mix_no_math 行，主图） |
+| Fig 1b | `../draft-demo2/figures_v1/matrix.png` | v1 6×5（per-run vocab，对照） |
+| Fig 2 | `../draft-demo2/figures_v2/diag_vs_offdiag.png` | specialist self vs cross-domain bar（v2） |
+| Fig 3 | `../draft-demo2/figures_v2/asymmetry.png` | specialist 不对称（v2） |
+| Fig 4 | `../draft-demo2/figures_v1/vocab_coverage_matrix.png` | vocab coverage matrix（证 vocab 不是 bottleneck 的源头）|
+| Fig 5 | `../draft-demo2/figures_v2/per_token_accept_rate.png` | per-token α_k 主图（v2） |
+| Fig 6 | `figures/sequential_seed42/06_AL_vs_requests.png` | online sequential 240K req trajectory |
+| Fig 7 | `figures/comparison_runs/04_same_image_overlay.png` | sequential vs shuffled 同图叠加 |
+| Fig 8 | `figures/phase6_4round_codereuse_seed42_FINAL_<ts>/al_segment_bins_pct.png` | 4round full per-segment AL trajectory（待 phase6 full） |
+| Fig 9 | `figures/phase6_codetwice_seed42_FINAL_<ts>/al_segment_bins_pct.png` | codetwice full per-segment AL trajectory（待 phase6 full） |
 
-### A.2 备用 / 选入图
+### A.2 备用 / 选入图（appendix / supplement）
 
-- specialist 不对称：`../draft-demo2/figures_v1/asymmetry.png`
-- vocab coverage matrix：`../draft-demo2/figures_v1/vocab_coverage_matrix.png`
-- mix_no_math 行：`../draft-demo2/figures_mix_no_math/matrix.png`
-- shuffled 主图：`figures/shuffled_seed42/06_AL_vs_requests.png`
-- phase6 codetwice / 4round 备用版本（reqs bins）：`figures/phase6_<shape>_seed42_FINAL_<ts>/al_segment_bins_reqs.png`（待）
+#### A.2.1 demo2 v2 全图（`../draft-demo2/figures_v2/`）
+
+- `matrix.png` / `matrix.csv` → 已入 Fig 1a
+- `diag_vs_offdiag.png` → 已入 Fig 2
+- `asymmetry.png` → 已入 Fig 3
+- `convergence_curves.png` / `convergence_curves.csv` / `convergence_summary.csv`：v2 收敛曲线（180 cells × 6 ckpt 顺时间）
+- `per_token_accept_rate.png` → 已入 Fig 5
+- `per_token_accept_rate_conditional.png`：teacher-forced 上界 + free-run surrogate 实际线
+- `per_token_accept_rate_95CI.png`：条件链 + 95% CI
+- `accept_length_theo_vs_bench.csv`：theoretical AL `1 + Σ cond_fr_parallel` vs bench AL sanity
+
+#### A.2.2 demo2 v1 全图（`../draft-demo2/figures_v1/`，对照 / supplement）
+
+- `matrix.png` → 已入 Fig 1b
+- `diag_vs_offdiag.png`（v1 对照）
+- `asymmetry.png`（v1 对照）
+- `convergence_curves.png` / `convergence_summary.csv`（v1 收敛）
+- `per_token_accept_rate.png`（v1 主图）
+- `per_token_accept_rate_conditional.png`（v1 cond α_k）
+- `per_token_accept_rate_95CI.png`（v1 95% CI）
+- `vocab_coverage_matrix.png` / `vocab_coverage_matrix.csv` → 已入 Fig 4
+- `accept_length_theo_vs_bench.csv`（v1 sanity）
+
+#### A.2.3 Aurora-demo1 单 run 备用
+
+- `figures/shuffled_seed42/06_AL_vs_requests.png`（shuffled 主图，对照 sequential）
+- phase6 codetwice / 4round full reqs-bin 版：`figures/phase6_<shape>_seed42_FINAL_<ts>/al_segment_bins_reqs.png`（待 phase6 full）
+- phase6 smoke 验证 fig（已 commit）：`figures/phase6_codetwice_smoke/al_segment_bins_{pct,reqs}.png` + `figures/phase6_4round_codereuse_smoke/al_segment_bins_{pct,reqs}.png`
 
 ### A.3 必入表
 
