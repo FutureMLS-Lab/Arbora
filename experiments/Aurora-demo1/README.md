@@ -686,8 +686,10 @@ sbatch --export=ALL,FORCE=1 experiments/Aurora-demo1/run_aurora_sequential.sh fu
 跑时检查（read-only）：
 
 ```bash
-SLOG=experiments/Aurora-demo1/logs/aurora_sequential_81622.log
-TLOG=experiments/Aurora-demo1/logs/aurora_sequential_seed42_81622.log
+SLOG=experiments/Aurora-demo1/logs/aurora_sequential_81622.log         # SBATCH log (orchestration)
+# Trainer log: 2026-04-30 起命名是 aurora_<run_tag>_trainer.log；
+# 之前是 qwen3_4b_external_with_draft_<TIMESTAMP>.log（看 results/<run>/trainer_log_path.txt 一锤定音）。
+TLOG=experiments/Aurora-demo1/logs/aurora_sequential_seed42_trainer.log
 CDIR=experiments/Aurora-demo1/checkpoints/sequential_seed42
 
 # 是否还在跑
@@ -722,23 +724,35 @@ scancel 82187
 
 #### 7.3.4 Phase 3 收尾（已完成；命令保留作为 backup recipe）
 
-下面这段 bash 会**只为完成的 run 建立 backup 目录** + 同步 timeline + 抽 timestamped acc_len TSV（保留 trainer log 的时间戳前缀，让分析脚本走精确的 timestamp-based step→segment mapping，不掉到 legacy 全局速率近似）。
+下面这段 bash **只为完成的 run 建立 backup 目录** + 把 cleanup 阶段已经写好的 artifacts 拷进去。
 
 > **当前状态**：Phase 3a 的 backup 已生成 (`results/sequential_seed42_FINAL_20260429_201340/`，2026-04-29 20:13)，Phase 3b 的 backup 已生成 (`results/shuffled_seed42_FINAL_20260429_230550/`，2026-04-29 23:05)。`comparison_runs/` 4 张对比图已 commit。
 > 如果之后跑了新的 sequential / shuffled run，直接跑下面 snippet 给它建 backup。
+
+> **2026-04-30 起**：`_run_aurora_core.sh` cleanup 阶段会**自动**把 trainer log 里的 `acc=…, acc_len=…` 行 grep 出来写到 `results/<run_tag>/acc_len_per_step.tsv`（保留行首时间戳让分析脚本走精确 step→segment mapping）。`results/<run_tag>/trainer_log_path.txt` 也会被写出，记录 trainer log 的真实路径（`logs/aurora_<run_tag>_trainer.log`，确定性命名，不再是 `qwen3_4b_external_with_draft_<TIMESTAMP>.log`）。Backup 只需 `cp`，无需手动 grep。
 
 ```bash
 # 给完成的两个 run 建 backup（seed43 已停，不进 loop）
 for RUN in sequential_seed42 shuffled_seed42; do
   TS=$(date +%Y%m%d_%H%M%S)
   BD=experiments/Aurora-demo1/results/${RUN}_FINAL_$TS
-  TLOG=$(ls experiments/Aurora-demo1/logs/aurora_${RUN}_*.log 2>/dev/null | head -1)
-  [[ -z "$TLOG" ]] && { echo "skip $RUN: no log"; continue; }
+  SRC=experiments/Aurora-demo1/results/$RUN
+  [[ -d "$SRC" ]] || { echo "skip $RUN: no results dir"; continue; }
   mkdir -p "$BD"
-  cp experiments/Aurora-demo1/results/$RUN/traffic_timeline.csv "$BD/"
-  cp experiments/Aurora-demo1/results/$RUN/run_meta.json "$BD/" 2>/dev/null
-  # 注意：grep 不要带 -o；保留时间戳让 plot 走 timestamp-based mapping
-  grep -E 'acc=[0-9.]+, acc_len=[0-9.]+' "$TLOG" | nl > "$BD/acc_len_per_step.tsv"
+  cp "$SRC/traffic_timeline.csv" "$BD/"
+  cp "$SRC/run_meta.json"        "$BD/" 2>/dev/null
+  if [[ -f "$SRC/acc_len_per_step.tsv" ]]; then
+    cp "$SRC/acc_len_per_step.tsv" "$BD/"   # auto-extracted by _run_aurora_core.sh cleanup
+  else
+    # Fallback for runs predating the auto-extract patch (2026-04-30):
+    # find trainer log and grep manually. trainer_log_path.txt is the
+    # single source of truth; if missing, fall back to globbing by mtime.
+    TLOG=$(cat "$SRC/trainer_log_path.txt" 2>/dev/null \
+           || ls -t experiments/Aurora-demo1/logs/qwen3_4b_external_with_draft_*.log 2>/dev/null | head -1)
+    [[ -n "$TLOG" && -f "$TLOG" ]] || { echo "skip $RUN: no trainer log"; continue; }
+    # NOTE: grep without -o — keep timestamp prefix for analysis scripts
+    grep -E 'acc=[0-9.]+, acc_len=[0-9.]+' "$TLOG" | nl > "$BD/acc_len_per_step.tsv"
+  fi
 done
 
 # 跑 2-way 对比（sequential_seed42 vs shuffled_seed42）
@@ -839,12 +853,20 @@ PHASE4_RUN_TAGS=(phase4_extreme_seed42_seed42 phase4_mid_seed42_seed42)
 for RUN in "${PHASE4_RUN_TAGS[@]}"; do
   TS=$(date +%Y%m%d_%H%M%S)
   BD=experiments/Aurora-demo1/results/${RUN}_FINAL_$TS
-  TLOG=$(ls experiments/Aurora-demo1/logs/aurora_${RUN}_*.log 2>/dev/null | head -1)
-  [[ -z "$TLOG" ]] && { echo "skip $RUN: no log"; continue; }
+  SRC=experiments/Aurora-demo1/results/$RUN
+  [[ -d "$SRC" ]] || { echo "skip $RUN: no results dir"; continue; }
   mkdir -p "$BD"
-  cp experiments/Aurora-demo1/results/$RUN/traffic_timeline.csv "$BD/"
-  cp experiments/Aurora-demo1/results/$RUN/run_meta.json "$BD/" 2>/dev/null
-  grep -E 'acc=[0-9.]+, acc_len=[0-9.]+' "$TLOG" | nl > "$BD/acc_len_per_step.tsv"
+  cp "$SRC/traffic_timeline.csv" "$BD/"
+  cp "$SRC/run_meta.json"        "$BD/" 2>/dev/null
+  if [[ -f "$SRC/acc_len_per_step.tsv" ]]; then
+    cp "$SRC/acc_len_per_step.tsv" "$BD/"   # auto-extracted by _run_aurora_core.sh cleanup
+  else
+    # Fallback for pre-2026-04-30 runs: grep from trainer log
+    TLOG=$(cat "$SRC/trainer_log_path.txt" 2>/dev/null \
+           || ls -t experiments/Aurora-demo1/logs/qwen3_4b_external_with_draft_*.log 2>/dev/null | head -1)
+    [[ -n "$TLOG" && -f "$TLOG" ]] || { echo "skip $RUN: no trainer log"; continue; }
+    grep -E 'acc=[0-9.]+, acc_len=[0-9.]+' "$TLOG" | nl > "$BD/acc_len_per_step.tsv"
+  fi
   echo "[ok] $RUN backup -> $BD ($(wc -l < $BD/acc_len_per_step.tsv) rows)"
 done
 

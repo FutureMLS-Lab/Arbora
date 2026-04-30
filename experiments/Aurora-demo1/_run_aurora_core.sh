@@ -437,9 +437,15 @@ run_aurora_core() {
     #   LOG_DIR     — keep run.sh's auxiliary log files inside our exp/logs tree.
     export OUTPUT_DIR="$out_dir"
     export LOG_DIR="$exp_dir/logs"
+    # Deterministic trainer-log path keyed on run_tag (instead of the patched
+    # run.sh's default ${TIMESTAMP} which is opaque to analysis tooling). The
+    # patched run.sh honors LOG_FILE via its `${LOG_FILE:-...}` default — see
+    # the sed command at the top of this script.
+    export LOG_FILE="$LOG_DIR/aurora_${run_tag}_trainer.log"
     export SGLANG_LOG="$results_dir/sglang.log"
-    # Persist the SGLang log path so analysis can find it without scraping logs.
+    # Persist log paths so analysis can find them without scraping or globbing.
     echo "$SGLANG_LOG" > "$results_dir/sglang_log_path.txt"
+    echo "$LOG_FILE"   > "$results_dir/trainer_log_path.txt"
 
     # --- run_meta.json (after exports so ports/devices are captured) ---
     python "$exp_dir/tools/dump_run_meta.py" \
@@ -768,6 +774,27 @@ run_aurora_core() {
 
     echo "Aurora sequential run $run_tag finished (trainer exit code: $trainer_exit)"
     echo "Timeline: $timeline_file"
+
+    # Auto-extract per-step acc_len trace into a stable path that analysis
+    # scripts (al_segment_bins.py, plot_AL_vs_requests.py, compare_runs.py)
+    # consume directly. KEEP the timestamp prefix from each line — downstream
+    # parsers use it for per-step → segment mapping. (No `-o` flag.)
+    if [[ -f "$LOG_FILE" ]]; then
+        local acc_tsv="$results_dir/acc_len_per_step.tsv"
+        # `set -o pipefail` makes a 0-match grep fail the pipeline — guard with
+        # `|| true` so a no-match run still produces (an empty) tsv and a warning.
+        grep -E 'acc=[0-9.]+, acc_len=[0-9.]+' "$LOG_FILE" | nl > "$acc_tsv" || true
+        local n_acc
+        n_acc=$(wc -l < "$acc_tsv" 2>/dev/null || echo 0)
+        if [[ "$n_acc" -gt 0 ]]; then
+            echo "[cleanup] extracted $n_acc acc_len rows → $acc_tsv"
+        else
+            echo "[cleanup] WARN: no acc_len lines matched in $LOG_FILE" >&2
+        fi
+    else
+        echo "[cleanup] WARN: trainer LOG_FILE=$LOG_FILE not found; skipping acc_len extraction" >&2
+    fi
+
     _emit_live_phase "trainer_exit" "exit_code=${trainer_exit}"
 
     # SIGTERM-induced exit codes 143 (128+15) is "expected" given we sent it.
