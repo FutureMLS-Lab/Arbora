@@ -1,0 +1,10 @@
+=== Phase 5: Scylla data-axis log-linear fit ===
+Runs (sorted by PER_SEGMENT): [('phase4_extreme_seed42_seed42', 1000), ('phase4_mid_seed42_seed42', 8000), ('sequential_seed42', 24000)]
+Fit: end_AL_R2 = a + b * log10(PER_SEGMENT)
+
+domain              a        b      R^2  resid@1000  resid@8000  resid@24000  verdict
+math           -1.878    1.257    0.966      -0.065      +0.187      -0.122  LOG-LINEAR HOLDS
+code           -1.265    0.810    0.994      -0.017      +0.050      -0.033  LOG-LINEAR HOLDS
+commonsense    -1.784    0.967    0.987      -0.030      +0.087      -0.057  LOG-LINEAR HOLDS
+finance        -0.998    0.674    0.999      -0.005      +0.015      -0.010  LOG-LINEAR HOLDS
+chat           -0.883    0.638    0.995      -0.012      +0.035      -0.023  LOG-LINEAR HOLDS
