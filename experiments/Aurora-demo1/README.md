@@ -934,21 +934,21 @@ python experiments/Aurora-demo1/analysis/forgetting_metrics.py \
 
 ### 10.bis 关于 acc_len 两种定义的差一（这一段必读）
 
-trainer log 里的 `acc_len` 和 SGLang 推理报的 `acc_len` **差一个 bonus token**：
+trainer log 里的 `acc_len`（Aurora 源码叫 `simulated_acc_len`，[aurora/training/eagle3_trainer.py:260-265](https://github.com/togethercomputer/aurora/blob/main/aurora/training/eagle3_trainer.py)）和 SGLang 推理报的 `accept_length` 是**两个不同的 metric**：
 
 | 来源 | 公式 | 范围 | floor |
 |---|---|---|---|
-| **trainer log**（`grep 'acc_len=' aurora_<run>.log`）| 从 pos 0 起 cumprod 连续命中数（`specforge/modeling/draft/dflash.py:344-349`）**不含 +1 bonus** | [0, K] | **0**（draft 全错） |
-| **SGLang 推理**（`spec_accept_length` in sglang.log）| 同上 + 1 bonus token（dflash.py:361 `acceptance_lengths.append(acceptance_length + 1)`）| [1, K+1] | **1**（base 保底）|
+| **trainer log**（`grep 'acc_len=' aurora_<run>.log`）| `simulated_acc_len = Σ_{k=1..K} Π_{i=0..k-1} avg_acces[i]`，独立性假设下"从 pos 0 起期望连续命中数"，**不含 +1 bonus**。`avg_acces[i]` 是 batch 内 pos i 命中概率 | [0, K] | **0**（全 0 时）|
+| **SGLang 推理**（`spec_accept_length` in sglang.log）| 推理时每步实际 cumprod 连续命中数 + 1 bonus token，见 `specforge/modeling/draft/dflash.py:344-361` | [1, K+1] | **1**（base 保底 token）|
 
 K 在我们设置里是 5（`speculative_num_steps=5`）。所以 trainer acc_len 范围 [0, 5]、SGLang acc_len 范围 [1, 6]。
 
 **实际影响**：
-- 图里 trainer-log 的 acc_len 在 domain 切换刚发生时**会跌到 < 1**（比如切到 code 的瞬间 ~0.5）——**不是 bug**，是 draft 用旧 domain 风格预测、新 domain 第一批 token pos 0 就不命中、cumprod 在 pos 0 已经 0。
-- 我们图里那条 `random init baseline (acc_len=1.0)` 横虚线**严格说画错了位置**（按 trainer 视角应当画在 0）；但因为大家直觉是 SGLang 推理 floor=1，画 1 视觉对比反而清晰，**不改了**——但需要在汇报时知道并能解释。
-- 想跟 SGLang inference 数字直接对比：**trainer-log acc_len + 1 = SGLang inference acc_len**。所以 trainer 报 3.07 对应 SGLang 推理 4.07，跟 EAGLE-3 paper 报的 ~4.0 一致。
+- 图里 trainer-log 的 acc_len 在 domain 切换刚发生时**会跌到 < 1**（甚至 < 0.5）——**不是 bug**，是 draft 用旧 domain 风格预测、新 domain 第一批 token pos 0 命中率很低、cumprod 在 pos 0 已经接近 0、整个 sum 也就 ~0.x。**和"+1 bonus"无关，因为 trainer log 根本没这个 +1**。
+- `plot_AL_vs_requests.py:391-392` 那条 `axhline(y=1.0, label="random init baseline")` 是**硬编码常数**，在 trainer 视角下**位置画错了**——应当画在 0（random draft 时 `simulated_acc_len ≈ 0`）。当前选 1.0 视觉上是想跟 SGLang 推理 floor 对齐，但严格说造成"图里 markers 跑到 baseline 下面"的视觉假阳性。**TODO**：要么改到 y=0、要么删掉、要么再加一条 y=1 标 SGLang inference 视角，待用户决定。
+- **trainer-log acc_len + 1 ≈ SGLang inference acc_len**（独立性假设下两个公式同为 cumprod-sum，差只在 +1 bonus）。所以 trainer 报 3.07 对应 SGLang 推理 ~4.07，跟 EAGLE-3 paper 报的 ~4.0 一致。
 
-师兄/reviewer 问"为什么 acc_len < 1"时**直接按上面表格答**。
+师兄/reviewer 问"为什么 acc_len < 1"时**直接按上面表格答**（特别是 trainer 那一行的公式 + floor=0）。
 
 ---
 
