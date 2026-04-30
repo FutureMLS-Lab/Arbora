@@ -1019,8 +1019,8 @@ sbatch --export=ALL,PER_SEGMENT=8000,SAVE_INTERVAL=100 \
 |---|---|---|---|---|---|---|
 | 83487 | smoke | codetwice | gpuh2002 | ✅ done | ~28 min | `phase6_codetwice_smoke_seed42_83487` |
 | 83488 | smoke | 4round_codereuse | gpuh2002 | ✅ done | ~67 min | `phase6_4round_codereuse_smoke_seed42_83488` |
-| 83528 | full | 4round_codereuse | gpuh2002 | 🔄 running | ~30h 预计 | `phase6_4round_codereuse_seed42` |
-| 83529 | full | codetwice | (PD) | 🔄 PD→ R | ~10h 预计 | `phase6_codetwice_seed42`（等 h2002 释放后启动）|
+| 83528 | full | 4round_codereuse | gpuh2002 | 🔄 segment 0+ confirmed running | ~30h 预计 | `phase6_4round_codereuse_seed42` |
+| 83529 | full | codetwice | (PD) | 🔄 等 h2002 释放后启动 | ~10h 预计 | `phase6_codetwice_seed42` |
 
 队列里 jxliu 的 `habs_openmx`（job 83265）占着 h2001 还有 ~60h，所以 83529 不会落 h2001，
 得等 83528 跑完 h2002 → 串行总 wall 大约 **40h**（4round 30h + codetwice 10h）。
@@ -1041,6 +1041,55 @@ awk -F, '$2=="round1/code" {print $1, $2}' "$RUN/traffic_timeline.csv" | wc -l  
 `acc_len_per_step.tsv`：smoke 跑完前 `_run_aurora_core.sh` 还没合并 auto-extract patch，
 所以这两个 smoke run **要手动 grep 一次**（路径在 `results/<run>/trainer_log_path.txt`，
 2026-04-30 之后的所有 run 都自动产 tsv，详见 §7.3.4）。后续 full run 直接用就行。
+
+#### 7.8.4.bis Full run 监控 + 完工判定 playbook
+
+两个 log 文件分工**不同**，监控时别混：
+
+| 文件 | 内容 | 怎么找 |
+|---|---|---|
+| **SBATCH log** `logs/aurora_<run_tag_base>_<jobid>.log` | orchestration 事件：`[traffic] segment N: ...`、`segment N done: exit=0, dt=NNNs`、`all N segments done` | 按 jobid 拼路径，**别用 glob `_*.log`**——会把别的 jobid 的 log 一起选上 |
+| **trainer log** `logs/aurora_<run_tag>_trainer.log` | per-step Aurora 训练循环输出：每秒几行 `acc=X, acc_len=Y` | 确定性命名（2026-04-30 patch），或 `cat results/<run>/trainer_log_path.txt` 一锤定音 |
+
+注意 `<run_tag_base>` 和 `<run_tag>` 不同：SBATCH log 用 base name (`phase6_4round_codereuse`)，
+trainer log 用 full run_tag (`phase6_4round_codereuse_seed42`)。
+
+**轻量监控（一次性 sanity check）**：
+
+```bash
+JOB=83528
+RUN_TAG=phase6_4round_codereuse_seed42
+SLOG=experiments/Aurora-demo1/logs/aurora_phase6_4round_codereuse_${JOB}.log
+TLOG=$(cat experiments/Aurora-demo1/results/${RUN_TAG}/trainer_log_path.txt 2>/dev/null \
+       || echo experiments/Aurora-demo1/logs/aurora_${RUN_TAG}_trainer.log)
+
+echo "--- last 5 [traffic] events ---"
+grep '\[traffic\]' "$SLOG" | tail -5
+echo "--- last 3 acc_len trainer rows ---"
+grep -E 'acc_len=[0-9.]+' "$TLOG" | tail -3
+echo "--- timeline rows ---"
+wc -l experiments/Aurora-demo1/results/${RUN_TAG}/traffic_timeline.csv
+echo "--- ckpts saved ---"
+find experiments/Aurora-demo1/checkpoints/${RUN_TAG}/checkpoints -mindepth 1 -maxdepth 1 \
+     -type d -name 'iter_*' 2>/dev/null | wc -l
+```
+
+**完工判定**（一行 grep）：
+
+```bash
+grep "all 20 segments done" experiments/Aurora-demo1/logs/aurora_phase6_4round_codereuse_${JOB}.log
+# 出现就完工，cleanup 阶段会自动产出 acc_len_per_step.tsv
+```
+
+**预期里程碑**（83528 启动起算）：
+
+| 时刻 | 事件 |
+|---|---|
+| ~+4 min | sglang ready |
+| ~+18 min | segment 0 done (timeline 2 行) |
+| ~+1.5h | seg 4 done (timeline 5 行) |
+| ~+15h | seg 9 done = 第 1 round 完 (timeline 10 行) |
+| ~+30h | seg 19 done + cleanup, auto-extract `acc_len_per_step.tsv` |
 
 #### 7.8.5 `analysis/al_segment_bins.py`：segment 内细粒度 AL 轨迹
 
