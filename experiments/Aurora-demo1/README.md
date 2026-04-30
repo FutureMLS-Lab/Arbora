@@ -26,7 +26,7 @@ training-serving 闭环，量化两个待研究的问题：
 | Phase 1：static refs bench（2 baselines × 5 domain AL 测试）| ✅ | job 81279，10 个 AL 测试任务全 OK，但 round1_2 在 5/5 domain 上 AL 反而**低于** round1 0.03–0.12（详见 §12 Findings）|
 | Phase 0.5b-bis：round1_2 续训 5→8 epoch（验证欠训假设） | ✅ | job 81299 on gpuh2001，从 `epoch_4_step_75000` 续训到 `epoch_7_step_120000` |
 | Phase 1-bis：baseline_round1_2 在 5 个 domain 上的 AL 重测 | ✅ | job 81366，8-epoch round1_2 只在 code 上超过 round1，4/5 domain 仍低于 round1；最终主图默认不画 baseline2 |
-| Phase 2：smoke run（10 段 × 1K 请求）| ✅ | 经多轮 startup bug 修复（端口/Ray/mooncake/timeout 见 §11.bugs），smoke 通过验收（10 段、≥5 ckpt、log level 2 生效）|
+| Phase 2：smoke run（10 段 × 1K 请求）| ✅ | 经多轮 startup bug 修复（端口/Ray/mooncake/timeout 详见 §11.3），smoke 通过验收（10 段、≥5 ckpt、log level 2 生效）|
 | Phase 3a：sequential_seed42（10 × 24K = 240K 请求）| ✅ | job 81622 / gpuh2001 / 9.58h / R1 mean 2.13, R2 mean 2.40, Δ +0.26 |
 | Phase 3b：shuffled_seed42（domain 顺序打乱）| ✅ | job 82186 / gpuh2002 / 10.12h / R1 mean 1.91, R2 mean 2.24, Δ +0.33（详见 §12） |
 | ~~Phase 3c：sequential_seed43~~ | ❌ cancel | 算力改投 Phase 4 |
@@ -276,6 +276,8 @@ All three CSVs + static_refs.csv → sequential_trajectory.py → main figure
 
 ### 7.-2 任务在跑时（必须先做这个，read-only，不影响训练）
 
+> 当前没有 in-flight 任务（2026-04-30 时点 Phase 3a/3b/4a/4b/5 全部已完成）。这一节是**有 job 跑着时**的监控工作流，作为 reference 留着。
+
 先做存在性检查（避免你遇到的 `No such file or directory`）：
 
 ```bash
@@ -283,11 +285,11 @@ cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
 test -f experiments/Aurora-demo1/tools/track_sequential_job.py && echo "[OK] tracker exists" || echo "[MISSING] tracker missing, run: git pull --rebase"
 ```
 
-若 tracker 存在，执行：
+若 tracker 存在，执行（把 `<JOBID>` 换成你刚 sbatch 出来的 job id）：
 
 ```bash
 cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
-python experiments/Aurora-demo1/tools/track_sequential_job.py 81450 --repo-root "$(git rev-parse --show-toplevel)"
+python experiments/Aurora-demo1/tools/track_sequential_job.py <JOBID> --repo-root "$(git rev-parse --show-toplevel)"
 ```
 
 这个脚本只做只读查询（`squeue`/`sacct`/日志路径提示），不会改任何 checkpoint、results 或运行中的进程。它会直接打印 `NEXT_STEP`，告诉你此刻下一步该执行什么。
@@ -295,8 +297,15 @@ python experiments/Aurora-demo1/tools/track_sequential_job.py 81450 --repo-root 
 若 tracker 还没同步到本地（临时 fallback，不依赖任何新文件）：
 
 ```bash
-squeue -j 81450 -o "%.18i %.30j %.8T %.10M %.6D %R"
-tail -n 120 experiments/Aurora-demo1/logs/aurora_sequential_81450.log
+squeue -j <JOBID> -o "%.18i %.30j %.8T %.10M %.6D %R"
+tail -n 120 experiments/Aurora-demo1/logs/aurora_sequential_<JOBID>.log
+```
+
+监控**已起来 + 进入 traffic loop** 的 run（也是只读）：
+
+```bash
+python experiments/Aurora-demo1/tools/monitor_aurora_run.py \
+    --run-dir experiments/Aurora-demo1/results/<run_tag> --watch 30
 ```
 
 ### 7.-1 一键体检 + 冗余文件清理建议（推荐先跑）
@@ -332,8 +341,7 @@ python experiments/Aurora-demo1/tools/doctor_aurora_demo1.py \
 如果 Phase 6 已经获批准，**直接跳到 §7.6** 拷命令。
 
 如果师兄反馈 "shuffle vs sequential 那张同图对比"想看更清晰版本：
-- 已加 `figures/comparison_runs/04_trajectories_with_seq_shading.png`（sequential bouncy 曲线 vs shuffled 平滑曲线，叠在 sequential 的 domain 颜色背景上，一眼看清谁是谁）
-- 重跑 `python experiments/Aurora-demo1/analysis/compare_runs.py` 即可生成（commit `7c???` 起）
+- `figures/comparison_runs/04_trajectories_with_seq_shading.png` 已 commit 上 GitHub——sequential bouncy 曲线 vs shuffled 平滑曲线，叠在 sequential 的 domain 颜色背景上，一眼看清谁是谁。
 
 历史阶段命令（Phase 0/1/2）保留在下面 §7.0.1 起，作为 audit trail，不再常规执行。
 
@@ -649,7 +657,7 @@ python experiments/Aurora-demo1/tools/verify_runsh_patch.py --repo-root "$(git r
 3. SGLang log 中能 grep 到 `spec_accept_length` 字段（log level 2 patch 生效）
 4. live AL trace 起点 ~1.0，第一段（math）末尾爬到 ≥1.5
 
-### 7.3 Phase 3：full sequential run（~16h，已完成 + 1 个跑中）
+### 7.3 Phase 3：full sequential run（~16h × 2，已全部完成）
 
 #### 7.3.1 Phase 3a：sequential_seed42（job 81622，已完成）
 
@@ -692,9 +700,17 @@ find "$CDIR/checkpoints" -mindepth 1 -maxdepth 1 -type d -name 'iter_*' | wc -l
 grep -oE 'acc_len=[0-9.]+' "$TLOG" | awk 'NR%200==0' | tail -10
 ```
 
-#### 7.3.2 Phase 3b：shuffled_seed42（job 82186，跑中，21:30 完成）
+#### 7.3.2 Phase 3b：shuffled_seed42（job 82186，已完成）
 
-控制变量：domain 顺序打乱（**不再 sequential**），其余配置与 Phase 3a 完全相同。回答 "顺序到底对 forgetting 有没有效"。
+| Param | Value |
+|---|---|
+| JOBID / Node | 82186 / gpuh2002 |
+| Wall time | 10:13:31 |
+| Mode | full：240K req（同 Phase 3a），但 `RUN_NAME=shuffled` 走 `build_shuffled_segments.py` 切的 5×2 段都是 5-domain 混合 |
+| ExitCode | 0:0 (CLEAN COMPLETED) |
+| 关键数字 | R1 mean 1.91 / R2 mean 2.24 / Δ mean +0.33 / R2 跨 domain 极差仅 0.11（vs sequential 1.62），见 §12 sequential vs shuffled 段 |
+
+控制变量：domain 顺序打乱（**不再 sequential**），其余配置与 Phase 3a 完全相同。回答 "顺序到底对 forgetting 有没有效"——结论：sequential 拿到更高 mean R2 但 variance 大，shuffled 平整。
 
 #### 7.3.3 Phase 3c：sequential_seed43（job 82187，**已 cancel**）
 
@@ -704,9 +720,12 @@ grep -oE 'acc_len=[0-9.]+' "$TLOG" | awk 'NR%200==0' | tail -10
 scancel 82187
 ```
 
-#### 7.3.4 Phase 3 收尾（明早 21:30 之后跑，read-only + write 到 backup dir）
+#### 7.3.4 Phase 3 收尾（已完成；命令保留作为 backup recipe）
 
 下面这段 bash 会**只为完成的 run 建立 backup 目录** + 同步 timeline + 抽 timestamped acc_len TSV（保留 trainer log 的时间戳前缀，让分析脚本走精确的 timestamp-based step→segment mapping，不掉到 legacy 全局速率近似）。
+
+> **当前状态**：Phase 3a 的 backup 已生成 (`results/sequential_seed42_FINAL_20260429_201340/`，2026-04-29 20:13)，Phase 3b 的 backup 已生成 (`results/shuffled_seed42_FINAL_20260429_230550/`，2026-04-29 23:05)。`comparison_runs/` 4 张对比图已 commit。
+> 如果之后跑了新的 sequential / shuffled run，直接跑下面 snippet 给它建 backup。
 
 ```bash
 # 给完成的两个 run 建 backup（seed43 已停，不进 loop）
@@ -768,26 +787,39 @@ python experiments/Aurora-demo1/analysis/plot_phase3_results.py
 
 log 轴上等距三点（log10 间隔 0.9 / 0.48），三点拟合 log-linear。
 
-#### 7.4.1 启动命令（Phase 3b 21:30 完成 → backup 跑完之后即提）
+#### 7.4.1 启动命令（已完成；命令保留为 future re-run / 加点用）
+
+> **当前状态（2026-04-30）**：Phase 4a 已完成（job 82678 / gpuh2001 / 0.80h / R1 0.90 R2 1.22）；Phase 4b 已完成（job 82679 / gpuh2001 / 3.72h / R1 1.75 R2 2.11）。**实际跑出来的 run_tag 是双 seed42 后缀**（`phase4_extreme_seed42_seed42` / `phase4_mid_seed42_seed42`）—— 命名 bug 起源是第一次提交我把 `_seed42` 写进了 `RUN_NAME`（脚本本来会自动拼），数据完全 OK，路径名稍丑但分析脚本按实际 run_tag 直接找数据。
+
+如果将来要新加 PER_SEGMENT 中间点（比如师兄说"3 点容易过拟合"），用下面命令模板（**RUN_NAME 不要再带 `_seed42` 后缀**）：
 
 ```bash
-# Phase 4a：极端小 PER_SEGMENT。MODE=full 让 run_tag 不带 _smoke_<jid> 后缀。
+# Phase 4 加点示例：PER_SEGMENT=3000（3K samples/段，介于 1K 和 8K 之间）
 # 钉 gpuh2001 是因为 jhli 长期占 gpuh2001 的 120 CPU；脚本默认 cpu=72 / mem=1200G
 # 已能与之共存（详见下方"资源踩坑"段）。
-# RUN_NAME=phase4_extreme（不带 _seed42，脚本会自动拼成 run_tag=phase4_extreme_seed42）。
+# RUN_NAME=phase4_3k（不带 _seed42，脚本会自动拼成 run_tag=phase4_3k_seed42）。
 sbatch --nodelist=gpuh2001 \
-    --export=ALL,RUN_NAME=phase4_extreme,PER_SEGMENT=1000,SAVE_INTERVAL=20,AURORA_CALLBACK_MAX_WAIT=2400,AURORA_SGLANG_MAX_WAIT=2400,RAY_WORKER_PORT_SPAN=4000,SGLANG_GPUS=2,SGLANG_TP_SIZE=1 \
+    --export=ALL,RUN_NAME=phase4_3k,PER_SEGMENT=3000,SAVE_INTERVAL=50,AURORA_CALLBACK_MAX_WAIT=2400,AURORA_SGLANG_MAX_WAIT=2400,RAY_WORKER_PORT_SPAN=4000,SGLANG_GPUS=2,SGLANG_TP_SIZE=1 \
     experiments/Aurora-demo1/run_aurora_sequential.sh full 42
 
-# Phase 4b：中等 PER_SEGMENT。不钉节点（4a 跑完释放 gpuh2001 / 21:30 释放 gpuh2002 谁先空谁上）。
-sbatch \
-    --export=ALL,RUN_NAME=phase4_mid,PER_SEGMENT=8000,SAVE_INTERVAL=100,AURORA_CALLBACK_MAX_WAIT=2400,AURORA_SGLANG_MAX_WAIT=2400,RAY_WORKER_PORT_SPAN=4000,SGLANG_GPUS=2,SGLANG_TP_SIZE=1 \
-    experiments/Aurora-demo1/run_aurora_sequential.sh full 42
+# 同样模板可改 PER_SEGMENT=16000 等等，SAVE_INTERVAL 按 PER_SEGMENT/50 估个值。
 ```
 
 ⚠️ `PER_SEGMENT` 和 `SAVE_INTERVAL` 是 env-overridable（`run_aurora_sequential.sh` 默认 smoke=1000/full=24000；`SAVE_INTERVAL` 默认 smoke=100/full=500）。**MODE=full 下传 env 会覆盖默认值，且 run_tag 不会带 `_smoke_<jobid>`**，方便 `compare_runs.py` 直接命中。
 
-> **历史记录**：第一轮提交（2026-04-29 17:13）用了 `RUN_NAME=phase4_extreme_seed42` / `phase4_mid_seed42`（含 `_seed42` 后缀），实际 run_tag 是 `phase4_extreme_seed42_seed42` / `phase4_mid_seed42_seed42`。82678 已在 gpuh2001 跑这一双后缀路径上，**不重启**——分析脚本按实际 run_tag 找数据，等价。82679 (4b) 还 PD 没起，起来时也会拿到双后缀名，与 4a 一致。下面 §7.4.2 backup snippet 同时支持单后缀（推荐）和双后缀（实际跑出来的）。
+实际已跑过的 4a/4b 命令（**带历史命名 bug 留作 audit trail**，复跑请用上面模板）：
+
+```bash
+# 4a（实际跑过的，2026-04-29 17:13 提交，RUN_NAME 多带了 _seed42 → 双后缀）
+sbatch --nodelist=gpuh2001 --cpus-per-task=72 --mem=1200G \
+    --export=ALL,RUN_NAME=phase4_extreme_seed42,PER_SEGMENT=1000,SAVE_INTERVAL=20,... \
+    experiments/Aurora-demo1/run_aurora_sequential.sh full 42
+
+# 4b（同样有命名 bug，但与 4a 一致便于 compare）
+sbatch --cpus-per-task=72 --mem=1200G \
+    --export=ALL,RUN_NAME=phase4_mid_seed42,PER_SEGMENT=8000,SAVE_INTERVAL=100,... \
+    experiments/Aurora-demo1/run_aurora_sequential.sh full 42
+```
 
 #### 7.4.1.bis 资源踩坑（2026-04-29）
 
@@ -893,15 +925,40 @@ python experiments/Aurora-demo1/analysis/forgetting_metrics.py \
 
 ## 8. 主要交付物
 
+> **可见性**：figures/ 全 commit 到 git（GitHub 上点 `experiments/Aurora-demo1/figures/` 目录直接看）；results/ + logs/ 留 cluster 本地（见 §4 .gitignore 规则）。
+
+### 8.1 已完成（Phase 3a/3b/4a/4b/5，2026-04-30）
+
+| 文件（git tracked） | 内容 |
+|---|---|
+| `figures/phase5_scylla_fit/06_scylla_per_segment_fit.png` ⭐⭐⭐ | **本周核心结果**：5 panel × 3 点 PER_SEGMENT 数据量扫描 + log-linear 拟合，5/5 domain R² ≥ 0.97（Scylla data-axis log-linear law 在 online sequential 下成立的证据） |
+| `figures/phase5_scylla_fit/06_scylla_summary.txt` | 5 domain 的 a / b / R² / 残差 / verdict 文本表 |
+| `figures/comparison_runs/01..04_*.png` + `comparison_summary.txt` | sequential vs shuffled 跨 run 对比，含 04 的 same-image overlay（红线 sequential / 蓝线 shuffled / sequential domain 颜色背景）|
+| `figures/sequential_seed42/01..06_*.png` + `summary.txt` | sequential 24K run 的 5 张单 run 图 + 06_AL_vs_requests（cum_req X 轴的主图）+ 数字表 |
+| `figures/shuffled_seed42/01..05_*.png` + `summary.txt` | shuffled 24K run 同上 |
+| `figures/phase4_extreme_seed42_seed42/01..05_*.png` + `summary.txt` | PER_SEGMENT=1K 的 5 张图 |
+| `figures/phase4_mid_seed42_seed42/01..05_*.png` + `summary.txt` | PER_SEGMENT=8K（"1000\*8"）的 5 张图 |
+
+### 8.2 仅 cluster 本地（gitignored）
+
 | 文件 | 内容 |
 |---|---|
-| `figures/sequential_trajectory.png` | **主图**：live AL trace（连续曲线，从 ~1.0 起爬）+ 选中 4 个 frozen checkpoint 的 5-domain AL bench 横线 + baseline_round1 在 5 个 domain 上的静态参考线 + 10 个 traffic segment 颜色背景；baseline_round1_2 不进入主图，作为 §12 secondary finding |
+| `results/<run>/run_meta.json` | 复现元数据（git commit / sglang version / yaml dump / port allocation / traffic seq）|
+| `results/<run>/traffic_timeline.csv` | 10 个 segment 的 (start_unix, end_unix, exit_code, n_samples) |
+| `results/<run>_FINAL_*/acc_len_per_step.tsv` | trainer log 抽出的每步 timestamped acc/acc_len（~20MB/run，分析脚本输入） |
+| `results/static_refs/static_refs.csv` | baseline draft × 5 eval 的 AL_mean（Phase 1 出的） |
+| `logs/aurora_<run_tag>_<jid>.log` | trainer 完整 log（每 run 几百 MB） |
+| `results/<run>/sglang.log` | SGLang 请求级 log（log level=2，每 run 1+GB） |
+| `checkpoints/<run>/...` | trainer DCP ckpt（~50 个，每个 ~2GB，总 ~100GB） |
+
+### 8.3 待完成（Phase 6/7，等师兄批复）
+
+| 文件 | 内容 |
+|---|---|
+| `figures/sequential_trajectory.png` | **最终主图**：live AL trace（连续曲线，从 ~1.0 起爬）+ 选中 4 个 frozen checkpoint 的 5-domain AL bench 横线 + baseline_round1 在 5 个 domain 上的静态参考线 + 10 个 traffic segment 颜色背景。需要先跑 Phase 6 snapshot bench wave（§7.6）|
 | `figures/forgetting_summary.md` | 每个 domain 的 (peak_round1, end_round1, return_round2, peak_round2, forgetting, recovery, vs_b1, vs_b2) 表 + 跨 domain bootstrap 95% CI |
-| `results/sequential_seed42/run_meta.json` | 复现元数据（git commit / sglang version / yaml dump / port allocation / traffic seq）|
-| `results/sequential_seed42/traffic_timeline.csv` | 10 个 segment 的 (start_unix, end_unix, exit_code, n_samples) |
-| `results/sequential_seed42/live_trace.csv` | 每个 request 的 (req_idx, t_unix, accept_length, output_tokens, prompt_tokens) |
-| `results/frozen_eval_trajectory.csv` | snapshot × eval × rep 的 AL_mean/AL_std |
-| `results/static_refs/static_refs.csv` | baseline draft × 5 eval 的 AL_mean |
+| `results/<run>/live_trace.csv` | 每个 request 的 (req_idx, t_unix, accept_length, output_tokens, prompt_tokens)，由 `tools/parse_sglang_log.py` 从 sglang.log 抽 |
+| `results/frozen_eval_trajectory.csv` | snapshot × eval × rep 的 AL_mean/AL_std，由 Phase 6 bench wave 输出 |
 
 ---
 
@@ -954,6 +1011,8 @@ K 在我们设置里是 5（`speculative_num_steps=5`）。所以 trainer acc_le
 
 ## 11. 设计演进 & 废弃产物
 
+### 11.1 早期 plan 全面重写（2026-04-26 前后）
+
 原 plan 设计 3 个独立 Aurora run（unseen / included / oracle，单 traffic = math），
 不能回答 sequential forgetting 问题。本次彻底重写（commit `aaf8044`）。废弃：
 
@@ -965,6 +1024,41 @@ K 在我们设置里是 5（`speculative_num_steps=5`）。所以 trainer acc_le
 
 `init_drafts_train/chat/` 那次完成的 80776 训练（5 epoch × 50K chat）保留在 disk 当
 debug 用 ckpt，新设计不依赖。
+
+### 11.2 Phase 3-5 期间的修正（2026-04-29 / 04-30）
+
+| Commit | 改了什么 | 起因 |
+|---|---|---|
+| `bf3e698` | trainer step → traffic segment 改成 timestamp-based 映射（`plot_AL_vs_requests / plot_phase3_results / compare_runs`）| 早期版本用全局平均 step rate，因 trainer step rate 在 domain 间非均匀，~26% 步被错归到隔壁 domain |
+| `da8db23` → revert `13d8c6b` | "从 AL 跌幅检测段边界"实验性改动；residual 比 timestamp-based 大 10× | 短试后回滚 |
+| `083733a` | Merge reviewer 的 timestamp 方案到 dev | |
+| `9131c0e`, `4d18b6f` | 同 domain 共用颜色（math R1 = math R2，R2 略深）| 视觉一致 |
+| `2a4c314` | fig 01 X 轴 clip 到最后一段结尾（避免 TSV rank-dup 行造成的延伸） | |
+| `018458c` | dedupe trainer log rank-duplicated TSV（DP=2 每步两行同时间戳）| 否则 fig 01 数据延伸到 2× 步数 |
+| `ce25cf1` | phase3_vs_demo2v2 也走 timestamp 映射 | |
+| `601e2c6` | drop `phase3_vs_demo2v2.py`（脚本删了，旧图留 deprecated）| 跨实验对比意义不大 |
+| `ad12974` | `summary.txt` 写到 `figures/<run>/` 而不是 `figures/`（path bug）| 多个 run 互相覆盖 summary |
+| `c22feff` | Phase 4 命名陷阱 doc：`RUN_NAME` 不要带 `_seed42`（脚本会自动拼）| 第一次提 4a/4b 双后缀名 |
+| `ffee9e3` | `monitor_aurora_run.py` 接受任意 RUN_NAME（不再写死 `sequential_*`）| Phase 4 跑时 monitor 报 "no run dir matches" |
+| `bdcb3f1` | SBATCH 默认 cpu=72 / mem=1200G（之前 192/1900G 满节点）| 共节点跑卡 PD 3 天，因为 jhli 长期占 120/192 CPU |
+| `4f69030`→`b1b4995` | .gitignore 重写：track `figures/`，ignore `results/`+`logs/`+`vendor/`+`checkpoints/` | 让结果图可见，又不污染 repo |
+
+### 11.3 历史 startup 失败 jobs（按时间序保留）
+
+Phase 2 smoke 阶段经历了一长串 startup bug，每次失败都修一个 root cause；现在的 `_run_aurora_core.sh` 已经把这些路径全堵上：
+
+| Job 失败点 | Root cause | 修复 commit / 修法 |
+|---|---|---|
+| 81393 | GPU 节点离线导致 `8.8.8.8` IP 探测失败 | LOCAL_IP 改成 `hostname -I` 多备选 |
+| 81403/14/15/16 | patch 语法 / verify 阶段失败 | `_patch_aurora_runsh` 严格化 + `verify_runsh_patch.py` |
+| 81418 | Ray head 端口落入 worker port 范围 | Ray worker port range 收窄到独立区间 |
+| 81419 | patched run.sh 放在 repo cache 下，`SCRIPT_DIR/config.yaml` 指错路径 | patched run.sh 放回 vendor 目录边上 |
+| 81427 | `LOCAL_IP=127.0.0.1` 与 Ray live node IP 不一致 | LOCAL_IP 优先选 `172.16.*` / `192.168.*` |
+| 81428 | Qwen3-4B 不完整 cache + Mooncake 缺 conda libstdc++ | 显式 HF snapshot path + `LD_LIBRARY_PATH=$CONDA_PREFIX/lib:...` |
+| 81430 | SGLang bind 34300 失败：Ray worker 端口占了 | Ray worker port range 限制 + `--min-worker-port/--max-worker-port` |
+| 81433 | `RAY_WORKER_MIN_PORT=83300` 超过 65535 | `_pick_free_port_range` 收窄到合法区间 |
+| 81434 | callback `/health` 600s 没起来 | `AURORA_CALLBACK_MAX_WAIT` / `AURORA_SGLANG_MAX_WAIT` 可配置（默认 1800s/900s，建议 2400s）|
+| 81502 (smoke 通过) | — | 全部 fix 后第一个 smoke 完整跑过 10 段 |
 
 ---
 
@@ -985,8 +1079,8 @@ debug 用 ckpt，新设计不依赖。
 
 | 师兄说的 | 落到我们的实验 | 状态 |
 |---|---|---|
-| `1000*8`（1000 step × 8 bs = 8K samples/段）| **Phase 4b**（PER_SEGMENT=8000 ≈ 1000 step × bs8 = 8K samples/段）| 🚀 跑中（job 82679，PD→R） |
-| 再极端一点（< 1000\*8）| **Phase 4a**（PER_SEGMENT=1000 ≈ 123 step × bs8 = ~1K samples/段，比 1000\*8 极端 8×）| ✅ 完成 |
+| `1000*8`（1000 step × 8 bs = 8K samples/段）| **Phase 4b**（PER_SEGMENT=8000 ≈ 1000 step × bs8 = 8K samples/段）| ✅ 完成（job 82679 / 3.72h / R1 1.75 R2 2.11） |
+| 再极端一点（< 1000\*8）| **Phase 4a**（PER_SEGMENT=1000 ≈ 123 step × bs8 = ~1K samples/段，比 1000\*8 极端 8×）| ✅ 完成（job 82678 / 0.80h / R1 0.90 R2 1.22） |
 | bs=8 | bs=8 全 phase fix | ✅ |
 | Scylla data-axis 验证 | 三点 PER_SEGMENT ∈ {1K, 8K, 24K}（log10 间距 0.9 / 0.48）拟合 log-linear | 🚀 4b 跑完即出 |
 
@@ -1003,11 +1097,11 @@ Phase 4a end-of-segment AL（last 10% steady-state，timestamp-based mapping）�
 
 **核心 finding**：R1 全 5 段 end_AL **< 1.0**（math 例外），**低于 random init baseline**——speculator 在 PER_SEGMENT=1000 下根本没爬过基线就被切走。R2 end_AL 也只有 ~1.0–1.8，**整轮 peak smoothed AL = 1.153**，远低于 sequential_seed42 (PER_SEGMENT=24K) 的 ~3.x。Δ 全部正且单调（math 最大 +0.700，chat 最小 +0.169），说明 R2 不是"恢复"而是"再学一遍 + 起点更高"。这是师兄想要的 **data-starved regime** 的清晰锚点，等 4b/3a 拼齐后做三点 log-linear 拟合判定 Scylla data-axis 在 online sequential 下是否成立。
 
-候选论证方向（4b/3a 数据齐后 finalize）：
+候选论证方向（4b/3a 数据齐后 finalize；**最终走的是 (A)**，见下方 Phase 4b + Phase 5 段）：
 - **(A) 三点全在一条 log-linear 上** → Scylla data-axis 在 online sequential 下仍成立；写"online sequential 不破坏 data-axis scaling"
-- **(B) 1K 点显著低于 8K-24K 拟合的延伸线** → 在 PER_SEGMENT < X 时 forgetting + 欠拟合主导，Scylla data-axis 在 online 下 break；写"online sequential 在小数据下打破 Scylla data-axis"——**这是更有 paper 价值的发现**
+- **(B) 1K 点显著低于 8K-24K 拟合的延伸线** → 在 PER_SEGMENT < X 时 forgetting + 欠拟合主导，Scylla data-axis 在 online 下 break；写"online sequential 在小数据下打破 Scylla data-axis"
 
-Phase 5（脚本 `analysis/scylla_per_segment_fit.py`）会出 x=log10(PER_SEGMENT)、y=end_AL_R2、5 条 domain 曲线 + 3 点拟合残差，直接判定 (A)/(B)。
+最终判 (A)：5/5 domain R² ≥ 0.97，残差最大 0.187（math @ 8K），其它 ≤ 0.09。Phase 5 用 `analysis/scylla_per_segment_fit.py` 出图 + summary。
 
 ### Phase 4b + Phase 5: log-linear law HOLDS (2026-04-30)
 
@@ -1051,9 +1145,9 @@ Phase 4b 完成（job 82679 / gpuh2001 / wall 3h47min / 9788 trainer steps / exi
 1. **Sequential 拿到更高 mean R2 但 variance 高**：sequential 的 math/code/commonsense 都比 shuffled 强（最近见过的 domain 占便宜），但 finance/chat 反而更弱（早期见过的 domain 在 R1 后没被刷新）。
 2. **没有任何 catastrophic forgetting**：两组 R2-R1 Δ 全 5 domain 都正，sequential Δ +0.26、shuffled Δ +0.33。即使 sequential 经历 4 个其它 domain 才回到同 domain，**仍有 retention + 进一步学习**。这本身就是一个值得汇报的反 conventional wisdom 的结果。
 
-关键图：`experiments/Aurora-demo1/figures/comparison_runs/01_endAL_per_segment_grouped.png`（10 段并排柱）+ `02_trajectories_overlay.png`（两条 smoothed AL 曲线叠加）+ `03_forgetting_delta_per_run.png`（5 个 domain 的 Δ 对比）。
+关键图：`experiments/Aurora-demo1/figures/comparison_runs/01_endAL_per_segment_grouped.png`（10 段并排柱）+ `02_trajectories_overlay.png`（两条 smoothed AL 曲线叠加）+ `03_forgetting_delta_per_run.png`（5 个 domain 的 Δ 对比）+ **`04_trajectories_with_seq_shading.png`（红线 sequential / 蓝线 shuffled / sequential domain 颜色背景，同图视觉对比）**。
 
-
+### Phase 1 反直觉发现（2026-04-28）
 
 5-epoch 训练下，**baseline_round1_2（240K shuffled）在 5/5 eval domain 上 AL 反而比 baseline_round1（120K shuffled）低 0.03–0.12**：
 
@@ -1233,8 +1327,8 @@ scp chuyi2024@<cluster_login_ip>:/data/home/chuyi2024/rw/speculative-decoding/Sp
 
 | 文件 / 目录 | 状态 |
 |---|---|
-| `comparison_with_demo2v2/` | dev 分支已删除生成脚本（commit `601e2c6`）；目录里图是过时的，结论已不可信。**组会跳过**，长期可以 `rm -r` |
-| 老的 `figures/summary.txt`（在 `figures/` 直接下面而非各 run 子目录里）| 是 commit `ad12974` 修 path bug 之前的产物，现在 summary 写到 `figures/<run>/summary.txt`。老的可以 `rm` |
+| `figures/comparison_with_demo2v2/` | dev 分支已删除生成脚本（commit `601e2c6`）；目录里 5 张图是过时的，结论已不可信。已 commit 但**别讲**——实在嫌占空间可 `git rm -r experiments/Aurora-demo1/figures/comparison_with_demo2v2/` 后 push 删掉 |
+| 老的 `figures/summary.txt`（在 `figures/` 直接下面而非各 run 子目录里）| commit `ad12974` 修 path bug 之前的产物，现在 summary 写到 `figures/<run>/summary.txt`。已 commit 但内容不对应任何特定 run，可以 `git rm` 掉 |
 
 ### 15.6 不存在但你可能想找的图
 
