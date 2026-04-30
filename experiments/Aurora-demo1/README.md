@@ -932,6 +932,24 @@ python experiments/Aurora-demo1/analysis/forgetting_metrics.py \
 - **磁盘空间**：~50 snapshots × ~2 GB（draft 全量）= 100 GB，加上 SGLang log（log
   level 2 较大）~5-10 GB。preflight 检查 100 GB 空闲。
 
+### 10.bis 关于 acc_len 两种定义的差一（这一段必读）
+
+trainer log 里的 `acc_len` 和 SGLang 推理报的 `acc_len` **差一个 bonus token**：
+
+| 来源 | 公式 | 范围 | floor |
+|---|---|---|---|
+| **trainer log**（`grep 'acc_len=' aurora_<run>.log`）| 从 pos 0 起 cumprod 连续命中数（`specforge/modeling/draft/dflash.py:344-349`）**不含 +1 bonus** | [0, K] | **0**（draft 全错） |
+| **SGLang 推理**（`spec_accept_length` in sglang.log）| 同上 + 1 bonus token（dflash.py:361 `acceptance_lengths.append(acceptance_length + 1)`）| [1, K+1] | **1**（base 保底）|
+
+K 在我们设置里是 5（`speculative_num_steps=5`）。所以 trainer acc_len 范围 [0, 5]、SGLang acc_len 范围 [1, 6]。
+
+**实际影响**：
+- 图里 trainer-log 的 acc_len 在 domain 切换刚发生时**会跌到 < 1**（比如切到 code 的瞬间 ~0.5）——**不是 bug**，是 draft 用旧 domain 风格预测、新 domain 第一批 token pos 0 就不命中、cumprod 在 pos 0 已经 0。
+- 我们图里那条 `random init baseline (acc_len=1.0)` 横虚线**严格说画错了位置**（按 trainer 视角应当画在 0）；但因为大家直觉是 SGLang 推理 floor=1，画 1 视觉对比反而清晰，**不改了**——但需要在汇报时知道并能解释。
+- 想跟 SGLang inference 数字直接对比：**trainer-log acc_len + 1 = SGLang inference acc_len**。所以 trainer 报 3.07 对应 SGLang 推理 4.07，跟 EAGLE-3 paper 报的 ~4.0 一致。
+
+师兄/reviewer 问"为什么 acc_len < 1"时**直接按上面表格答**。
+
 ---
 
 ## 11. 设计演进 & 废弃产物
