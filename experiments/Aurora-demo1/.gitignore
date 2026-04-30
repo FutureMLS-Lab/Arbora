@@ -20,11 +20,12 @@ baseline_train_*/
 # are made, the raw log is no longer needed for analysis.)
 logs/
 
-# SGLang per-request log at level=2: often >1GB per run. Everything
-# we need from it gets parsed into traffic_timeline.csv / live_trace.csv.
-# Keep the path file `sglang_log_path.txt` (it's tiny, points to the log
-# location).
-results/**/sglang.log
+# ANY log file under results/ is ignored — covers sglang.log (level=2,
+# >1GB), Aurora trainer log copies (aurora.log, often >100MB), and any
+# other log artifact mistakenly placed inside a results/ subdir.
+# Earlier backup scripts copied trainer logs into FINAL_ dirs which can
+# blow GitHub's 100MB/file hard limit if not filtered here.
+results/**/*.log
 
 # Keep .gitkeep stubs so empty placeholders survive
 !**/.gitkeep
