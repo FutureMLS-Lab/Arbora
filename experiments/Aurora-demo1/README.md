@@ -36,7 +36,8 @@ training-serving 闭环，量化两个待研究的问题：
 | Phase 6：snapshot bench wave（~50 snapshot × 5 eval × 2 rep = 500 cells）| ⏳ 待 | Phase 5 confirm 后；~3.3h |
 | Phase 7：analysis 出主图（live AL trace + frozen eval lines + baseline）| ⏳ 待 | Phase 6 done 后；~10 min |
 | Phase 6 (变体)：phase6_codetwice + phase6_4round_codereuse smoke | ✅ | smoke 通过——job 83487 codetwice 28 min / job 83488 4round 67 min；详见 §7.8 |
-| Phase 6 (变体) full + analysis（al_segment_bins.py / forgetting_metrics_4round.py）| ⏳ 待 | smoke 验证通过；full ~9-10h（codetwice）+ ~30h（4round）|
+| Phase 6 (变体) full | 🔄 跑中 | job 83528 4round_codereuse on gpuh2002（提交 2026-04-30 ~23:50；预计 ~30h）；job 83529 codetwice PD（等 h2002 释放，再 ~10h）|
+| Phase 6 (变体) analysis：snapshot bench + al_segment_bins + forgetting_metrics_4round | ⏳ 待 | full 跑完后；snapshot bench ~5–10h，analysis ~10 min |
 
 ---
 
@@ -1012,12 +1013,17 @@ sbatch --export=ALL,PER_SEGMENT=8000,SAVE_INTERVAL=100 \
     experiments/Aurora-demo1/run_phase6_codetwice.sh full 42
 ```
 
-#### 7.8.4 已完成的 smoke run（2026-04-30）
+#### 7.8.4 已完成的 smoke run + 已提交的 full run（2026-04-30）
 
-| Job | Shape | 节点 | 墙钟 | run_tag |
-|---|---|---|---|---|
-| 83487 | codetwice | gpuh2002 | ~28 min | `phase6_codetwice_smoke_seed42_83487` |
-| 83488 | 4round_codereuse | gpuh2002 | ~67 min | `phase6_4round_codereuse_smoke_seed42_83488` |
+| Job | Mode | Shape | 节点 | 状态 | 墙钟 | run_tag |
+|---|---|---|---|---|---|---|
+| 83487 | smoke | codetwice | gpuh2002 | ✅ done | ~28 min | `phase6_codetwice_smoke_seed42_83487` |
+| 83488 | smoke | 4round_codereuse | gpuh2002 | ✅ done | ~67 min | `phase6_4round_codereuse_smoke_seed42_83488` |
+| 83528 | full | 4round_codereuse | gpuh2002 | 🔄 running | ~30h 预计 | `phase6_4round_codereuse_seed42` |
+| 83529 | full | codetwice | (PD) | 🔄 PD→ R | ~10h 预计 | `phase6_codetwice_seed42`（等 h2002 释放后启动）|
+
+队列里 jxliu 的 `habs_openmx`（job 83265）占着 h2001 还有 ~60h，所以 83529 不会落 h2001，
+得等 83528 跑完 h2002 → 串行总 wall 大约 **40h**（4round 30h + codetwice 10h）。
 
 验证（每段 1K req，每 segment 200–300 s）：
 
@@ -1184,7 +1190,7 @@ bench glob `phase6_<shape>_seed*` 自动跳 smoke run（smoke run_tag 是
 | `logs/aurora_<run_tag>_<jid>.log` | SBATCH log（orchestration 阶段，**没有** per-step `acc_len=` 行）|
 | `logs/aurora_<run_tag>_trainer.log` | **2026-04-30 起的确定性 trainer log**：Aurora 训练循环的真正 stderr/stdout 落点，per-step `acc=, acc_len=` 行就在这里。以前是 `qwen3_4b_external_with_draft_<TIMESTAMP>.log`，时间戳命名分析工具不好认 |
 | `results/<run>/sglang.log` | SGLang 请求级 log（log level=2，每 run 1+GB） |
-| `checkpoints/<run>/...` | trainer DCP ckpt（~50 个，每个 ~2GB，总 ~100GB） |
+| `checkpoints/<run>/...` | trainer DCP ckpt（**实测每个 ~3.5GB**，~50 个 / 标准 sequential ≈ 200GB；phase6_4round full 默认 save_interval=500 → 120 个 ≈ 420GB）|
 
 ### 8.3 待完成（Phase 6/7，等师兄批复）
 
