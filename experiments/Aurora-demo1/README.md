@@ -36,7 +36,7 @@ training-serving 闭环，量化两个待研究的问题：
 | Phase 6：snapshot bench wave（~50 snapshot × 5 eval × 2 rep = 500 cells）| ⏳ 待 | Phase 5 confirm 后；~3.3h |
 | Phase 7：analysis 出主图（live AL trace + frozen eval lines + baseline）| ⏳ 待 | Phase 6 done 后；~10 min |
 | Phase 6 (变体)：phase6_codetwice + phase6_4round_codereuse smoke | ✅ | smoke 通过——job 83487 codetwice 28 min / job 83488 4round 67 min；详见 §7.8 |
-| Phase 6 (变体) full | 🔄 跑中 | job 83528 4round_codereuse on gpuh2002（提交 2026-04-30 ~23:50；预计 ~30h）；job 83529 codetwice PD（等 h2002 释放，再 ~10h）|
+| Phase 6 (变体) full | ❌→🔁 重试 | **job 83528 timeout 死了**（segment 0 exit=124, dt=1800s）—— 默认 `AURORA_SEGMENT_TIMEOUT_SEC=1800` (30 min) 对 full PER_SEG=24K (~57 min/seg) 不够。已 patch 默认值到 14400s (4h)，重提两个 full（83528 后续 / 83529 已 scancel）|
 | Phase 6 (变体) analysis：snapshot bench + al_segment_bins + forgetting_metrics_4round | ⏳ 待 | full 跑完后；snapshot bench ~5–10h，analysis ~10 min |
 
 ---
@@ -362,7 +362,7 @@ python experiments/Aurora-demo1/tools/doctor_aurora_demo1.py \
 >
 > wrapper 也会在启动阶段自动识别该错误并换新端口重试（`AURORA_SGLANG_START_RETRIES`，默认 3 次）。
 > 重试时会同时轮换 `SGLANG_PORT` 和 `SGLANG_DIST_INIT_ADDR`，避免 dist-init 端口复用导致的 `torch.distributed ... EADDRINUSE`。
-> 每个 traffic segment 现在有超时保护（`AURORA_SEGMENT_TIMEOUT_SEC`，默认 1800s），避免 `send_requests.sh` 无期限卡住。
+> 每个 traffic segment 有超时保护（`AURORA_SEGMENT_TIMEOUT_SEC`，**默认 14400s = 4h**，2026-04-30 起；之前默认 1800s 会让 full PER_SEG=24K 必然超时，详见 §7.3.5 bug #4），避免 `send_requests.sh` 无期限卡住。
 >
 > 另外已给 SGLang 显式注入独立 `--dist-init-addr`（默认 `<LOCAL_IP>:<free_port>`，可用 `SGLANG_DIST_INIT_HOST` 覆盖），避免内部 worker/scheduler 端口与 API `--port` 复用冲突。`LOCAL_IP` 默认优先选 `172.16.*`，再选 `192.168.*`，避免误选 `172.17.0.1` 这类 docker bridge 地址。
 >
@@ -775,7 +775,7 @@ python experiments/Aurora-demo1/analysis/plot_phase3_results.py
 | 1 | Stale artifacts protection | `FATAL: rerun would mix old+new artifacts` | `--export=...,FORCE=1,...` 自动归档老 dir 到 `.bak.<ts>/` |
 | 2 | 8h 时限 | run 16h，slurm 8h 默认上限被 kill | `--time=72:00:00`（cluster cap = 3 天） |
 | 3 | `SGLANG_GPUS=4` 误用 | `CUDA error: invalid device ordinal` | `SGLANG_GPUS` 是 `CUDA_VISIBLE_DEVICES` 值，不是数量；保持 `SGLANG_GPUS=2 SGLANG_TP_SIZE=1` |
-| 4 | Per-segment 30min timeout | 整段超时 exit=124 | `AURORA_SEGMENT_TIMEOUT_SEC=14400` (4h) |
+| 4 | Per-segment 30min timeout（旧默认 1800s 偏小） | full PER_SEG=24K 时段长 ~57 min（240K req 9.58h ÷ 10 段），整段超时 exit=124 | **2026-04-30 起 `_run_aurora_core.sh` 默认改为 14400s (4h)**——以前要靠 sbatch `--export=...,AURORA_SEGMENT_TIMEOUT_SEC=14400` 显式传，现在 baked in。phase6_4round full 第一次提交 (job 83528) 就是踩了这个 footgun timeout，详情见 §7.8 |
 | 5 | Ray dashboard_agent_http port 52365 collision | `worker_ports trying to use port 52365` | `_run_aurora_core.sh` patch 跳过包含 52365 的 range |
 | 6 | Mooncake 端口被占 | `bind port 56210 error: Address already in use` → mooncake self-shutdown | 重提（不同 jobid → 不同 port_seed）|
 
@@ -1019,8 +1019,9 @@ sbatch --export=ALL,PER_SEGMENT=8000,SAVE_INTERVAL=100 \
 |---|---|---|---|---|---|---|
 | 83487 | smoke | codetwice | gpuh2002 | ✅ done | ~28 min | `phase6_codetwice_smoke_seed42_83487` |
 | 83488 | smoke | 4round_codereuse | gpuh2002 | ✅ done | ~67 min | `phase6_4round_codereuse_smoke_seed42_83488` |
-| 83528 | full | 4round_codereuse | gpuh2002 | 🔄 segment 0+ confirmed running | ~30h 预计 | `phase6_4round_codereuse_seed42` |
-| 83529 | full | codetwice | (PD) | 🔄 等 h2002 释放后启动 | ~10h 预计 | `phase6_codetwice_seed42` |
+| 83528 | full | 4round_codereuse | gpuh2002 | ❌ TIMEOUT seg 0 (exit=124, dt=1800s) | — | 默认 segment timeout 30 min 不够 full 用；patch 后重提 |
+| 83529 | full | codetwice | gpuh2002 | ❌ 已 scancel | — | 同样会踩 timeout；scancel + patch 后重提 |
+| **新提交** | full | 4round_codereuse + codetwice | — | 等 patch 落地后重提 | ~10h + ~30h | 默认 `AURORA_SEGMENT_TIMEOUT_SEC=14400`（4h）已 baked in |
 
 队列里 jxliu 的 `habs_openmx`（job 83265）占着 h2001 还有 ~60h，所以 83529 不会落 h2001，
 得等 83528 跑完 h2002 → 串行总 wall 大约 **40h**（4round 30h + codetwice 10h）。

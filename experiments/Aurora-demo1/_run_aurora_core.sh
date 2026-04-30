@@ -701,7 +701,15 @@ run_aurora_core() {
         echo "${seg_idx},${seg},${seg_path},${start_ts},start,log=${seg_log_dir}/seg${seg_idx}_${seg_safe}.log" >> "$timeline_live"
 
         local seg_exit=0
-        local seg_timeout="${AURORA_SEGMENT_TIMEOUT_SEC:-1800}"
+        # Default 14400s = 4h. Big enough for full PER_SEG=24K segments
+        # which run ~57 min @ 7 reqs/s (sequential / phase6 full ≈ 240K req
+        # in 9-10h ⇒ 24K req in ~57 min ⇒ default 1800s would be a
+        # guaranteed timeout). Smoke segments take ~5 min so 4h is harmless
+        # overkill there. Override via env if a specific PER_SEGMENT pace is
+        # known to be slower (e.g. Phase 4 had AURORA_SEGMENT_TIMEOUT_SEC=14400
+        # baked into the sbatch --export command for this same reason; the
+        # default is now baked in so future run scripts don't have to remember).
+        local seg_timeout="${AURORA_SEGMENT_TIMEOUT_SEC:-14400}"
         if command -v timeout >/dev/null 2>&1; then
             if timeout "${seg_timeout}" bash "$example/send_requests.sh" > "$seg_log_dir/seg${seg_idx}_${seg_safe}.log" 2>&1; then
                 seg_exit=0
