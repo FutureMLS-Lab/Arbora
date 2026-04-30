@@ -320,14 +320,20 @@ python experiments/Aurora-demo1/tools/doctor_aurora_demo1.py \
   --allow-network
 ```
 
-### 7.0 立即下一步（2026-04-29）
+### 7.0 立即下一步（2026-04-30）
 
-> Phase 3a/2 已 ✅。Phase 3b 21:30 完成后跑 §7.3.4 backup + 2-way 对比，**然后立刻提 Phase 4a/4b**（§7.4.1）。
-> Phase 3c (sequential_seed43) 已 cancel：
+**所有训练实验已完成**。Phase 3a (sequential 24K) / 3b (shuffled 24K) / 4a (extreme 1K) / 4b (mid 8K) / Phase 5 三点 Scylla log-linear 拟合都跑完出图。**当前状态：等师兄 review Phase 5 主图**（`figures/phase5_scylla_fit/06_scylla_per_segment_fit.png`，详细汇报指南见 §14）。
 
-```bash
-scancel 82187
-```
+师兄回应后的三个分支（详见 §14.6）：
+1. **"OK 直接开下一步"** → 跑 Phase 6 snapshot bench wave（命令见 §7.6）
+2. **"先看看让我想想"** → 等他回，没动作
+3. **"3 点 R²=0.99 容易过拟合，再加点"** → 在数据量扫描里加 PER_SEGMENT=3000 / 16000 中间点，复用 §7.4.1 launch 命令（但记得 `RUN_NAME=phase4_3k`、不要带 `_seed42` 后缀避免双 seed 命名）
+
+如果 Phase 6 已经获批准，**直接跳到 §7.6** 拷命令。
+
+如果师兄反馈 "shuffle vs sequential 那张同图对比"想看更清晰版本：
+- 已加 `figures/comparison_runs/04_trajectories_with_seq_shading.png`（sequential bouncy 曲线 vs shuffled 平滑曲线，叠在 sequential 的 domain 颜色背景上，一眼看清谁是谁）
+- 重跑 `python experiments/Aurora-demo1/analysis/compare_runs.py` 即可生成（commit `7c???` 起）
 
 历史阶段命令（Phase 0/1/2）保留在下面 §7.0.1 起，作为 audit trail，不再常规执行。
 
@@ -833,11 +839,27 @@ python experiments/Aurora-demo1/analysis/compare_runs.py \
 
 ---
 
-### 7.6 Phase 6：snapshot bench wave（~3.3h）
+### 7.6 Phase 6：snapshot bench wave（~3.3h，**仅在师兄批准后再开**）
+
+**做什么**：把 sequential_seed42 训练过程中保存的 ~50 个 trainer ckpt（DCP 格式，路径在 `checkpoints/sequential_seed42/checkpoints/iter_NNNNNNN/`）**逐个**在 5 个 eval domain（math/code/commonsense/finance/chat 各 ~200 条 prompt）上跑 AL bench，每个 cell 跑 2 次重复降噪。共 ~50 × 5 × 2 = **500 cells**。
+
+**为什么要做**：拿到"训练过程中 5 个 domain 的能力随 trainer step 演化"完整图景，画**最终主图**——live training AL trace（蓝色实线）+ 选中 4 个 ckpt 在 5 个 domain 上的 frozen-eval AL（虚线横线，5 种颜色）+ baseline_round1 在 5 个 domain 上的静态参考线（点线）。这是参考图（用户在 README §2 提到的"Per-Request AL Training vs Eval Checkpoints"）的复刻。
 
 ```bash
+# 标准启动（默认 sequential_seed42）
 sbatch experiments/Aurora-demo1/snapshot_bench_wave.sh
+
+# 监控进度（snapshot_bench_wave.sh 内部按 ckpt × eval × rep 顺序跑）
+tail -f experiments/Aurora-demo1/logs/snapshot_bench_wave_<jid>.log
+
+# 完成判定：500 cells 全 exit 0，结果落到 results/frozen_eval_trajectory.csv
+wc -l experiments/Aurora-demo1/results/frozen_eval_trajectory.csv  # 应当 ≥ 500（含 header）
+grep -c "exit_code=0" experiments/Aurora-demo1/logs/snapshot_bench_wave_<jid>.log  # 应当 = 500
 ```
+
+`snapshot_bench_wave.sh` 的资源请求（看脚本 SBATCH header）目前默认满节点；如果共节点跑要先 patch 成 `--cpus-per-task=72 --mem=1200G`（同 §7.4.1.bis 资源踩坑）。
+
+bench wave 跑完进 §7.7 出主图。
 
 ### 7.7 Phase 7：analysis 出主图（登录节点，~10 min）
 
@@ -1143,3 +1165,65 @@ scp chuyi2024@<cluster_login_ip>:/data/home/chuyi2024/rw/speculative-decoding/Sp
 | "先看 03 那张 forgetting 图 / 让我想一下" | 等他回，今天可以休息 | 不动 |
 | "3 个点 R²=0.99 容易过拟合，加点验证" | 在数据量扫描里加 PER_SEGMENT=3000 / 16000 中间点 | 复用 §7.4.1 启动命令模板，改 `RUN_NAME=phase4_3k` `PER_SEGMENT=3000` |
 | "1K 那个点 R1 < 1.0 是不是 trainer 坏了" | 解释：1K 段只 ~123 trainer step，random-init speculator 远未爬到能与 base model 协作的水平；这是欠拟合不是 bug。可贴 `figures/phase4_extreme_seed42_seed42/01_acc_len_full_trajectory.png` 让他看趋势是上升的 | 单独发 1K 训练曲线 |
+| "shuffle 和 sequential 同图对比看不清" | 重跑 `compare_runs.py` 出新加的 04 那张：两条 trajectory 叠在 sequential 的 domain 颜色背景上，红线 sequential 跟着 domain 起伏、蓝线 shuffled 平滑——视觉对比一目了然 | 重跑 §7.3.4 末尾 `compare_runs.py` 命令；图在 `figures/comparison_runs/04_trajectories_with_seq_shading.png` |
+
+---
+
+## 15. 所有 figures 速查表（组会 / paper / debug 时按目录定位每张图）
+
+> 这一节是 figures/ 目录下**每张图的一句话语义**——指着任何一个文件名都能秒回它在测什么。组会、paper drawing、跟人讨论时都用得上。
+> 同时记录哪张图是**主图**（汇报）、哪张是**辅助图**（追问时）、哪张是**setup 图**（debug 时）、哪张已**deprecated**（不用看）。
+
+### 15.1 单 run 内部分析（每个 run 的 5 张图同 schema）
+
+适用 4 个 run 目录：`sequential_seed42/`、`shuffled_seed42/`、`phase4_extreme_seed42_seed42/`（PER_SEGMENT=1K）、`phase4_mid_seed42_seed42/`（PER_SEGMENT=8K）。
+
+| 文件 | 图类型 | X 轴 | Y 轴 | 测什么 / 用在哪 |
+|---|---|---|---|---|
+| `01_acc_len_full_trajectory.png` | 折线 + 段背景 | trainer step | acc_len | 训练**全过程**曲线，5 domain × 2 round 段的颜色背景；**debug 用**（看 trainer 爬升 / 切段冲击是否合理）|
+| `02_per_segment_distribution.png` | box plot | 10 段（横向）| acc_len | 每段内部 acc_len 分布范围（中位 + 四分位）；用来对比 domain 间 noise 水平 |
+| `03_forgetting_R1_vs_R2.png` ⭐ | 配对柱图 | 5 domain | R1 / R2 end_AL | **R1 vs R2 同 domain 配对柱**——直接答 forgetting 有没有发生；**汇报追问 forgetting 时用** |
+| `04_segment_durations.png` | 配对柱图 | 5 domain | 每段墙钟 (min) | R1 vs R2 段时长，R2 短意味着 spec decoding 起作用了；**setup 验证用** |
+| `05_round2_recovery_dynamics.png` | 5 条线（R2 段叠加）| 段内归一进度 0→1 | smoothed acc_len | R2 5 段 normalize 后叠加，看回到同 domain 的复苏速度；**写 paper 解释 forgetting 机制时用** |
+| `summary.txt` | 文本 | — | — | R1/R2 mean、Δ 表、per-segment AL 数字。**讲组会念数字直接 cat 这个** |
+
+### 15.2 跨 run 对比（`comparison_runs/`）
+
+| 文件 | 图类型 | 测什么 / 用在哪 |
+|---|---|---|
+| `01_endAL_per_segment_grouped.png` | 10 段并排柱 | sequential vs shuffled 每段 end_AL；**信息量被 03/04 覆盖**，不主动发 |
+| `02_trajectories_overlay.png` | 两条 smoothed 曲线叠加 | 简单版"两条 AL 曲线在一张图"；**信息量被 04 覆盖**，不主动发 |
+| `03_forgetting_delta_per_run.png` ⭐ | 5 domain 配对柱 | sequential vs shuffled 各 5 domain 的 ΔR2-R1；**师兄追问"shuffle 跟 sequential 哪个 forgetting 更重"时发** |
+| `04_trajectories_with_seq_shading.png` ⭐⭐ | 两条曲线 + sequential 的 domain 颜色背景 | **同图对比**：红线 sequential 跟着 domain 起伏、蓝线 shuffled 平滑。视觉上一眼看清两组本质区别。**组会主推、师兄追问"shuffle 长什么样"时发** |
+| `comparison_summary.txt` | 文本 | 两 run 的 R1/R2/Δ 数字表 |
+
+### 15.3 Scaling law 拟合（`phase5_scylla_fit/`）
+
+| 文件 | 图类型 | 测什么 / 用在哪 |
+|---|---|---|
+| `06_scylla_per_segment_fit.png` ⭐⭐⭐ | 5 panel × 3 点 + 拟合直线 | **本周 paper-worthy 的核心结果**：Scylla data-axis log-linear law 在 online sequential 下成立，5/5 domain R² ≥ 0.97。**首发师兄、组会主图、paper 主图的候选** |
+| `06_scylla_summary.txt` | 文本表 | 5 domain 的 a / b / R² / 残差 / verdict |
+
+### 15.4 Frozen-eval trajectory（`figures/sequential_trajectory.png`，**Phase 6 done 后才有**）
+
+| 文件 | 测什么 |
+|---|---|
+| `sequential_trajectory.png` | **最终主图**：live training AL（蓝色实线）+ 选 4 个 ckpt 的 5-domain frozen eval AL（虚线横线）+ baseline_round1 在 5 个 domain 上的静态参考线 + 10 个 traffic 段背景。一张图同时回答 (a) 训练时模型能力如何随 domain 切换演化、(b) online sequential vs offline shuffle 谁强、(c) 各 domain 学习速率 |
+| `forgetting_summary.md` | text，每个 domain 的 (peak_round1, end_round1, return_round2, peak_round2, forgetting, recovery, vs_b1, vs_b2) 7 列指标 + bootstrap 95% CI |
+
+### 15.5 Deprecated（**别看 / 别讲**）
+
+| 文件 / 目录 | 状态 |
+|---|---|
+| `comparison_with_demo2v2/` | dev 分支已删除生成脚本（commit `601e2c6`）；目录里图是过时的，结论已不可信。**组会跳过**，长期可以 `rm -r` |
+| 老的 `figures/summary.txt`（在 `figures/` 直接下面而非各 run 子目录里）| 是 commit `ad12974` 修 path bug 之前的产物，现在 summary 写到 `figures/<run>/summary.txt`。老的可以 `rm` |
+
+### 15.6 不存在但你可能想找的图
+
+| 文件名想象 | 实际叫什么 / 在哪 |
+|---|---|
+| "R1 vs R2 in 一张图" | 单个 run 的 `03_forgetting_R1_vs_R2.png`（每个 run 都有自己的）|
+| "sequential vs shuffled in 一张图" | `comparison_runs/04_trajectories_with_seq_shading.png` |
+| "三点 PER_SEGMENT scaling" | `phase5_scylla_fit/06_scylla_per_segment_fit.png` |
+| "training accuracy curve" | 不直接画——`acc_len` 是替代指标；如果非要看 train acc 可以 `grep "acc=" log file` 自己绘 |
+| "loss curve" | 同上，trainer log 里 `grep "loss=" file` 自己 plot |
