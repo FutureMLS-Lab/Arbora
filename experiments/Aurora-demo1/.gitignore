@@ -1,19 +1,30 @@
+# Aurora-demo1 .gitignore
+#
+# Strategy: ignore ONLY the truly large / non-portable artifacts (Aurora
+# upstream source, ckpt blobs, multi-GB SGLang request logs, SLURM
+# stdout). Everything else — figures, summary.txt, traffic_timeline.csv,
+# run_meta.json, acc_len_per_step.tsv backups — is committable so the
+# results are visible from the repo (paper-ready, shareable, etc).
+
+# Aurora upstream source (cloned by setup_aurora.sh; pinned by commit hash)
 vendor/
+
+# Training outputs (each ckpt ~2GB, total ~100GB per run)
 checkpoints/
 init_drafts/
 init_drafts_train/
 baseline_train_*/
-results/
-figures/
+
+# SLURM stdout / stderr (often hundreds of MB, also captured into
+# `logs/aurora_<run_tag>_<jid>.log`. Once acc_len_per_step.tsv backups
+# are made, the raw log is no longer needed for analysis.)
 logs/
-*.log
-*.csv
-*.png
-*.jsonl
-!vendor/.gitkeep
-!checkpoints/.gitkeep
-!init_drafts/.gitkeep
-!init_drafts_train/.gitkeep
-!results/.gitkeep
-!figures/.gitkeep
-!logs/.gitkeep
+
+# SGLang per-request log at level=2: often >1GB per run. Everything
+# we need from it gets parsed into traffic_timeline.csv / live_trace.csv.
+# Keep the path file `sglang_log_path.txt` (it's tiny, points to the log
+# location).
+results/**/sglang.log
+
+# Keep .gitkeep stubs so empty placeholders survive
+!**/.gitkeep
