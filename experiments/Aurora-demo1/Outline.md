@@ -29,14 +29,14 @@ traffic 的分布。
 也可能在 revisit 时部分**恢复**（recovery）。这两个量与暴露顺序、单段数据量、
 domain 重叠度都有关系，但目前 spec dec 文献里**没有系统的量化**。
 
-**本工作的三个 research question**：
+**本工作的两个 research question**：
 
-1. **量化 forgetting**：online sequential 下，trainer 在 domain D 学到的
-   acceptance rate，切到其它 domain 后再切回 D 时丢多少？
-2. **量化 recovery**：第二次（甚至第 N 次）暴露 D 时，AL 能恢复甚至超过
-   第一次的 peak 吗？多大幅度？
-3. **能不能缓解**：通过 traffic shape 的设计（双暴露 / 锚定 domain）能不能
-   减轻 forgetting？
+1. **量化**：online sequential 下 cross-domain forgetting 和 re-exposure recovery
+   到底多严重？trainer 在 domain D 学到的 acceptance rate，切走再切回时丢多少、
+   再次暴露能恢复多少（甚至超过第一次的 peak 吗），第 N 次暴露的 dynamics
+   如何？建立可复用的测度。
+2. **如何缓解**：通过 traffic shape 设计（双暴露 / 锚定 domain）能不能减轻
+   forgetting？什么样的暴露策略给出最佳的 acceptance rate trajectory？
 
 ---
 
