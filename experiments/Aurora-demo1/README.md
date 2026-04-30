@@ -1039,15 +1039,23 @@ awk -F, '$2=="round1/code" {print $1, $2}' "$RUN/traffic_timeline.csv" | wc -l  
 #### 7.8.5 `analysis/al_segment_bins.py`：segment 内细粒度 AL 轨迹
 
 **作用**：把 per-step `acc_len_per_step.tsv` 在**每个 segment 内**做两种分桶（计数器在
-段切换时归零），输出 CSV + 一对 PNG。两种分桶**同时输出**到一份 CSV，`bin_kind` 列
+段切换时归零），输出 CSV + **一对** PNG。两种分桶**同时输出**到一份 CSV，`bin_kind` 列
 区分。
 
-- **百分位 bins**（`--bin-pct P`，默认 P=1 → 100 bins/segment）：bin 宽 = P% 段长。
-  跨段长度自动对齐（24K full vs 1K smoke 都是 100 bins/seg）。
-- **绝对 reqs bins**（`--bin-reqs N`，默认 N=1000 → 24 bins/seg @ full）：bin 宽 = N reqs。
-  绝对刻度，方便 "前 5K reqs 的 AL" 这类跨段对比。
+##### 为什么两套分桶
 
-**CLI**：
+两种分桶粒度回答**不同的问题**，不是冗余：
+
+| 模式 | bin 宽 | 跨段对齐方式 | full mode bin 数 | 适合看 |
+|---|---|---|---|---|
+| **`--bin-pct P`** | P% × 段长 | 百分位（与段长无关） | `100/P` 点/段（pct=1 → 100 点） | **段内 AL 形状演化**：50% 时是不是已经平稳？80% 后还在涨吗？跨 1K / 8K / 24K 段长度都对齐成 100 点 |
+| **`--bin-reqs N`** | N reqs | 绝对刻度 | `PER_SEG/N` 点/段（reqs=1000 → 24 点 @ 24K） | **跨段绝对刻度对比**：codetwice 第二次 code 在 reqs=1K 时的 AL 是不是高于第一次 code 在 reqs=1K 时？4round 第 4 次 math 在前 5K reqs 内是不是比第 1 次 math 学得更快？|
+
+CSV 用 `bin_kind` 列区分两套行，事后 pandas 直接 filter 任选其一。Smoke (PER_SEG=1K) 时
+两组图视觉上接近（pct=10 → 10 点 vs reqs=200 → 5 点，量级相当）；full (PER_SEG=24K)
+时差别拉开，两组图各看各的。
+
+##### CLI
 
 ```bash
 RUN=experiments/Aurora-demo1/results/phase6_codetwice_FINAL_<ts>
@@ -1062,24 +1070,45 @@ python experiments/Aurora-demo1/analysis/al_segment_bins.py \
 #   - figures/<run_tag>/al_segment_bins_reqs.png
 ```
 
-`--no-pct-bins` / `--no-reqs-bins` 各自关掉一类。两个 flag 独立。
+`--no-pct-bins` / `--no-reqs-bins` 各自关掉一类（独立 flag）。
 
-**图布局**（沿用 `plot_AL_vs_requests.py` 的 X 轴约定，**段不叠在一起**）：
+##### 图设计（与 `plot_AL_vs_requests.py` 同款 X 轴）
 
-- **x = 累计 reqs（K）** 0 → n_segs × PER_SEG，不是段内 within-seg reqs
-- **y = acc_len**，**baseline 在 y=0**（trainer-log floor，**不是** SGLang 的 1，
-  详见 §10.bis）；ylim 拉到 -7% 让 baseline 离 x 轴有视觉间距，否则两条线压在一起看不出来
-- **背景**：domain 色带（math/code/cs/fin/chat 5 色），同 domain 多次出现用渐变 alpha
-  （0.10 → 0.16 → 0.22 → 0.28）区分，顶部 label 用缩写（`cs` / `fin`）+ 上标占用次序
-  （`code¹`, `code²`, ...）—— 长名 `commonsense` 在 1K-wide smoke 段会和邻居重叠
-- **灰色 raw per-step**（细致 AL 层）覆盖每一步
-- **红色 binned mean 实线**：每段独立画线，**两端 anchor 到 segment 边界**（用第一/最后
-  bin 的均值延展到 x=seg_start / x=seg_end），中间 bin 中点带 markers。**无跨段连接器**——
-  段间的视觉 gap 就是 domain switch 信号。**不画 std 阴影**（raw gray 已经显示了散度，
-  红色 ±std 是冗余）
+- **x = 累计 reqs（K）** 0 → n_segs × PER_SEG。**段不叠在一起**，整个 run 横铺成一条
+  时间轴（同 reference figure）。
+- **y = acc_len**，ylim = `(0, ymax)`，**单一原点**（x 轴底就是 y=0，trainer-log floor，
+  详见 §10.bis）。y 轴 label 注明 `floor=0 = random init`，无显式 baseline 横线
+  （baseline 横线和 x 轴底叠在一起看着像"两个原点"）。
+- **背景**：domain 色带（math/code/cs/fin/chat 五色），同 domain 多次出现用**渐变 alpha**
+  （0.10 → 0.16 → 0.22 → 0.28）区分。顶部 label 用**缩写**（`cs` / `fin`）+ **上标计数**
+  （`code¹`, `code²`, `code³`, `code⁴`）—— 长名 `commonsense` 在 1K-wide smoke 段会重叠
+  邻居 label，缩写后不再有这个问题。
+- **灰色 raw per-step 散点**（**细致 AL 层**）覆盖每一个训练 step。Smoke 1K/段 ~125
+  step/段、full 24K/段 ~3000 step/段，全 step 都画。第一/最后一个 AL 值能从灰色层直接
+  读出。
+- **红色 binned mean 实线**：每段独立画线，只走**真实 bin 中点**。**不**水平延伸到 seg
+  边界（之前的 anchor 延伸看着像横向 shelf），**不**跨段连接（段间的视觉 gap 就是
+  domain switch 信号）。中点带空心圆 markers。**不画 ±std 阴影**（灰色 raw 层已经显示
+  per-step 散度，红色 std 阴影是冗余信息）。
 
-事后扩展（前/后 1% 单独对比、前 500 reqs、中段稳态等）属于"事后写新脚本"范畴：per-step
-tsv 在 cluster 本地保留，所有事后聚合**不需要重跑 GPU**。
+##### CSV 列结构
+
+```
+seg_idx, segment, bin_kind, bin_idx,
+bin_start_req, bin_end_req,
+bin_start_pct, bin_end_pct,
+n_steps, mean_AL, median_AL, std_AL, p10_AL, p90_AL
+```
+
+`bin_kind` 列示例：`pct_1` / `pct_10` / `reqs_200` / `reqs_1000` 等（用具体数值方便区分）。
+`bin_start_pct` / `bin_end_pct` 在 reqs 桶下也是按 `bin / per_seg * 100` 反算填齐的，
+不是 NaN，方便事后跨 bin_kind 对比。
+
+##### 事后扩展
+
+per-step tsv 在 cluster 本地保留（`results/<run>/acc_len_per_step.tsv`）。任何"前 1% /
+后 1%"、"前 500 reqs"、"中段稳态" 等自定义窗口都可以用 pandas 后处理 CSV 或者新写脚本
+重抽 tsv 实现，**不需要重跑 GPU**。
 
 #### 7.8.6 `analysis/forgetting_metrics_4round.py`：4 轮 forgetting 指标
 
