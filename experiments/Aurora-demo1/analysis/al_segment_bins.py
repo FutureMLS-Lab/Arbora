@@ -225,6 +225,8 @@ def plot_bins(
     # can read off "AL at the start/end of this domain" precisely instead of
     # eyeballing where the line should extrapolate to.
     #
+    # NO std band: the gray raw layer already shows per-step spread; a red
+    # ±std fill stacked on top would just be redundant noise.
     # NO connector across segment boundaries — the visible gap at each domain
     # switch IS the signal of the abrupt domain change.
     by_seg: dict[int, list[dict]] = defaultdict(list)
@@ -241,7 +243,6 @@ def plot_bins(
             for r in seg_rows
         ])
         ys_mid = np.array([r["mean_AL"] for r in seg_rows])
-        sd_mid = np.array([r["std_AL"] for r in seg_rows])
         # Anchor first/last bin at segment boundaries so the line covers [0, PER_SEG]
         # within-segment. The y at the anchor uses the first/last bin's mean —
         # i.e., the bin's value is interpreted as covering its full bin range.
@@ -249,12 +250,9 @@ def plot_bins(
         seg_end_x = (s + 1) * per_seg / 1000.0
         xs = np.concatenate([[seg_start_x], xs_mid, [seg_end_x]])
         ys = np.concatenate([[ys_mid[0]], ys_mid, [ys_mid[-1]]])
-        sd = np.concatenate([[sd_mid[0]], sd_mid, [sd_mid[-1]]])
 
         label = f"binned mean ({bin_kind_label})" if not line_label_used else None
         line_label_used = True
-        ax.fill_between(xs, np.maximum(ys - sd, 0.0), ys + sd,
-                        color="#c0392b", alpha=0.18, linewidth=0, zorder=3)
         ax.plot(xs, ys, color="#c0392b", linewidth=1.8, zorder=4, label=label)
         # Markers ONLY at real bin midpoints (not at the anchor extrapolations).
         ax.plot(xs_mid, ys_mid, "o", color="#c0392b", markersize=2.6,
@@ -264,6 +262,13 @@ def plot_bins(
     #     domain repeats (codetwice has 2× code; 4round_codereuse has 4×
     #     of every domain). Pure "code / code" is ambiguous; "code¹ / code²"
     #     reads at a glance.
+    #     For narrow bands (smoke 4round = 1K/seg), full names like
+    #     "commonsense" overflow neighbors. Abbreviate cs/fin so even 1K
+    #     bands stay legible without having to rotate.
+    DOMAIN_SHORT = {
+        "math": "math", "code": "code",
+        "commonsense": "cs", "finance": "fin", "chat": "chat",
+    }
     SUP = {0: "", 1: "¹", 2: "²", 3: "³", 4: "⁴", 5: "⁵"}
     domain_total = defaultdict(int)
     for seg_name, _, _ in segs:
@@ -274,7 +279,8 @@ def plot_bins(
         domain_seen[domain] += 1
         sup = SUP.get(domain_seen[domain], f"^{domain_seen[domain]}") if domain_total[domain] > 1 else ""
         x_mid = (i + 0.5) * per_seg / 1000.0
-        ax.text(x_mid, ymax * 0.97, f"{domain}{sup}",
+        short = DOMAIN_SHORT.get(domain, domain)
+        ax.text(x_mid, ymax * 0.97, f"{short}{sup}",
                 ha="center", va="top", fontsize=9, alpha=0.85,
                 fontweight="bold")
 
@@ -288,9 +294,13 @@ def plot_bins(
                zorder=1, label="random init baseline (trainer acc_len floor=0)")
 
     ax.set_xlabel("Requests served by SGLang (K)")
-    ax.set_ylabel("acc_len  (raw per-step + binned mean ±1 std)")
+    ax.set_ylabel("acc_len  (raw per-step + binned mean)")
     ax.set_xlim(0, total_K)
-    ax.set_ylim(0, ymax)
+    # Pull the y-axis bottom slightly below 0 so the random-init baseline at
+    # y=0 isn't fused with the x-axis spine — otherwise the dashed line is
+    # invisible. ~7% headroom gives the baseline visible breathing room
+    # without wasting much canvas.
+    ax.set_ylim(-0.07 * ymax, ymax)
     # One tick per segment boundary so ticks line up with the shading.
     tick_step = per_seg / 1000.0
     ax.set_xticks(np.arange(0, total_K + tick_step / 2, tick_step))

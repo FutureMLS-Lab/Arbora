@@ -35,6 +35,8 @@ training-serving 闭环，量化两个待研究的问题：
 | Phase 5：cross-PER_SEGMENT 三点 Scylla log-linear 拟合 | ✅ | **HOLDS：5/5 domain R²≥0.97，slope b ∈ [0.64, 1.26]——Scylla data-axis 推广到 online sequential**（详见 §12） |
 | Phase 6：snapshot bench wave（~50 snapshot × 5 eval × 2 rep = 500 cells）| ⏳ 待 | Phase 5 confirm 后；~3.3h |
 | Phase 7：analysis 出主图（live AL trace + frozen eval lines + baseline）| ⏳ 待 | Phase 6 done 后；~10 min |
+| Phase 6 (变体)：phase6_codetwice + phase6_4round_codereuse smoke | ✅ | smoke 通过——job 83487 codetwice 28 min / job 83488 4round 67 min；详见 §7.8 |
+| Phase 6 (变体) full + analysis（al_segment_bins.py / forgetting_metrics_4round.py）| ⏳ 待 | smoke 验证通过；full ~9-10h（codetwice）+ ~30h（4round）|
 
 ---
 
@@ -945,6 +947,182 @@ python experiments/Aurora-demo1/analysis/forgetting_metrics.py \
 
 ---
 
+### 7.8 Traffic-shape variations: phase6_codetwice + phase6_4round_codereuse（2026-04-30 起）
+
+**做什么**：在标准 `sequential_seed42`（10 段 = 2 round × 5 domain）之外，跑两个**新的
+traffic shape**，研究 domain 暴露顺序 / 重复策略对 forgetting 的影响。所有变化都封在
+新脚本里，不动 `_run_aurora_core.sh` 的 segment 循环（它已经形状无关）。
+
+#### 7.8.1 Research questions
+
+1. **`phase6_codetwice`（6 段）**：在 math 段之后**连续两次**跑同一份 `round1/code.jsonl`
+   （back-to-back）。问题：第二次 code 暴露能不能给后续的 commonsense / finance / chat
+   段买到 code domain 的 forgetting protection？相对标准 sequential（math → code → 4 个
+   non-code domain）的 baseline，"双暴露"是否产生更陡的 in-segment AL ramp 或更慢的
+   遗忘衰减？
+
+2. **`phase6_4round_codereuse`（20 段，4 round）**：把 code 锁死成"锚点"——
+   **每一轮**的 code slot 都读 `round1/code.jsonl`（同一份 prompts，4 次重复暴露）。其它
+   4 个 domain（math/cs/finance/chat）在 round1 / round2 prompt 路径之间交替，第 3/4 轮
+   重放第 1/2 轮的路径。问题：把 code 当不变锚点能不能让 R3/R4 的 cross-domain forgetting
+   特征显著区别于 standard sequential？多轮 code 重曝是不是给跨 domain 转移产生新效应？
+   （**Caveat**：code 4 次都是同一份 prompts，所以 `peak_code_R{r}` for r > 1 反映的是
+   **对同一组 prompts 的 saturation / over-fit**，**不是**对新 code 数据的泛化。
+   `forgetting_metrics_4round.py` 在 markdown 输出里把 anchor domain 拆出独立章节、
+   并把 code 从聚合 bootstrap CI 里排除。）
+
+#### 7.8.2 TRAFFIC_SEQ（精确字符串）
+
+```
+# phase6_codetwice (6 段)
+round1/math round1/code round1/code round1/commonsense round1/finance round1/chat
+
+# phase6_4round_codereuse (20 段)
+round1/math round1/code round1/commonsense round1/finance round1/chat \
+round2/math round1/code round2/commonsense round2/finance round2/chat \
+round1/math round1/code round1/commonsense round1/finance round1/chat \
+round2/math round1/code round2/commonsense round2/finance round2/chat
+```
+
+所有 code 槽都是 `round1/code`（不是 `round2/code`）。math/cs/finance/chat 在 round1/round2
+之间交替；R3/R4 是 R1/R2 路径级重放。
+
+#### 7.8.3 启动
+
+两个脚本拷自 `run_aurora_sequential.sh`，只改 `RUN_NAME` + `TRAFFIC_SEQ` + 头部注释。
+SBATCH 资源默认 72c / 1200G / 72h（同标准 sequential）。
+
+```bash
+# Smoke 验证（每个 ~30 min / 67 min）
+sbatch experiments/Aurora-demo1/run_phase6_codetwice.sh smoke 42
+sbatch experiments/Aurora-demo1/run_phase6_4round_codereuse.sh smoke 42
+
+# 全量训练（smoke 通过后）
+# codetwice: 6 × 24K = 144K req, ~9–10h
+# 4round_codereuse: 20 × 24K = 480K req, ~30h
+sbatch experiments/Aurora-demo1/run_phase6_codetwice.sh full 42
+sbatch experiments/Aurora-demo1/run_phase6_4round_codereuse.sh full 42
+```
+
+环境覆盖（PER_SEGMENT / SAVE_INTERVAL）和标准脚本一样：
+
+```bash
+# 改 PER_SEGMENT
+sbatch --export=ALL,PER_SEGMENT=8000,SAVE_INTERVAL=100 \
+    experiments/Aurora-demo1/run_phase6_codetwice.sh full 42
+```
+
+#### 7.8.4 已完成的 smoke run（2026-04-30）
+
+| Job | Shape | 节点 | 墙钟 | run_tag |
+|---|---|---|---|---|
+| 83487 | codetwice | gpuh2002 | ~28 min | `phase6_codetwice_smoke_seed42_83487` |
+| 83488 | 4round_codereuse | gpuh2002 | ~67 min | `phase6_4round_codereuse_smoke_seed42_83488` |
+
+验证（每段 1K req，每 segment 200–300 s）：
+
+```bash
+RUN=experiments/Aurora-demo1/results/phase6_codetwice_smoke_seed42_83487
+wc -l "$RUN/traffic_timeline.csv"   # 应为 7 = 1 header + 6 段
+cat "$RUN/traffic_timeline.csv"     # seg 1 / seg 2 都应该是 round1/code
+
+RUN=experiments/Aurora-demo1/results/phase6_4round_codereuse_smoke_seed42_83488
+wc -l "$RUN/traffic_timeline.csv"   # 应为 21 = 1 header + 20 段
+# 所有 code 行（segment 列 = round1/code）应该出现 4 次，分别在 seg 1/6/11/16
+awk -F, '$2=="round1/code" {print $1, $2}' "$RUN/traffic_timeline.csv" | wc -l   # 应为 4
+```
+
+`acc_len_per_step.tsv`：smoke 跑完前 `_run_aurora_core.sh` 还没合并 auto-extract patch，
+所以这两个 smoke run **要手动 grep 一次**（路径在 `results/<run>/trainer_log_path.txt`，
+2026-04-30 之后的所有 run 都自动产 tsv，详见 §7.3.4）。后续 full run 直接用就行。
+
+#### 7.8.5 `analysis/al_segment_bins.py`：segment 内细粒度 AL 轨迹
+
+**作用**：把 per-step `acc_len_per_step.tsv` 在**每个 segment 内**做两种分桶（计数器在
+段切换时归零），输出 CSV + 一对 PNG。两种分桶**同时输出**到一份 CSV，`bin_kind` 列
+区分。
+
+- **百分位 bins**（`--bin-pct P`，默认 P=1 → 100 bins/segment）：bin 宽 = P% 段长。
+  跨段长度自动对齐（24K full vs 1K smoke 都是 100 bins/seg）。
+- **绝对 reqs bins**（`--bin-reqs N`，默认 N=1000 → 24 bins/seg @ full）：bin 宽 = N reqs。
+  绝对刻度，方便 "前 5K reqs 的 AL" 这类跨段对比。
+
+**CLI**：
+
+```bash
+RUN=experiments/Aurora-demo1/results/phase6_codetwice_FINAL_<ts>
+python experiments/Aurora-demo1/analysis/al_segment_bins.py \
+    --results-dir $RUN \
+    --bin-pct 1 --bin-reqs 1000 \
+    --out-csv $RUN/al_segment_bins.csv \
+    --out-plot-prefix experiments/Aurora-demo1/figures/<run_tag>/al_segment_bins
+# 产出：
+#   - $RUN/al_segment_bins.csv             （pct + reqs 两套 bin 行 + bin_kind 列）
+#   - figures/<run_tag>/al_segment_bins_pct.png
+#   - figures/<run_tag>/al_segment_bins_reqs.png
+```
+
+`--no-pct-bins` / `--no-reqs-bins` 各自关掉一类。两个 flag 独立。
+
+**图布局**（沿用 `plot_AL_vs_requests.py` 的 X 轴约定，**段不叠在一起**）：
+
+- **x = 累计 reqs（K）** 0 → n_segs × PER_SEG，不是段内 within-seg reqs
+- **y = acc_len**，**baseline 在 y=0**（trainer-log floor，**不是** SGLang 的 1，
+  详见 §10.bis）；ylim 拉到 -7% 让 baseline 离 x 轴有视觉间距，否则两条线压在一起看不出来
+- **背景**：domain 色带（math/code/cs/fin/chat 5 色），同 domain 多次出现用渐变 alpha
+  （0.10 → 0.16 → 0.22 → 0.28）区分，顶部 label 用缩写（`cs` / `fin`）+ 上标占用次序
+  （`code¹`, `code²`, ...）—— 长名 `commonsense` 在 1K-wide smoke 段会和邻居重叠
+- **灰色 raw per-step**（细致 AL 层）覆盖每一步
+- **红色 binned mean 实线**：每段独立画线，**两端 anchor 到 segment 边界**（用第一/最后
+  bin 的均值延展到 x=seg_start / x=seg_end），中间 bin 中点带 markers。**无跨段连接器**——
+  段间的视觉 gap 就是 domain switch 信号。**不画 std 阴影**（raw gray 已经显示了散度，
+  红色 ±std 是冗余）
+
+事后扩展（前/后 1% 单独对比、前 500 reqs、中段稳态等）属于"事后写新脚本"范畴：per-step
+tsv 在 cluster 本地保留，所有事后聚合**不需要重跑 GPU**。
+
+#### 7.8.6 `analysis/forgetting_metrics_4round.py`：4 轮 forgetting 指标
+
+`forgetting_metrics.py` 的 4-round 版本。**不动**原 2-round 脚本。关键差异：
+
+- **按出现次数索引**：每个 segment 不是按 prompt-path 的 `round1/round2` 前缀分类，
+  而是按 timeline 里的**occurrence count**（第 N 次见到这个 domain）。所以一个 domain
+  在 4round_codereuse 里有 R=1, 2, 3, 4 四次出现，每次记 `peak_R{r}` / `end_R{r}` /
+  `return_R{r}`（R>1 时）。
+- **跨轮指标**：
+  - `forgetting_R1→Rr` = `peak_R1 − return_Rr`（r ∈ {2,3,4}）
+  - `recovery_Rr` = `peak_Rr − return_Rr`
+  - `cumulative_recovery` = `peak_R4 − return_R2`（多轮训练是不是还在涨）
+- **Anchor caveat**：`--anchor-domain code`（默认）从聚合 bootstrap CI 里排除，并在
+  markdown 单独章节列 code 的 saturation 数字（区别于 generalization）
+- **CLI 兼容**：`--frozen-csv / --timeline-csv / --baseline-static-csv / --out` 与 2-round
+  原脚本一致
+
+```bash
+python experiments/Aurora-demo1/analysis/forgetting_metrics_4round.py \
+    --frozen-csv results/.../frozen_eval_trajectory_phase6_4round_codereuse.csv \
+    --timeline-csv results/.../traffic_timeline.csv \
+    --out experiments/Aurora-demo1/figures/phase6_4round_codereuse_seed42_FINAL/forgetting_metrics_4round.md
+```
+
+#### 7.8.7 Snapshot bench scripts（等 full run 完成后再跑）
+
+每个 traffic shape 配一个独立的 bench 脚本（拷自 `snapshot_bench_wave.sh`，只改 glob
+和聚合输出 csv 名）：
+
+```bash
+sbatch experiments/Aurora-demo1/snapshot_bench_phase6_codetwice.sh
+# → results/frozen_eval_trajectory_phase6_codetwice.csv
+
+sbatch experiments/Aurora-demo1/snapshot_bench_phase6_4round_codereuse.sh
+# → results/frozen_eval_trajectory_phase6_4round_codereuse.csv
+```
+
+bench glob `phase6_<shape>_seed*` 自动跳 smoke run（smoke run_tag 是
+`phase6_<shape>_smoke_seed42_<jobid>`，没有 `_seed*_FINAL_*` 形态）。
+
+---
+
 ## 8. 主要交付物
 
 > **可见性**：figures/ 全 commit 到 git（GitHub 上点 `experiments/Aurora-demo1/figures/` 目录直接看）；results/ + logs/ 留 cluster 本地（见 §4 .gitignore 规则）。
@@ -960,16 +1138,22 @@ python experiments/Aurora-demo1/analysis/forgetting_metrics.py \
 | `figures/shuffled_seed42/01..05_*.png` + `summary.txt` | shuffled 24K run 同上 |
 | `figures/phase4_extreme_seed42_seed42/01..05_*.png` + `summary.txt` | PER_SEGMENT=1K 的 5 张图 |
 | `figures/phase4_mid_seed42_seed42/01..05_*.png` + `summary.txt` | PER_SEGMENT=8K（"1000\*8"）的 5 张图 |
+| `figures/phase6_codetwice_smoke/al_segment_bins_{pct,reqs}.png` | Phase 6（变体）codetwice smoke 的 segment 内细粒度 AL 轨迹（pct + reqs 两套分桶）—— smoke=1K/seg 数据有限，主要用来验脚本；full 跑出来才看曲线形状 |
+| `figures/phase6_4round_codereuse_smoke/al_segment_bins_{pct,reqs}.png` | Phase 6（变体）4round_codereuse smoke 同上，20 段每段 1K req |
 
 ### 8.2 仅 cluster 本地（gitignored）
 
 | 文件 | 内容 |
 |---|---|
 | `results/<run>/run_meta.json` | 复现元数据（git commit / sglang version / yaml dump / port allocation / traffic seq）|
-| `results/<run>/traffic_timeline.csv` | 10 个 segment 的 (start_unix, end_unix, exit_code, n_samples) |
-| `results/<run>_FINAL_*/acc_len_per_step.tsv` | trainer log 抽出的每步 timestamped acc/acc_len（~20MB/run，分析脚本输入） |
+| `results/<run>/traffic_timeline.csv` | 段数随 traffic shape 变（10 / 6 / 20 等）的 (start_unix, end_unix, exit_code, n_samples) |
+| `results/<run>/acc_len_per_step.tsv` | **2026-04-30 起自动抽**：trainer log 里每步 `acc=X, acc_len=Y` 的 timestamped tsv（~20MB/run，分析脚本输入），由 `_run_aurora_core.sh` cleanup 阶段 grep 出来；以前需要手动 grep（recipe 见 §7.3.4 fallback 段） |
+| `results/<run>/trainer_log_path.txt` | **2026-04-30 起**：deterministic trainer log 路径（`logs/aurora_<run_tag>_trainer.log`），分析脚本一锤定音的 trainer log pointer |
+| `results/<run>/sglang_log_path.txt` | 同上，但是 SGLang per-request log 路径（pointer 已存在多版） |
+| `results/<run>/al_segment_bins.csv` | （phase6 变体专用）`al_segment_bins.py` 的输出，pct + reqs 两套分桶合并写成单 CSV，`bin_kind` 列区分 |
 | `results/static_refs/static_refs.csv` | baseline draft × 5 eval 的 AL_mean（Phase 1 出的） |
-| `logs/aurora_<run_tag>_<jid>.log` | trainer 完整 log（每 run 几百 MB） |
+| `logs/aurora_<run_tag>_<jid>.log` | SBATCH log（orchestration 阶段，**没有** per-step `acc_len=` 行）|
+| `logs/aurora_<run_tag>_trainer.log` | **2026-04-30 起的确定性 trainer log**：Aurora 训练循环的真正 stderr/stdout 落点，per-step `acc=, acc_len=` 行就在这里。以前是 `qwen3_4b_external_with_draft_<TIMESTAMP>.log`，时间戳命名分析工具不好认 |
 | `results/<run>/sglang.log` | SGLang 请求级 log（log level=2，每 run 1+GB） |
 | `checkpoints/<run>/...` | trainer DCP ckpt（~50 个，每个 ~2GB，总 ~100GB） |
 
@@ -981,6 +1165,17 @@ python experiments/Aurora-demo1/analysis/forgetting_metrics.py \
 | `figures/forgetting_summary.md` | 每个 domain 的 (peak_round1, end_round1, return_round2, peak_round2, forgetting, recovery, vs_b1, vs_b2) 表 + 跨 domain bootstrap 95% CI |
 | `results/<run>/live_trace.csv` | 每个 request 的 (req_idx, t_unix, accept_length, output_tokens, prompt_tokens)，由 `tools/parse_sglang_log.py` 从 sglang.log 抽 |
 | `results/frozen_eval_trajectory.csv` | snapshot × eval × rep 的 AL_mean/AL_std，由 Phase 6 bench wave 输出 |
+
+### 8.4 待完成（Phase 6 traffic-shape variants full + analysis，§7.8）
+
+| 文件 | 内容 |
+|---|---|
+| `figures/phase6_codetwice_seed42_FINAL_<ts>/al_segment_bins_{pct,reqs}.png` | 6×24K full run 的两套分桶曲线（pct=1 → 100 bins/seg + reqs=1000 → 24 bins/seg），看 code 两次连续暴露的 in-segment AL ramp 是不是相对 sequential baseline 不同 |
+| `figures/phase6_4round_codereuse_seed42_FINAL_<ts>/al_segment_bins_{pct,reqs}.png` | 20×24K full run 同上；4 个 code 段叠在一起看 saturation 形状，4 次 math/cs/finance/chat 看 R3/R4 跨轮 forgetting/recovery |
+| `figures/phase6_4round_codereuse_seed42_FINAL_<ts>/forgetting_metrics_4round.md` | R1..R4 peak/end/return 表 + cross-round forgetting/recovery + code anchor saturation 单独章节 |
+| `results/<run>/al_segment_bins.csv` | 两套分桶合并的 CSV（pct + reqs，bin_kind 列区分），任意自定义"前 1% / 后 1% / 中段"提取直接 pandas 后处理 |
+| `results/frozen_eval_trajectory_phase6_codetwice.csv` | snapshot bench wave for codetwice run 的 AL × eval × snapshot 表 |
+| `results/frozen_eval_trajectory_phase6_4round_codereuse.csv` | 同上，4round_codereuse 版 |
 
 ---
 
@@ -1017,7 +1212,7 @@ trainer log 里的 `acc_len`（Aurora 源码叫 `simulated_acc_len`，[aurora/tr
 
 | 来源 | 公式 | 范围 | floor |
 |---|---|---|---|
-| **trainer log**（`grep 'acc_len=' aurora_<run>.log`）| `simulated_acc_len = Σ_{k=1..K} Π_{i=0..k-1} avg_acces[i]`，独立性假设下"从 pos 0 起期望连续命中数"，**不含 +1 bonus**。`avg_acces[i]` 是 batch 内 pos i 命中概率 | [0, K] | **0**（全 0 时）|
+| **trainer log**（2026-04-30 起 `results/<run>/acc_len_per_step.tsv` 自动抽好；trainer log 本体在 `logs/aurora_<run_tag>_trainer.log`）| `simulated_acc_len = Σ_{k=1..K} Π_{i=0..k-1} avg_acces[i]`，独立性假设下"从 pos 0 起期望连续命中数"，**不含 +1 bonus**。`avg_acces[i]` 是 batch 内 pos i 命中概率 | [0, K] | **0**（全 0 时）|
 | **SGLang 推理**（`spec_accept_length` in sglang.log）| 推理时每步实际 cumprod 连续命中数 + 1 bonus token，见 `specforge/modeling/draft/dflash.py:344-361` | [1, K+1] | **1**（base 保底 token）|
 
 K 在我们设置里是 5（`speculative_num_steps=5`）。所以 trainer acc_len 范围 [0, 5]、SGLang acc_len 范围 [1, 6]。
