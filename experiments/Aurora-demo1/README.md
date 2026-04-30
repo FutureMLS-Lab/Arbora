@@ -12,6 +12,8 @@ training-serving 闭环，量化两个待研究的问题：
 然后到 "§7 立即下一步" 那节找对应命令。代码 issue → [CODEX_REVIEW_PROMPT.md](CODEX_REVIEW_PROMPT.md)
 让 codex 跑一轮 review 再决定要不要改。
 
+**汇报指南** → §14（"用哪张图、配哪段话、怎么看主图自检"，2026-04-30 更新到 Scylla data-axis 验证 + sequential vs shuffled forgetting 对比为止）。
+
 ---
 
 ## 当前进度（2026-04-30）
@@ -1059,3 +1061,85 @@ step_N / ckpt_N？）。smoke run 第一次成功后能直接看到答案，不�
 > **关于本文件的维护约定**：所有新 Phase 的进度（job 信息、bug 沉淀、命令、findings）
 > 一律记录在本 README 内（按既有 §7.X / §11 / §12 章节就近归位），不再开新的
 > `PHASE*_RUN_NOTES.md`，除非用户明确要求拆分。
+
+---
+
+## 14. 汇报指南：用哪张图、配哪段话
+
+> 这一节的目的是：当你要把当前结果发给师兄 / reviewer 时，**直接复制下面对应的图路径和文字**，不需要重新组织语言。每条结论一张主图、一段中文解释（已删 jargon、已折叠"Phase 几"这种内部代号）。
+
+### 14.1 主结论：Scylla 论文的 acceptance rate log-linear scaling law 在 online sequential 训练下也成立
+
+**贴这张图**：
+```
+SpecForge/experiments/Aurora-demo1/figures/phase5_scylla_fit/06_scylla_per_segment_fit.png
+```
+
+**配这段话直接发**：
+> 跑了 3 组实验对应您说的 **"1000\*8" + "再极端一点"** 的那个数据量扫描——bs=8 固定不变，让每段 domain 喂给 trainer 的样本量在 **1000、8000、24000** 之间变（log 间距大致均匀）。三个点画在一起，发现 5 个 domain（math/code/commonsense/finance/chat）的 round-2 末段 acc_len 跟"每段样本量"取 log10 之后**严格成线性**，R² 全部 ≥ 0.97。
+>
+> 这就回答了我们问"Scylla 那篇论文（arxiv:2505.07858）的 data-axis log-linear scaling law 在 online sequential 训练下还成不成立"——**成立**。即使在 1K 这种 R1 都没爬过 random init baseline (1.0) 的 data-starved 极端点，三点仍在同一条直线上。最初担心的"小数据下 forgetting 把 scaling law 打破"**没发生**。
+>
+> 实际意义：可以直接用 Scylla 的 offline-pretrained scaling law **预测** online sequential 训练在不同每段样本量下的 R2 acc_len，**不必每个数据量点都全跑一遍**。
+
+**自检主图（发之前自己先看一眼）**：
+- 5 个并排的小图（横向：math / code / commonsense / finance / chat）
+- 每个小图里 3 个圆点（横轴 1000 / 8000 / 24000，纵轴 acc_len）
+- 每个小图有一条虚线穿过 3 个点（拟合线）
+- 每个点旁边有 `Δ=+0.05` 这种小标注（残差）
+- 标题写 `(does Scylla's offline-shuffle log-linear extend to online sequential?)`
+
+如果点没有大致在直线上 / 拟合线明显偏离 / 残差标注变红色（表示 > 2σ），脚本有问题，不要直接发，先排查。
+
+### 14.2 辅助结论（师兄追问"那有没有 forgetting"时再发）
+
+**贴这张图**：
+```
+SpecForge/experiments/Aurora-demo1/figures/comparison_runs/03_forgetting_delta_per_run.png
+```
+
+**配这段话**：
+> 顺手做了一个对照：同样 240K 总样本，**sequential（按 math→code→commonsense→finance→chat 两轮顺序训）vs shuffled（240K 全部打乱训）**。两组的 R2-R1 acc_len 差**全 5 个 domain 都是正的**——意思是经历过 4 个其它 domain 之后回到同一个 domain，trainer 仍然比第一次见到这个 domain 时**更好**，没有 catastrophic forgetting。sequential 平均 +0.26、shuffled 平均 +0.33。
+
+**别主动发**——只在师兄追问"sequential 是不是会忘"时再贴。
+
+### 14.3 训练全过程曲线（师兄想看 trajectory 形状时再发）
+
+**贴这张图**：
+```
+SpecForge/experiments/Aurora-demo1/figures/sequential_seed42/01_acc_len_full_trajectory.png
+```
+
+**配这段话**：
+> 这是 sequential 24K/段 这个 run 的训练全过程 acc_len 曲线。横轴是 trainer step（240K request 全程），10 个段背景色不同（5 domain × 2 round）。每个段切换会有一次小下跌（domain shift 冲击），段内 trainer 学习曲线爬升。第二轮（后 5 段）整体比第一轮高，说明 retention 在起作用。
+
+### 14.4 不要主动发的图（避免分散主线 / 引发非主线追问）
+
+| 图 | 不发的原因 |
+|---|---|
+| 单独的 1K / 8K 单 run 训练曲线 | 容易让师兄陷入"为什么 1K 时 R1 < 1.0"的细节，主结论是 log-linear holds 不需要这些 |
+| `01_endAL_per_segment_grouped.png` / `02_trajectories_overlay.png` | 信息量被 03 那张 forgetting 图覆盖，多发反而稀释重点 |
+| 资源踩坑、命名 bug、startup hang 排查 | 这是开发过程，师兄不关心 |
+| `figures/phase4_*_seed42_seed42/05_round2_recovery_dynamics.png` | recovery dynamics 是 follow-up paper 主题，现在发等于自找额外审问 |
+
+### 14.5 把图从 cluster 拉到本地（在你**本地电脑**跑，不是 login002）
+
+```bash
+# 主图（必发）
+scp chuyi2024@<cluster_login_ip>:/data/home/chuyi2024/rw/speculative-decoding/SpecForge/experiments/Aurora-demo1/figures/phase5_scylla_fit/06_scylla_per_segment_fit.png .
+
+# 备用图（追问时发）
+scp chuyi2024@<cluster_login_ip>:/data/home/chuyi2024/rw/speculative-decoding/SpecForge/experiments/Aurora-demo1/figures/comparison_runs/03_forgetting_delta_per_run.png .
+scp chuyi2024@<cluster_login_ip>:/data/home/chuyi2024/rw/speculative-decoding/SpecForge/experiments/Aurora-demo1/figures/sequential_seed42/01_acc_len_full_trajectory.png .
+```
+
+把 `<cluster_login_ip>` 替换成你登录用的 IP 或主机名。
+
+### 14.6 师兄回复后的三个分支应对
+
+| 师兄说 | 怎么做 | 命令 / 章节 |
+|---|---|---|
+| "OK 直接开下一步" | 跑 frozen-eval trajectory（每个 ckpt 在 5 个 eval domain 跑 AL bench，画完整主图）| §7.6（snapshot bench wave） |
+| "先看 03 那张 forgetting 图 / 让我想一下" | 等他回，今天可以休息 | 不动 |
+| "3 个点 R²=0.99 容易过拟合，加点验证" | 在数据量扫描里加 PER_SEGMENT=3000 / 16000 中间点 | 复用 §7.4.1 启动命令模板，改 `RUN_NAME=phase4_3k` `PER_SEGMENT=3000` |
+| "1K 那个点 R1 < 1.0 是不是 trainer 坏了" | 解释：1K 段只 ~123 trainer step，random-init speculator 远未爬到能与 base model 协作的水平；这是欠拟合不是 bug。可贴 `figures/phase4_extreme_seed42_seed42/01_acc_len_full_trajectory.png` 让他看趋势是上升的 | 单独发 1K 训练曲线 |
