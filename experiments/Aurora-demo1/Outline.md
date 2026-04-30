@@ -7,10 +7,9 @@
 
 **核心论点（thesis）**：把 EAGLE3 draft 训练从 offline shuffle 推到 online sequential
 （让 draft 跟 inference traffic 实时 finetune），会暴露**domain-shift forgetting**
-这一新问题。本工作 (1) 系统量化了 forgetting / recovery 的强度，(2) 验证了 Scylla
-log-linear data-axis 在 online sequential 下仍成立，(3) 设计两种 traffic shape
-（code 双暴露 / code 锚定）测能否事后缓解 forgetting，结果给出"vocab 不是瓶颈，
-capability 才是"的统一解释。
+这一新问题。本工作 (1) 系统量化了 cross-domain forgetting / recovery 的强度，
+(2) 设计两种 traffic shape 变体（code 双暴露 / code 锚定）测能否通过暴露策略
+缓解 forgetting，并给出"vocab 不是瓶颈，capability 才是"的统一解释。
 
 ---
 
@@ -30,15 +29,13 @@ traffic 的分布。
 也可能在 revisit 时部分**恢复**（recovery）。这两个量与暴露顺序、单段数据量、
 domain 重叠度都有关系，但目前 spec dec 文献里**没有系统的量化**。
 
-**本工作的四个 research question**：
+**本工作的三个 research question**：
 
 1. **量化 forgetting**：online sequential 下，trainer 在 domain D 学到的
    acceptance rate，切到其它 domain 后再切回 D 时丢多少？
 2. **量化 recovery**：第二次（甚至第 N 次）暴露 D 时，AL 能恢复甚至超过
    第一次的 peak 吗？多大幅度？
-3. **数据规模 scaling**：PER_SEGMENT（单段数据量）变化时，forgetting / 收敛
-   AL 是不是 log-linear 函数？这能否对接到 Scylla scaling laws (arxiv 2505.07858) 在 offline shuffle 下证明的 data-axis log-linear？
-4. **能不能缓解**：通过 traffic shape 的设计（双暴露 / 锚定 domain）能不能
+3. **能不能缓解**：通过 traffic shape 的设计（双暴露 / 锚定 domain）能不能
    减轻 forgetting？
 
 ---
@@ -52,10 +49,11 @@ domain 重叠度都有关系，但目前 spec dec 文献里**没有系统的量�
   HTTP callback 与 SGLang server 解耦——SGLang 每次 accept/reject 把 logit
   + draft tokens 推回 trainer，trainer 用一阶梯度更新 draft，每 N 步 dump
   一个 ckpt。SGLang 不重启，draft 通过共享 weight 持续生效。
-- **Scylla scaling laws** ([arxiv 2505.07858](https://arxiv.org/abs/2505.07858))：
-  offline shuffle pretrain 下，acceptance rate 是
-  (data, model size, decoding bs) 的 log-linear 函数。本工作把 data-axis
-  这一部分推到 online sequential 设置，验证它是否仍成立。
+- **Continual learning baseline**：经典 continual learning 文献研究 task
+  boundary 切换时的 catastrophic forgetting / replay buffer / EWC 等机制。
+  online speculator training 里没有显式 task boundary 概念，但 traffic 的
+  domain 切换在效果上类似——本工作把"forgetting"概念从 supervised classification
+  延伸到 spec dec 的 acceptance rate 这一信号上。
 
 ---
 
@@ -71,7 +69,7 @@ schedule"。
 | Baseline | 说明 | 用途 |
 |---|---|---|
 | **Offline shuffle** (`draft-demo2`) | 把 5 domain × 50K samples 打乱后 offline pretrain，按 domain 分别训 specialist 和 mixed | 跨 domain capability matrix；建立"vocab 不是瓶颈"的实证 |
-| **Online sequential** (`Aurora-demo1`) | trainer follow SGLang traffic，按固定顺序 (math→code→cs→fin→chat) × 2 round 暴露每个 domain | 观测 forgetting / recovery 动态；测 Scylla data-axis 在 online 下成立性 |
+| **Online sequential** (`Aurora-demo1`) | trainer follow SGLang traffic，按固定顺序 (math→code→cs→fin→chat) × 2 round 暴露每个 domain | 观测 cross-domain forgetting / recovery 动态；为 traffic-shape 缓解策略提供基线 |
 
 两组实验用**同一份** 5-domain × 50K data pool（segments 切片由
 `tools/build_traffic_segments.py` 一键生成 + 一份 baseline_round1 [120K] +
@@ -89,7 +87,7 @@ baseline_round1_2 [240K]）。
    成每位 token 的命中概率，offline 修复了 demo1 老脚本里 `train/acc_k` 的
    口径错位（详见 draft-demo2 README §1.4）。
 
-### 3.3 三种 traffic shape（实验设计变量）
+### 3.3 四种 traffic shape（实验设计变量）
 
 | Shape | 段数 | TRAFFIC_SEQ | 测什么 |
 |---|---|---|---|
@@ -97,7 +95,6 @@ baseline_round1_2 [240K]）。
 | **`shuffled`** (control) | 10 | 跟 sequential 同样 240K samples，但分段全部 5-domain 混合 | sequential vs shuffled 受控对比 |
 | **`phase6_codetwice`** | 6 | math, **code, code**, cs, fin, chat（双 code 来自同一 round1/code.jsonl） | back-to-back code re-exposure 给后续 non-code 段的 forgetting protection |
 | **`phase6_4round_codereuse`** | 20 | 4 轮 × 5 domain，每轮 code 锚 round1/code，其它 domain 在 round1/round2 间交替（R3/R4 是 R1/R2 路径级重放） | 把 code 当不变锚点，4 轮 dynamics |
-| **PER_SEGMENT scan** | 10 | 同 sequential，但 PER_SEGMENT ∈ {1K, 8K, 24K} | data-axis log-linear（Scylla extension） |
 
 ---
 
@@ -171,39 +168,18 @@ shuffled 把同样 240K samples 随机切成 10 个 cross-domain mixed segment�
 主图（cum_req X 轴，10 段背景色）：[figures/sequential_seed42/06_AL_vs_requests.png](figures/sequential_seed42/06_AL_vs_requests.png)
 跨 run 同图叠加：[figures/comparison_runs/04_same_image_overlay.png](figures/comparison_runs/04_same_image_overlay.png)
 
-### 4.4 Data-axis Scaling Law（Aurora-demo1 Phase 4 + 5）
-
-**实验设计**：把 sequential 的 PER_SEGMENT 拉成 log-spaced 三点
-{1K, 8K, 24K}（10 段不变），其他变量全 freeze。每点的 end-of-segment AL
-（取每段最后 15% 平稳期）作为 (PER_SEGMENT, AL_R1) / (PER_SEGMENT, AL_R2)
-两个数据点。
-
-| Run | PER_SEG | 总 req | Trainer steps/段 | save_int | Wall |
-|---|---|---|---|---|---|
-| phase4_extreme_seed42 | 1K | 10K | ~125 | 20 | 0.80h |
-| phase4_mid_seed42 | 8K | 80K | ~1000 | 100 | 3.72h |
-| sequential_seed42 (=24K) | 24K | 240K | ~3000 | 500 | 9.58h |
-
-每 domain 三点 log-linear 拟合 `AL = a + b · log10(PER_SEGMENT)`，结果：
-
-**5/5 domain 的 R² ≥ 0.97，slope b ∈ [0.64, 1.26]**——Scylla data-axis
-log-linear 在 online sequential 下**仍成立**。
-
-主图：[figures/phase5_scylla_fit/06_scylla_per_segment_fit.png](figures/phase5_scylla_fit/06_scylla_per_segment_fit.png)
-拟合数字 + verdict：[figures/phase5_scylla_fit/06_scylla_summary.txt](figures/phase5_scylla_fit/06_scylla_summary.txt)
-
-### 4.5 Traffic-shape Variations（Aurora-demo1 Phase 6）
+### 4.4 Traffic-shape Variations（Aurora-demo1 Phase 6）
 
 **两种新 shape，针对 forgetting 缓解 hypothesis**：
 
-#### 4.5.1 `phase6_codetwice` (6 段)
+#### 4.4.1 `phase6_codetwice` (6 段)
 
 `math, code, code, cs, fin, chat`，两个 code 段都读同一份 round1/code.jsonl。
 **hypothesis**：连续两次 code 暴露能否给后续 cs/fin/chat 段降低对 code 的
 catastrophic forgetting？相对 sequential 基线（math→code→cs→...），双暴露
 是否使 cs/fin/chat 段的 in-segment AL ramp 更陡或起点更高？
 
-#### 4.5.2 `phase6_4round_codereuse` (20 段)
+#### 4.4.2 `phase6_4round_codereuse` (20 段)
 
 4 轮 × 5 segment，**每轮的 code 都用同一份 round1/code.jsonl 锚定**；其它
 4 个 domain 在 round1/round2 jsonl 间交替（R3/R4 重放 R1/R2 prompt path）。
@@ -215,7 +191,7 @@ domain forgetting / recovery 显示出区别于标准 sequential 的特征？
 analysis 脚本 `forgetting_metrics_4round.py` 把 code 单独拆成 anchor caveat
 section，并默认从聚合 bootstrap CI 排除。
 
-#### 4.5.3 fine-grained AL trajectory tooling
+#### 4.4.3 fine-grained AL trajectory tooling
 
 新写的 `analysis/al_segment_bins.py` 把 per-step `acc_len_per_step.tsv` 在每段
 内做两种 binning（百分位 pct + 绝对 reqs），输出 CSV + 一对 PNG（pct / reqs
@@ -223,7 +199,7 @@ section，并默认从聚合 bootstrap CI 排除。
 新写 `forgetting_metrics_4round.py` 处理 occurrence-based round indexing
 （4round 中每个 domain 出现 4 次而 round1/round2 prefix 只有 2 个 unique 值）。
 
-#### 4.5.4 当前状态（2026-05-01）
+#### 4.4.4 当前状态（2026-05-01）
 
 | Job | Mode | Shape | 状态 | Wall (实测/预计) |
 |---|---|---|---|---|
@@ -294,30 +270,7 @@ Phase 6 (sequential bench wave) 跑完后这张 markdown 表会有具体数字�
 output 路径：[figures/forgetting_summary.md](figures/forgetting_summary.md)
 （待 snapshot bench wave 跑完）。
 
-### 5.4 Scylla Data-axis 在 Online 下仍成立
-
-三点 log-linear（PER_SEGMENT ∈ {1K, 8K, 24K}）：
-
-| Domain | a | b | R² |
-|---|---|---|---|
-| math | … | 0.64–1.26 范围 | **≥ 0.97** |
-| code | … | … | … |
-| commonsense | … | … | … |
-| finance | … | … | … |
-| chat | … | … | … |
-
-> 表格具体数字见 [figures/phase5_scylla_fit/06_scylla_summary.txt](figures/phase5_scylla_fit/06_scylla_summary.txt)；
-> 5/5 domain 的 R² 都 ≥ 0.97 是这一组实验的核心 finding。
-
-**意义**：Scylla 在 offline shuffle 下提出的 data-axis log-linear law，
-经此实验**推广到 online sequential**——同样的"数据量翻倍带来固定 AL 增益"
-关系成立。结合 §5.1 的 capability bottleneck 解释，可以推断：online
-sequential 下 forgetting 在 small PER_SEG 时主导（R1 没收敛 → R2 不是
-"recovery" 而是"再学一遍"）；large PER_SEG 时 Scylla data-axis 主导。
-
-主图：[figures/phase5_scylla_fit/06_scylla_per_segment_fit.png](figures/phase5_scylla_fit/06_scylla_per_segment_fit.png)
-
-### 5.5 Traffic-shape Variations（pending phase6 full）
+### 5.4 Traffic-shape Variations（pending phase6 full）
 
 **hypothesis 待验**：
 
@@ -340,24 +293,19 @@ phase6 full（jobs 83541 + 83542）跑完后将有：
 
 ### 6.1 对实践的启示
 
-1. **online speculator training 是可行的**——sequential 不输 shuffled，且
-   data-axis log-linear 仍成立。把 spec dec draft 训放进 serving loop，能持
-   续追上 traffic 分布。
+1. **online speculator training 是可行的**——sequential 不输 shuffled。
+   把 spec dec draft 训放进 serving loop，能持续追上 traffic 分布。
 2. **vocab 是死路**——既然 EAGLE3 32K vocab 已经 cover ~99.5% test token，
    后续 domain-aware 优化应该把精力放在 capability 上（数据混比、replay
    buffer、anchored re-exposure 等），而不是再搞 vocab。
-3. **小 PER_SEGMENT 是危险区**——R1 没收敛 → R2 不是 recovery 而是 "再学
-   一遍"，data-axis log-linear 的 b 衰减会被 forgetting 反向拉。生产部署
-   建议 PER_SEGMENT ≥ 5K（或等价的 trainer step / serving rate）。
-4. **anchor domain 的 saturation effect 是个独立 phenomenon**——4round 中
+3. **anchor domain 的 saturation effect 是个独立 phenomenon**——4round 中
    的 code 锚点 4 次都是同一份 prompts，per-prompt acceptance 会 saturate；
    这跟 cross-domain generalization 是两件事，分析时必须拆开。
 
 ### 6.2 Limitations
 
 - **single target/draft architecture**：只跑了 Qwen3-4B + EAGLE3 K=5 一种
-  组合，未做 model-axis scan。Scylla 文里 model size + decoding bs 两轴未
-  在 online 下验证。
+  组合，未做 model-axis scan。
 - **5 domain pool**：onlinesd registry 的 5 域不一定 represent 真实 traffic
   分布；real-world 域更多更杂。
 - **single-seed**：每条 traffic shape 跑了 seed=42 单点；seed=43 的 sequential
@@ -369,12 +317,13 @@ phase6 full（jobs 83541 + 83542）跑完后将有：
 
 ### 6.3 Future work
 
-- 加更多 PER_SEGMENT 点（3K, 16K）补全 log-linear 曲线
 - 跨 seed 跑出 sequential / shuffled / codetwice / 4round 的 bootstrap CI
 - 加 replay buffer / EWC / lwf 等经典 continual learning baseline
+  与 traffic-shape 缓解策略做对比
 - 把锚点从 code 推广到任意 domain，看是否所有 domain 的"4 次重曝"都展示同款
   saturation
-- 用真实 production traffic（非 controlled 5-domain pool）重做实验
+- 用真实 production traffic（非 controlled 5-domain pool）重做实验，看
+  forgetting 强度 / 缓解策略效果是否泛化
 
 ---
 
@@ -382,16 +331,14 @@ phase6 full（jobs 83541 + 83542）跑完后将有：
 
 本工作把 EAGLE3 speculative decoding 的 draft 训练从 offline shuffle 推到
 online sequential，**首次系统量化了 cross-domain forgetting / recovery
-动态**，并验证了 Scylla data-axis log-linear scaling 在 online 设置下仍成立
-（5/5 domain R² ≥ 0.97）。配套的 controlled-comparison 工程（同数据量、
-同架构、同 spec config 下做 sequential vs shuffled vs phase6 traffic-shape
-变体）让任何 forgetting 数字都可以直接归因。`forgetting_metrics_4round.py`
-+ `al_segment_bins.py` 两个 analysis 工具把"per-segment AL 形状"和
-"cross-round forgetting/recovery"两组指标做成可复用的 pipeline，给后续
-research 提供 ready-to-use 测度。
+动态**。配套的 controlled-comparison 工程（同数据量、同架构、同 spec config
+下做 sequential vs shuffled vs phase6 traffic-shape 变体）让任何 forgetting
+数字都可以直接归因。`forgetting_metrics_4round.py` + `al_segment_bins.py`
+两个 analysis 工具把"per-segment AL 形状"和"cross-round forgetting/recovery"
+两组指标做成可复用的 pipeline，给后续 research 提供 ready-to-use 测度。
 
 具体的 phase6 traffic-shape 验证（codetwice / 4round_codereuse）在 full run
-跑完后补 §5.5 与 §6 结论。
+跑完后补 §5.4 与 §6 结论。
 
 ---
 
@@ -404,7 +351,6 @@ research 提供 ready-to-use 测度。
 - SpecDec：Leviathan et al., "Fast Inference from Transformers via Speculative
   Decoding", ICML 2023. (arxiv 2211.17192)
 - Aurora online speculator：togethercomputer/aurora (arxiv 2602.06932)
-- Scylla scaling laws："Scaling Laws for Speculative Decoding" (arxiv 2505.07858)
 - Continual learning：Kirkpatrick et al., "Overcoming catastrophic forgetting
   in neural networks", PNAS 2017. (EWC)
 - SpecBench / SpecForge tooling：sgl-project/SpecForge
@@ -425,8 +371,8 @@ research 提供 ready-to-use 测度。
 | Fig 3 | `../draft-demo2/figures_v1/per_token_accept_rate.png` | per-token α_k 主图（修复 demo1 acc_k bug） |
 | Fig 4 | `figures/sequential_seed42/06_AL_vs_requests.png` | online sequential 240K req trajectory（10 段 + R2 begin 分隔） |
 | Fig 5 | `figures/comparison_runs/04_same_image_overlay.png` | sequential vs shuffled 同图叠加 |
-| Fig 6 | `figures/phase5_scylla_fit/06_scylla_per_segment_fit.png` | 5×3 panel data-axis log-linear fit（Scylla extension） |
-| Fig 7 | `figures/phase6_4round_codereuse_seed42_FINAL_<ts>/al_segment_bins_pct.png` | 4round full per-segment AL trajectory（待 phase6 full 完成）|
+| Fig 6 | `figures/phase6_4round_codereuse_seed42_FINAL_<ts>/al_segment_bins_pct.png` | 4round full per-segment AL trajectory（待 phase6 full 完成）|
+| Fig 7 | `figures/phase6_codetwice_seed42_FINAL_<ts>/al_segment_bins_pct.png` | codetwice full per-segment AL trajectory（待 phase6 full 完成）|
 
 ### A.2 备用 / 选入图
 
@@ -434,8 +380,7 @@ research 提供 ready-to-use 测度。
 - vocab coverage matrix：`../draft-demo2/figures_v1/vocab_coverage_matrix.png`
 - mix_no_math 行：`../draft-demo2/figures_mix_no_math/matrix.png`
 - shuffled 主图：`figures/shuffled_seed42/06_AL_vs_requests.png`
-- phase4_extreme / phase4_mid 单 run：`figures/phase4_extreme_seed42_seed42/06_AL_vs_requests.png` / `figures/phase4_mid_seed42_seed42/06_AL_vs_requests.png`
-- phase6 codetwice full：`figures/phase6_codetwice_seed42_FINAL_<ts>/al_segment_bins_{pct,reqs}.png`（待）
+- phase6 codetwice / 4round 备用版本（reqs bins）：`figures/phase6_<shape>_seed42_FINAL_<ts>/al_segment_bins_reqs.png`（待）
 
 ### A.3 必入表
 
@@ -443,9 +388,8 @@ research 提供 ready-to-use 测度。
 |---|---|---|
 | Table 1 | `../draft-demo2/figures_v1/matrix.csv` | 6×5 / 7×5 accept_length 数字 |
 | Table 2 | `../draft-demo2/figures_v1/per_token_accept_rate.csv` | 5 domain × {1..5} 位置 α_k |
-| Table 3 | `figures/phase5_scylla_fit/06_scylla_summary.txt` | 5 domain × (a, b, R²) log-linear fit |
-| Table 4 | `figures/forgetting_summary.md`（pending） | sequential domain × (peak_R1, end_R1, return_R2, peak_R2, forgetting, recovery) |
-| Table 5 | `figures/phase6_4round_codereuse_seed42_FINAL_<ts>/forgetting_metrics_4round.md`（pending） | 4round R1..R4 的 peak/end/return + cross-round forgetting/recovery + code anchor caveat 单独段 |
+| Table 3 | `figures/forgetting_summary.md`（pending） | sequential domain × (peak_R1, end_R1, return_R2, peak_R2, forgetting, recovery) |
+| Table 4 | `figures/phase6_4round_codereuse_seed42_FINAL_<ts>/forgetting_metrics_4round.md`（pending） | 4round R1..R4 的 peak/end/return + cross-round forgetting/recovery + code anchor caveat 单独段 |
 
 ### A.4 关键 commit refs（reproducibility）
 
