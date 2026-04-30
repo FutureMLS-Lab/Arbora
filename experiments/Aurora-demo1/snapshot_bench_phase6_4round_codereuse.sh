@@ -6,7 +6,7 @@
 #SBATCH --gres=gpu:8
 #SBATCH --cpus-per-task=192
 #SBATCH --mem=1900G
-#SBATCH --time=08:00:00
+#SBATCH --time=16:00:00
 #SBATCH --output=experiments/Aurora-demo1/logs/snapshot_bench_phase6_4round_codereuse_%j.log
 #SBATCH --error=experiments/Aurora-demo1/logs/snapshot_bench_phase6_4round_codereuse_%j.log
 
@@ -18,8 +18,14 @@
 # pattern, e.g., iter_500/, depends on version).
 #
 # Cell = (run_tag, iter_subdir, eval_domain, rep).
-#   ~100 snapshots × 5 evals × 2 reps = 1000 cells per run (4-round → more snapshots).
-#   8-GPU wave: 1000/8 ≈ 125 waves × ~3min ≈ 6.5h — fits within 8h.
+# At default save_interval=500 + 20 segments × 3000 train steps/seg = 60000
+# total steps → 120 ckpts × 5 evals × 2 reps = 1200 cells per run.
+#   8-GPU wave: 1200/8 = 150 waves × ~3min = ~7.5h
+# 16h SBATCH wall (vs codetwice's 8h) covers slow-cell variance — bench cells
+# can spike if SGLang startup hits port contention or CUDA mem pressure;
+# the canonical sequential bench (500 cells → 3.2h, 8h limit) was already
+# borderline at 60% of budget. 4round at 1200 cells doubles that, so 8h
+# would put us over the limit on a bad day. 16h is conservative but cheap.
 
 set -euo pipefail
 

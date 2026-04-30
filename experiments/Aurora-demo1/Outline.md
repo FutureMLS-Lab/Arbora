@@ -1,0 +1,401 @@
+# Paper Outline: Domain-shift Forgetting in Online Speculative Decoding
+
+> **Status**：本大纲基于已完成实验 + 当前在跑的 phase6 full run 撰写。phase6
+> full 结果（4round_codereuse / codetwice on h2002，预计 +30h / +40h 完工）出来后
+> §5.5 / §6 会再补。设计目标"越概括越好"——把 motivation / idea / 实验结果三件
+> 事讲清楚就够，技术细节让 README 兜底。
+
+**核心论点（thesis）**：把 EAGLE3 draft 训练从 offline shuffle 推到 online sequential
+（让 draft 跟 inference traffic 实时 finetune），会暴露**domain-shift forgetting**
+这一新问题。本工作 (1) 系统量化了 cross-domain forgetting / recovery 的强度，
+(2) 设计两种 traffic shape 变体（code 双暴露 / code 锚定）测能否通过暴露策略
+缓解 forgetting，并给出"vocab 不是瓶颈，capability 才是"的统一解释。
+
+---
+
+## 1. Motivation
+
+**从 offline pretrain 到 online finetune**。EAGLE3 / Medusa / SpecDec 这类
+speculative decoding 方法的标准训练 pipeline 是 *offline*：拿一份固定的
+pretrain corpus 把 draft model 训到收敛，部署后 freeze 不再更新。Aurora
+(Together AI) 把这条 pipeline 推到 *online*：让 draft 跟着 SGLang serving
+的 accept/reject 反馈做**实时 finetune**，理论上能让 draft 持续追上真实
+traffic 的分布。
+
+**新问题**：真实 inference traffic 不是 i.i.d.，而是
+**domain-mixed 且 non-stationary**——某个时段全是 code completion，下一时段
+切到 math reasoning，再切到 chat。在这种 sequential domain shift 下，draft
+在新 domain 学的时候会丢失旧 domain 的能力（**catastrophic forgetting**），
+也可能在 revisit 时部分**恢复**（recovery）。这两个量与暴露顺序、单段数据量、
+domain 重叠度都有关系，但目前 spec dec 文献里**没有系统的量化**。
+
+**本工作的两个 research question**：
+
+1. **量化**：online sequential 下 cross-domain forgetting 和 re-exposure recovery
+   到底多严重？trainer 在 domain D 学到的 acceptance rate，切走再切回时丢多少、
+   再次暴露能恢复多少（甚至超过第一次的 peak 吗），第 N 次暴露的 dynamics
+   如何？建立可复用的测度。
+2. **如何缓解**：通过 traffic shape 设计（双暴露 / 锚定 domain）能不能减轻
+   forgetting？什么样的暴露策略给出最佳的 acceptance rate trajectory？
+
+---
+
+## 2. Background
+
+- **EAGLE3** (Li et al. 2024) speculative decoding：target 模型每步生成 K 个
+  draft token，用 tree attention 一次性 verify，accept 长度 K' ≤ K（含 +1
+  bonus，sglang 端 floor=1；trainer 端 floor=0，详见 Aurora-demo1 README §10.bis）。
+- **Aurora online speculator training** (`togethercomputer/aurora`)：trainer 进程通过
+  HTTP callback 与 SGLang server 解耦——SGLang 每次 accept/reject 把 logit
+  + draft tokens 推回 trainer，trainer 用一阶梯度更新 draft，每 N 步 dump
+  一个 ckpt。SGLang 不重启，draft 通过共享 weight 持续生效。
+- **Continual learning baseline**：经典 continual learning 文献研究 task
+  boundary 切换时的 catastrophic forgetting / replay buffer / EWC 等机制。
+  online speculator training 里没有显式 task boundary 概念，但 traffic 的
+  domain 切换在效果上类似——本工作把"forgetting"概念从 supervised classification
+  延伸到 spec dec 的 acceptance rate 这一信号上。
+
+---
+
+## 3. Idea / Design Approach
+
+**核心设计选择**：用**严格受控**的 5-domain pool（math / code / commonsense /
+finance / chat，每域 ~50K samples，来自 onlinesd registry）做 controlled study。
+受控意味着 *vocab、模型、spec config、总数据量都对齐*，唯一变量是"训练
+schedule"。
+
+### 3.1 两类基线 baseline
+
+| Baseline | 说明 | 用途 |
+|---|---|---|
+| **Offline shuffle** (`draft-demo2`) | 把 5 domain × 50K samples 打乱后 offline pretrain，按 domain 分别训 specialist 和 mixed | 跨 domain capability matrix；建立"vocab 不是瓶颈"的实证 |
+| **Online sequential** (`Aurora-demo1`) | trainer follow SGLang traffic，按固定顺序 (math→code→cs→fin→chat) × 2 round 暴露每个 domain | 观测 cross-domain forgetting / recovery 动态；为 traffic-shape 缓解策略提供基线 |
+
+两组实验用**同一份** 5-domain × 50K data pool（segments 切片由
+`tools/build_traffic_segments.py` 一键生成 + 一份 baseline_round1 [120K] +
+baseline_round1_2 [240K]）。
+
+### 3.2 三类 metric
+
+1. **Live AL trace**：trainer 自身看到的 per-step `acc_len`（aurora 源码叫
+   `simulated_acc_len`，floor 0），SGLang 抽 per-request `accept_length`
+   （floor 1，含 +1 bonus）；两者差一详见 README §10.bis。
+2. **Frozen-eval AL matrix**：snapshot bench wave 把每个 ckpt 在 5 个
+   eval domain（每域 200–400 prompt，2 reps）上重新跑 AL，得到 ckpt × eval
+   × rep 三维 cube。
+3. **Per-token α_k**（`per_token_accept_rate`）：cumulative accept_length 拆
+   成每位 token 的命中概率，offline 修复了 demo1 老脚本里 `train/acc_k` 的
+   口径错位（详见 draft-demo2 README §1.4）。
+
+### 3.3 四种 traffic shape（实验设计变量）
+
+| Shape | 段数 | TRAFFIC_SEQ | 测什么 |
+|---|---|---|---|
+| **`sequential`** (canonical) | 10 | 2 round × 5 domain，path 全用 round1/round2 各自的 24K | catastrophic forgetting × recovery 基本量 |
+| **`shuffled`** (control) | 10 | 跟 sequential 同样 240K samples，但分段全部 5-domain 混合 | sequential vs shuffled 受控对比 |
+| **`phase6_codetwice`** | 6 | math, **code, code**, cs, fin, chat（双 code 来自同一 round1/code.jsonl） | back-to-back code re-exposure 给后续 non-code 段的 forgetting protection |
+| **`phase6_4round_codereuse`** | 20 | 4 轮 × 5 domain，每轮 code 锚 round1/code，其它 domain 在 round1/round2 间交替（R3/R4 是 R1/R2 路径级重放） | 把 code 当不变锚点，4 轮 dynamics |
+
+---
+
+## 4. Experiments
+
+### 4.1 Setup
+
+- **Target / Draft 架构**：Qwen3-4B target + EAGLE3 draft（`speculative_num_steps=5`,
+  `speculative_eagle_topk=1`, `speculative_num_draft_tokens=6`，所有 phase 一致）
+- **数据**：5 domain × ~50K samples (onlinesd registry, jsonl)；切成
+  segments 用 `tools/build_traffic_segments.py --segments 2 --per-segment 24000`
+  得到 round1/round2 各 5×24K
+- **基线 drafts**：`baseline_round1` (120K shuffled，5 epoch) +
+  `baseline_round1_2` (240K shuffled，8 epoch) 作为静态参考
+- **Infra**：SLURM h200 partition (gpuh2001 / gpuh2002)，每节点 8 × H200，
+  每 run --gres=gpu:8 --cpus-per-task=72 --mem=1200G --time=72:00:00
+- **Reproducibility**：seed=42 全局；`run_meta.json` 记录 git commit /
+  sglang version / yaml dump / port allocation / TRAFFIC_SEQ；详见
+  Aurora-demo1 README §4–§5
+
+### 4.2 Offline Cross-domain Matrix（draft-demo2）
+
+**实验设计**：训 6 个 specialist（5 个 domain + 1 个 mixed）+ 1 个 ablation
+（`mix_no_math` = 不含 math 的 mixed），每个 specialist 在 5 个 eval domain 上 bench
+acceptance length。最终矩阵 7 × 5 = 35 cells。
+
+**两个版本**：
+- **v1**（per-run vocab）：每个 specialist 自训自己的 32K vocab
+- **v2**（shared vocab）：所有 specialist 共用 mixed-derived shared vocab，
+  消除 vocab 这一变量
+- 加上 `mix_no_math` ablation 论证"mixed 在 math 上的优势主要靠 math 数据本身"
+
+**关键产物**（`../draft-demo2/figures_v1/` + `figures_v2/` + `figures_mix_no_math/`）：
+
+![Accept-length matrix v1](../draft-demo2/figures_v1/matrix.png)
+- 6×5 accept_length matrix（v1）
+- specialist diag vs off-diag bar：[../draft-demo2/figures_v1/diag_vs_offdiag.png](../draft-demo2/figures_v1/diag_vs_offdiag.png)
+- specialist 不对称热力图 `M[A→B]−M[B→A]`：[../draft-demo2/figures_v1/asymmetry.png](../draft-demo2/figures_v1/asymmetry.png)
+- per-token α_k 主图（修复 demo1 acc_k 错位）：[../draft-demo2/figures_v1/per_token_accept_rate.png](../draft-demo2/figures_v1/per_token_accept_rate.png)
+- vocab coverage matrix：[../draft-demo2/figures_v1/vocab_coverage_matrix.png](../draft-demo2/figures_v1/vocab_coverage_matrix.png)
+
+**核心 insight**（draft-demo2 README §⭐）：
+1. **EAGLE3 32K draft vocab 不是 distribution shift 的瓶颈**——即使训练集完全
+   不含某 domain，top-32K 仍 cover 测试 token 的 99%+
+2. **真正瓶颈是 capability**——specialist 没见过其它 domain 的 token 序列模式
+3. **多域混合 generalization 极弱**（`mix_no_math` ablation 证）：mixed 在 math 上
+   领先 95% 来自 math 数据本身，5% 来自多域混合
+4. **"靠继续 train 摆脱 vocab 问题"成立**：vocab 既不是瓶颈，后续 domain-aware
+   data-mix 消融可直接变数据，不用担心 vocab 混杂
+
+这一节为 demo1 online 部分**铺平**了一个关键假设：online sequential 下观测到的
+domain shift forgetting 现象不归因于 vocab（vocab 本就 cover 住），归因于
+capability 学习/遗忘动态。
+
+### 4.3 Online Sequential vs Offline Shuffle（Aurora-demo1 Phase 3）
+
+**配对设计**：两个 run 用**完全相同**的 240K samples 池，spec config 一致，
+seed=42 一致；唯一区别——sequential 按
+`round1/{math,code,cs,fin,chat} → round2/{math,code,cs,fin,chat}` 分段；
+shuffled 把同样 240K samples 随机切成 10 个 cross-domain mixed segment。
+
+| Run | Job | Wall | R1 mean | R2 mean | Δ |
+|---|---|---|---|---|---|
+| sequential_seed42 | 81622 / gpuh2001 | 9.58h | 2.13 | 2.40 | +0.26 |
+| shuffled_seed42 | 82186 / gpuh2002 | 10.12h | 1.91 | 2.24 | +0.33 |
+
+**配套图**：
+
+![Sequential AL trajectory across 240K reqs](figures/sequential_seed42/06_AL_vs_requests.png)
+
+主图（cum_req X 轴，10 段背景色）：[figures/sequential_seed42/06_AL_vs_requests.png](figures/sequential_seed42/06_AL_vs_requests.png)
+跨 run 同图叠加：[figures/comparison_runs/04_same_image_overlay.png](figures/comparison_runs/04_same_image_overlay.png)
+
+### 4.4 Traffic-shape Variations（Aurora-demo1 Phase 6）
+
+**两种新 shape，针对 forgetting 缓解 hypothesis**：
+
+#### 4.4.1 `phase6_codetwice` (6 段)
+
+`math, code, code, cs, fin, chat`，两个 code 段都读同一份 round1/code.jsonl。
+**hypothesis**：连续两次 code 暴露能否给后续 cs/fin/chat 段降低对 code 的
+catastrophic forgetting？相对 sequential 基线（math→code→cs→...），双暴露
+是否使 cs/fin/chat 段的 in-segment AL ramp 更陡或起点更高？
+
+#### 4.4.2 `phase6_4round_codereuse` (20 段)
+
+4 轮 × 5 segment，**每轮的 code 都用同一份 round1/code.jsonl 锚定**；其它
+4 个 domain 在 round1/round2 jsonl 间交替（R3/R4 重放 R1/R2 prompt path）。
+**hypothesis**：把 code 当作"不变锚点"让其它 domain 围着它转，能否让 4 轮跨
+domain forgetting / recovery 显示出区别于标准 sequential 的特征？
+
+**Caveat**：code 4 次都是同一份 prompts，所以 `peak_code_R{r}` for r > 1 是对
+**同一组 prompt** 的 saturation / over-fit，不是对新 code 数据的 generalization。
+analysis 脚本 `forgetting_metrics_4round.py` 把 code 单独拆成 anchor caveat
+section，并默认从聚合 bootstrap CI 排除。
+
+#### 4.4.3 fine-grained AL trajectory tooling
+
+新写的 `analysis/al_segment_bins.py` 把 per-step `acc_len_per_step.tsv` 在每段
+内做两种 binning（百分位 pct + 绝对 reqs），输出 CSV + 一对 PNG（pct / reqs
+两套），全程同 cumulative-x 轴铺开 20 段（4round）/ 6 段（codetwice）。配套
+新写 `forgetting_metrics_4round.py` 处理 occurrence-based round indexing
+（4round 中每个 domain 出现 4 次而 round1/round2 prefix 只有 2 个 unique 值）。
+
+#### 4.4.4 当前状态（2026-05-01）
+
+| Job | Mode | Shape | 状态 | Wall (实测/预计) |
+|---|---|---|---|---|
+| 83487 | smoke | codetwice | ✅ done | ~28 min |
+| 83488 | smoke | 4round_codereuse | ✅ done | ~67 min |
+| 83541 | full | 4round_codereuse | 🔄 running on gpuh2002 | ~30h 预计 |
+| 83542 | full | codetwice | 🔄 PD（等 h2002）| ~10h 预计 |
+
+smoke 的 al_segment_bins 图（验证脚本 + design）：
+
+![Codetwice smoke pct bins](figures/phase6_codetwice_smoke/al_segment_bins_pct.png)
+![4round smoke pct bins](figures/phase6_4round_codereuse_smoke/al_segment_bins_pct.png)
+
+完整路径：
+- [figures/phase6_codetwice_smoke/al_segment_bins_pct.png](figures/phase6_codetwice_smoke/al_segment_bins_pct.png)
+- [figures/phase6_codetwice_smoke/al_segment_bins_reqs.png](figures/phase6_codetwice_smoke/al_segment_bins_reqs.png)
+- [figures/phase6_4round_codereuse_smoke/al_segment_bins_pct.png](figures/phase6_4round_codereuse_smoke/al_segment_bins_pct.png)
+- [figures/phase6_4round_codereuse_smoke/al_segment_bins_reqs.png](figures/phase6_4round_codereuse_smoke/al_segment_bins_reqs.png)
+
+---
+
+## 5. Results & Interpretation
+
+### 5.1 Offline Matrix：vocab 不是瓶颈，capability 是
+
+- **6×5 specialist matrix** 显示 specialist 在 self-domain（diag）AL 显著高于
+  cross-domain（off-diag），平均差 ~0.5 AL token；说明 specialist 的"领域专精"是
+  实在的能力优势
+- **mixed**（6 domain 均匀混合训）在 5 个 eval 上都接近最优，但**没有压过任何
+  specialist 在 self-domain 的成绩**
+- **`mix_no_math` ablation**：从 mixed 训练集移除 10K math sample，重新训练
+  得到 mix_no_math。结果 `mixed → math = 3.10` vs `mix_no_math → math = 2.56`，
+  **Δ_math = +0.54**；非-math 4 个 eval 上 |Δ| < 0.07（控制干净）
+  - 翻译：mixed 在 math 上的优势 **95% 来自那 10K math 数据**，仅 **5%** 来自
+    "多域混合" 本身
+- **Vocab 实证**：v1（per-run vocab）vs v2（shared vocab）byte-identical
+  on math row → vocab 不是 bottleneck（详见 draft-demo2 README §⭐ insight 1-2）
+
+→ **结论**：domain shift 下 draft 跨域 AL 退化是**capability 问题**，不是
+  vocab 问题。把训 schedule（offline shuffle vs online sequential）当 ablation
+  变量是合法的，结果差异不会被 vocab confound。
+
+### 5.2 Sequential vs Shuffled：online 不输 offline
+
+10 段 × 24K 同样总数据下，online sequential 的 R2 mean (2.40) 比 offline
+shuffle (2.24) 高 +0.16；R1 已经是 sequential 略高 (+0.22)。即使是
+domain-mixed 的 shuffled 训练 schedule，也没有打过 sequential 这种"先专后
+混"的训练顺序——说明 **online sequential 本身不是 bug，是 feature**：经过
+domain-by-domain 暴露，draft 反而能学到更稳的通用表示。
+
+但 sequential 内部存在 forgetting/recovery 模式（5.3），这是 shuffled 看不到的。
+
+### 5.3 Forgetting 与 Recovery 的定量
+
+`analysis/forgetting_metrics.py` 在 sequential_seed42 frozen-eval matrix 上
+按每个 domain D 计算：
+
+- `peak_R1[D]` = D 在 round1 D-segment 内的最大 frozen-eval AL（其它 4 域上）
+- `end_R1[D]` = round1 D-segment 末段（最后 15% 步）的 AL
+- `return_R2[D]` = round2 D-segment 第一个 ckpt 的 AL（"重访"起点）
+- `peak_R2[D]` / `end_R2[D]` 同上
+
+派生量：
+- `forgetting[D]` = `peak_R1 − return_R2`（正值 = 切走时丢了多少）
+- `recovery[D]` = `peak_R2 − return_R2`（正值 = 重访爬回多少）
+
+Phase 6 (sequential bench wave) 跑完后这张 markdown 表会有具体数字，目前
+output 路径：[figures/forgetting_summary.md](figures/forgetting_summary.md)
+（待 snapshot bench wave 跑完）。
+
+### 5.4 Traffic-shape Variations（pending phase6 full）
+
+**hypothesis 待验**：
+
+1. **codetwice**：双 code 暴露给后续 cs/fin/chat 段提供"protective transfer"——
+   in-segment AL ramp 起点更高 / 收敛更快 / cross-domain forgetting 更轻？
+2. **4round_codereuse**：4 轮 anchor 让 R3/R4 的 forgetting/recovery 显著区别于
+   2-round sequential？code 锚 saturation 还是有 marginal gain？
+
+phase6 full（jobs 83541 + 83542）跑完后将有：
+- `figures/phase6_codetwice_seed42_FINAL_<ts>/al_segment_bins_{pct,reqs}.png`
+- `figures/phase6_4round_codereuse_seed42_FINAL_<ts>/al_segment_bins_{pct,reqs}.png`
+- `figures/phase6_4round_codereuse_seed42_FINAL_<ts>/forgetting_metrics_4round.md`
+
+预计 +30h~+40h（取决于 jxliu's habs_openmx 是否提前结束让 codetwice 并行）。
+本节的具体数字 / 解释 / 是否支持 hypothesis 待 results 出来再补。
+
+---
+
+## 6. Discussion
+
+### 6.1 对实践的启示
+
+1. **online speculator training 是可行的**——sequential 不输 shuffled。
+   把 spec dec draft 训放进 serving loop，能持续追上 traffic 分布。
+2. **vocab 是死路**——既然 EAGLE3 32K vocab 已经 cover ~99.5% test token，
+   后续 domain-aware 优化应该把精力放在 capability 上（数据混比、replay
+   buffer、anchored re-exposure 等），而不是再搞 vocab。
+3. **anchor domain 的 saturation effect 是个独立 phenomenon**——4round 中
+   的 code 锚点 4 次都是同一份 prompts，per-prompt acceptance 会 saturate；
+   这跟 cross-domain generalization 是两件事，分析时必须拆开。
+
+### 6.2 Limitations
+
+- **single target/draft architecture**：只跑了 Qwen3-4B + EAGLE3 K=5 一种
+  组合，未做 model-axis scan。
+- **5 domain pool**：onlinesd registry 的 5 域不一定 represent 真实 traffic
+  分布；real-world 域更多更杂。
+- **single-seed**：每条 traffic shape 跑了 seed=42 单点；seed=43 的 sequential
+  早期 cancel，没有 cross-seed CI。
+- **forgetting metric 的局限**：peak/return/recovery 都是单 ckpt 单 eval，
+  没考虑 trajectory shape；al_segment_bins.py 部分弥补了这点。
+- **online 训练 ≠ continual learning**：spec dec 没有 task boundaries 概念，
+  也没有 replay buffer；和经典 continual learning 文献的 baseline 不直接可比。
+
+### 6.3 Future work
+
+- 跨 seed 跑出 sequential / shuffled / codetwice / 4round 的 bootstrap CI
+- 加 replay buffer / EWC / lwf 等经典 continual learning baseline
+  与 traffic-shape 缓解策略做对比
+- 把锚点从 code 推广到任意 domain，看是否所有 domain 的"4 次重曝"都展示同款
+  saturation
+- 用真实 production traffic（非 controlled 5-domain pool）重做实验，看
+  forgetting 强度 / 缓解策略效果是否泛化
+
+---
+
+## 7. Conclusion
+
+本工作把 EAGLE3 speculative decoding 的 draft 训练从 offline shuffle 推到
+online sequential，**首次系统量化了 cross-domain forgetting / recovery
+动态**。配套的 controlled-comparison 工程（同数据量、同架构、同 spec config
+下做 sequential vs shuffled vs phase6 traffic-shape 变体）让任何 forgetting
+数字都可以直接归因。`forgetting_metrics_4round.py` + `al_segment_bins.py`
+两个 analysis 工具把"per-segment AL 形状"和"cross-round forgetting/recovery"
+两组指标做成可复用的 pipeline，给后续 research 提供 ready-to-use 测度。
+
+具体的 phase6 traffic-shape 验证（codetwice / 4round_codereuse）在 full run
+跑完后补 §5.4 与 §6 结论。
+
+---
+
+## References (placeholder)
+
+> 引用格式 paper 时再 BibTeX 化。下面只列工作必引。
+
+- EAGLE-3：Li et al., "EAGLE: Speculative Sampling Requires Rethinking
+  Feature Uncertainty", NeurIPS 2024. (arxiv 2401.15077)
+- SpecDec：Leviathan et al., "Fast Inference from Transformers via Speculative
+  Decoding", ICML 2023. (arxiv 2211.17192)
+- Aurora online speculator：togethercomputer/aurora (arxiv 2602.06932)
+- Continual learning：Kirkpatrick et al., "Overcoming catastrophic forgetting
+  in neural networks", PNAS 2017. (EWC)
+- SpecBench / SpecForge tooling：sgl-project/SpecForge
+
+---
+
+## Appendix A：图与表索引
+
+> 论文实际选用的图集中在此 quick-reference。所有路径相对本文档
+> （`experiments/Aurora-demo1/Outline.md`）。
+
+### A.1 必入图（核心 figure）
+
+| ref | path | 用途 |
+|---|---|---|
+| Fig 1 | `../draft-demo2/figures_v1/matrix.png` | 6×5 cross-domain accept_length matrix（offline baseline） |
+| Fig 2 | `../draft-demo2/figures_v1/diag_vs_offdiag.png` | specialist self vs cross-domain bar |
+| Fig 3 | `../draft-demo2/figures_v1/per_token_accept_rate.png` | per-token α_k 主图（修复 demo1 acc_k bug） |
+| Fig 4 | `figures/sequential_seed42/06_AL_vs_requests.png` | online sequential 240K req trajectory（10 段 + R2 begin 分隔） |
+| Fig 5 | `figures/comparison_runs/04_same_image_overlay.png` | sequential vs shuffled 同图叠加 |
+| Fig 6 | `figures/phase6_4round_codereuse_seed42_FINAL_<ts>/al_segment_bins_pct.png` | 4round full per-segment AL trajectory（待 phase6 full 完成）|
+| Fig 7 | `figures/phase6_codetwice_seed42_FINAL_<ts>/al_segment_bins_pct.png` | codetwice full per-segment AL trajectory（待 phase6 full 完成）|
+
+### A.2 备用 / 选入图
+
+- specialist 不对称：`../draft-demo2/figures_v1/asymmetry.png`
+- vocab coverage matrix：`../draft-demo2/figures_v1/vocab_coverage_matrix.png`
+- mix_no_math 行：`../draft-demo2/figures_mix_no_math/matrix.png`
+- shuffled 主图：`figures/shuffled_seed42/06_AL_vs_requests.png`
+- phase6 codetwice / 4round 备用版本（reqs bins）：`figures/phase6_<shape>_seed42_FINAL_<ts>/al_segment_bins_reqs.png`（待）
+
+### A.3 必入表
+
+| ref | source | 内容 |
+|---|---|---|
+| Table 1 | `../draft-demo2/figures_v1/matrix.csv` | 6×5 / 7×5 accept_length 数字 |
+| Table 2 | `../draft-demo2/figures_v1/per_token_accept_rate.csv` | 5 domain × {1..5} 位置 α_k |
+| Table 3 | `figures/forgetting_summary.md`（pending） | sequential domain × (peak_R1, end_R1, return_R2, peak_R2, forgetting, recovery) |
+| Table 4 | `figures/phase6_4round_codereuse_seed42_FINAL_<ts>/forgetting_metrics_4round.md`（pending） | 4round R1..R4 的 peak/end/return + cross-round forgetting/recovery + code anchor caveat 单独段 |
+
+### A.4 关键 commit refs（reproducibility）
+
+- `_run_aurora_core.sh` 默认 segment timeout 14400s + auto-extract `acc_len_per_step.tsv`：commits `e0839a0` / `0b83c03`
+- `al_segment_bins.py` cumulative-x 单图 + raw layer + 无 std band：commits `acf1638` / `a029ded` / `b769e3e` / `d2d5eae`
+- phase6 traffic shapes initial commit：`1adc1a9`
+- phase6 README 主章节 §7.8：commits `b769e3e` / `4963eb1` (P1 fixes)
+
+完整 commit 链可 `git log --oneline -- experiments/Aurora-demo1/`。

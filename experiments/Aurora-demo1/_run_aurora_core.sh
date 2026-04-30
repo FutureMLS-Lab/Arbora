@@ -248,14 +248,47 @@ run_aurora_core() {
     # NOTE: traffic_timeline_live.csv intentionally NOT in this list — it's a
     # monitoring artifact, always overwritten at start of every run.
     if [[ "${#stale_paths[@]}" -gt 0 ]]; then
-        if [[ "${FORCE:-0}" != "1" ]]; then
-            echo "FATAL: rerun would mix old+new artifacts. Stale paths:" >&2
-            printf '  %s\n' "${stale_paths[@]}" >&2
-            echo "Options:" >&2
-            echo "  - rename/remove the listed paths, OR" >&2
-            echo "  - resubmit with sbatch --export=ALL,FORCE=1 ..." >&2
-            exit 1
+        # Smart auto-FORCE: if the previous run was INCOMPLETE (segment count
+        # in traffic_timeline.csv < expected number of segments), the partial
+        # data is useless and almost certainly the user is just re-submitting
+        # after a crash / timeout / scancel. Archive automatically without
+        # making them remember the FORCE=1 flag. If the previous run was
+        # COMPLETE (all expected segments + last segment exit=0), we still
+        # require explicit FORCE=1 — that protects good data from accidental
+        # overwrite.
+        local _prev_complete=0
+        local _prev_segs=0
+        local _prev_expected=0
+        local _prev_last_exit=""
+        if [[ -f "$results_dir/traffic_timeline.csv" ]]; then
+            _prev_segs=$(awk -F, 'NR > 1 && NF >= 6' "$results_dir/traffic_timeline.csv" | wc -l)
+            _prev_expected=$(echo "$TRAFFIC_SEQ" | wc -w)
+            _prev_last_exit=$(awk -F, 'NR > 1 && NF >= 6 {e=$6} END {print e}' "$results_dir/traffic_timeline.csv")
+            if [[ "$_prev_segs" -ge "$_prev_expected" ]] \
+               && [[ "${_prev_last_exit:-1}" -eq 0 ]]; then
+                _prev_complete=1
+            fi
         fi
+
+        if [[ "${FORCE:-0}" != "1" ]]; then
+            if [[ "$_prev_complete" -eq 1 ]]; then
+                # Previous run is genuine completed data. Require explicit FORCE=1.
+                echo "FATAL: previous run COMPLETED cleanly (timeline has $_prev_segs/$_prev_expected segments, last exit=$_prev_last_exit)." >&2
+                echo "       Refusing to overwrite good data. Stale paths:" >&2
+                printf '  %s\n' "${stale_paths[@]}" >&2
+                echo "Options:" >&2
+                echo "  - to keep old run, change RUN_NAME or seed, OR" >&2
+                echo "  - to overwrite, resubmit with sbatch --export=ALL,FORCE=1 ..." >&2
+                exit 1
+            else
+                # Previous run was incomplete (crash / timeout / scancel) —
+                # auto-archive without forcing the operator to remember FORCE=1.
+                echo "WARN: previous run was INCOMPLETE (timeline has $_prev_segs/$_prev_expected segments, last exit=${_prev_last_exit:-<none>})." >&2
+                echo "      Auto-archiving partial artifacts (set FORCE=0 explicitly to disable this)." >&2
+                FORCE=1
+            fi
+        fi
+
         local stamp
         stamp=$(date +%s)
         echo "WARN: FORCE=1 — archiving old artifacts:" >&2
@@ -701,7 +734,15 @@ run_aurora_core() {
         echo "${seg_idx},${seg},${seg_path},${start_ts},start,log=${seg_log_dir}/seg${seg_idx}_${seg_safe}.log" >> "$timeline_live"
 
         local seg_exit=0
-        local seg_timeout="${AURORA_SEGMENT_TIMEOUT_SEC:-1800}"
+        # Default 14400s = 4h. Big enough for full PER_SEG=24K segments
+        # which run ~57 min @ 7 reqs/s (sequential / phase6 full ≈ 240K req
+        # in 9-10h ⇒ 24K req in ~57 min ⇒ default 1800s would be a
+        # guaranteed timeout). Smoke segments take ~5 min so 4h is harmless
+        # overkill there. Override via env if a specific PER_SEGMENT pace is
+        # known to be slower (e.g. Phase 4 had AURORA_SEGMENT_TIMEOUT_SEC=14400
+        # baked into the sbatch --export command for this same reason; the
+        # default is now baked in so future run scripts don't have to remember).
+        local seg_timeout="${AURORA_SEGMENT_TIMEOUT_SEC:-14400}"
         if command -v timeout >/dev/null 2>&1; then
             if timeout "${seg_timeout}" bash "$example/send_requests.sh" > "$seg_log_dir/seg${seg_idx}_${seg_safe}.log" 2>&1; then
                 seg_exit=0
