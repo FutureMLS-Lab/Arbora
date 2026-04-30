@@ -1,10 +1,11 @@
 # Aurora-demo1 .gitignore
 #
-# Strategy: ignore ONLY the truly large / non-portable artifacts (Aurora
-# upstream source, ckpt blobs, multi-GB SGLang request logs, SLURM
-# stdout). Everything else — figures, summary.txt, traffic_timeline.csv,
-# run_meta.json, acc_len_per_step.tsv backups — is committable so the
-# results are visible from the repo (paper-ready, shareable, etc).
+# Strategy: track ONLY figures/ (the output images + summary.txt files,
+# total ~8MB). Everything else — vendor source, ckpt blobs, raw logs,
+# raw results CSVs — stays out of git. Result text summaries already
+# live inside figures/<run>/summary.txt (placed there by plot_phase3
+# _results.py per fix in commit ad12974), so committing figures/ gives
+# us both the rendered images and the per-run number tables.
 
 # Aurora upstream source (cloned by setup_aurora.sh; pinned by commit hash)
 vendor/
@@ -15,17 +16,13 @@ init_drafts/
 init_drafts_train/
 baseline_train_*/
 
-# SLURM stdout / stderr (often hundreds of MB, also captured into
-# `logs/aurora_<run_tag>_<jid>.log`. Once acc_len_per_step.tsv backups
-# are made, the raw log is no longer needed for analysis.)
+# SLURM stdout / stderr (often hundreds of MB)
 logs/
 
-# ANY log file under results/ is ignored — covers sglang.log (level=2,
-# >1GB), Aurora trainer log copies (aurora.log, often >100MB), and any
-# other log artifact mistakenly placed inside a results/ subdir.
-# Earlier backup scripts copied trainer logs into FINAL_ dirs which can
-# blow GitHub's 100MB/file hard limit if not filtered here.
-results/**/*.log
+# Raw run artifacts (traffic_timeline.csv / live.csv, run_meta.json,
+# acc_len_per_step.tsv, sglang.log etc.). Not committed — only the
+# rendered figures + summary.txt under figures/ are tracked.
+results/
 
 # Keep .gitkeep stubs so empty placeholders survive
 !**/.gitkeep
