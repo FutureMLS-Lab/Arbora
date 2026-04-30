@@ -259,6 +259,101 @@ def fig_trajectories_overlay(runs, out):
     plt.close()
 
 
+# Same-domain shared color for sequential domain shading (matches plot_AL_vs_requests)
+DOMAIN_SHADE_COLORS = {
+    "math": "#1f77b4", "code": "#ff7f0e", "commonsense": "#2ca02c",
+    "finance": "#d62728", "chat": "#9467bd",
+}
+SEGMENT_ORDER = [f"round{r}/{d}" for r in (1, 2)
+                 for d in ("math", "code", "commonsense", "finance", "chat")]
+
+
+def fig_trajectories_with_shading(runs, out):
+    """Both runs' AL trajectories overlaid on the sequential run's domain
+    shading background. This is the figure that visually answers
+    "what's actually different between sequential and shuffled" — sequential
+    bounces with the domain pattern (peaks on math, dips at boundaries),
+    while shuffled stays smooth/flat (all domains mixed every step).
+
+    X-axis is normalized to [0, 1] (fraction of training run) so runs of
+    different step counts align horizontally. Sequential's domain shading
+    comes from its traffic_timeline.csv-derived ranges; shuffled's
+    trajectory is plotted on the same X (no per-domain meaning to its
+    background).
+    """
+    seq_runs = [r for r in runs if r["name"].startswith("sequential")]
+    if not seq_runs:
+        # No sequential run — fall back to plain overlay
+        fig_trajectories_overlay(runs, out)
+        return
+    seq = seq_runs[0]
+
+    fig, ax = plt.subplots(figsize=(16, 6.0))
+
+    # Sequential domain shading: convert sequential's seg ranges (in step
+    # space) to normalized [0,1] so the shading matches the X axis everyone
+    # else is plotted on.
+    seq_total = seq["total_steps"]
+    for i, (s0, s1) in enumerate(seq["ranges"]):
+        if s1 <= s0:
+            continue
+        x0 = s0 / seq_total
+        x1 = s1 / seq_total
+        domain = SEGMENT_ORDER[i].split("/")[-1]
+        # R2 (i>=5) slightly darker so the eye sees the round split
+        ax.axvspan(x0, x1, alpha=0.10 if i < 5 else 0.18,
+                   color=DOMAIN_SHADE_COLORS[domain], zorder=0)
+
+    # Round-2 divider
+    if len(seq["ranges"]) >= 6:
+        r2_x = seq["ranges"][5][0] / seq_total
+        ax.axvline(r2_x, color="#1a73e8", linestyle="-",
+                   alpha=0.45, linewidth=1.6, zorder=1)
+        ax.text(r2_x, 0.05, "  Round 2 begins", color="#1a73e8",
+                fontsize=10, fontweight="bold", va="bottom",
+                transform=ax.get_xaxis_transform(), zorder=10)
+
+    # Both runs' smoothed trajectories on normalized x
+    palette = {"sequential_seed42": "#c0392b",   # red
+               "shuffled_seed42":   "#1f77b4"}   # blue
+    for r in runs:
+        sm = smooth(r["acc_lens"], 200)
+        x = np.arange(len(r["acc_lens"])) / r["total_steps"]
+        x_sm = x[len(x) - len(sm):]
+        color = palette.get(r["name"], "#444444")
+        ax.plot(x_sm, sm, color=color, linewidth=2.2,
+                label=r["name"], alpha=0.95, zorder=5)
+
+    # Domain labels at top (only sequential's pattern is meaningful)
+    ymax = max(r["acc_lens"].max() * 1.10 for r in runs)
+    ymax = max(ymax, 4.0)
+    for i, (s0, s1) in enumerate(seq["ranges"]):
+        if s1 <= s0:
+            continue
+        x_mid = (s0 + s1) / (2 * seq_total)
+        domain = SEGMENT_ORDER[i].split("/")[-1]
+        ax.text(x_mid, ymax * 0.97, domain, ha="center", va="top",
+                fontsize=9, alpha=0.85,
+                fontweight="bold" if i >= 5 else "normal",
+                color=DOMAIN_SHADE_COLORS[domain])
+
+    ax.axhline(y=1.0, color="#888888", linestyle=":", alpha=0.6, linewidth=1,
+               label="random init baseline (acc_len=1.0)")
+
+    ax.set_xlim(0, 1)
+    ax.set_ylim(0.5, ymax)
+    ax.set_xlabel("Normalized trainer-step progress (0 = run start, 1 = run end)")
+    ax.set_ylabel("Smoothed acc_len (window=200)")
+    ax.set_title("Sequential vs Shuffled — same-image trajectory comparison\n"
+                 "(background colors = sequential's domain pattern; "
+                 "shuffled's traffic is uniform mix at every step)")
+    # Legend on the right margin so it never crashes into the curves.
+    ax.legend(loc="center left", bbox_to_anchor=(1.01, 0.5), fontsize=10,
+              frameon=False)
+    plt.savefig(out / "04_trajectories_with_seq_shading.png", bbox_inches="tight")
+    plt.close()
+
+
 def fig_forgetting_3way(runs, out):
     """R2 - R1 same-domain delta, grouped per run."""
     fig, ax = plt.subplots(figsize=(13, 5.5))
@@ -340,6 +435,8 @@ def main():
     print(f"  -> 02_trajectories_overlay.png")
     fig_forgetting_3way(runs, args.out)
     print(f"  -> 03_forgetting_delta_per_run.png")
+    fig_trajectories_with_shading(runs, args.out)
+    print(f"  -> 04_trajectories_with_seq_shading.png")
     write_summary(runs, args.out)
     return 0
 

@@ -1,19 +1,28 @@
+# Aurora-demo1 .gitignore
+#
+# Strategy: track ONLY figures/ (the output images + summary.txt files,
+# total ~8MB). Everything else — vendor source, ckpt blobs, raw logs,
+# raw results CSVs — stays out of git. Result text summaries already
+# live inside figures/<run>/summary.txt (placed there by plot_phase3
+# _results.py per fix in commit ad12974), so committing figures/ gives
+# us both the rendered images and the per-run number tables.
+
+# Aurora upstream source (cloned by setup_aurora.sh; pinned by commit hash)
 vendor/
+
+# Training outputs (each ckpt ~2GB, total ~100GB per run)
 checkpoints/
 init_drafts/
 init_drafts_train/
 baseline_train_*/
-results/
-figures/
+
+# SLURM stdout / stderr (often hundreds of MB)
 logs/
-*.log
-*.csv
-*.png
-*.jsonl
-!vendor/.gitkeep
-!checkpoints/.gitkeep
-!init_drafts/.gitkeep
-!init_drafts_train/.gitkeep
-!results/.gitkeep
-!figures/.gitkeep
-!logs/.gitkeep
+
+# Raw run artifacts (traffic_timeline.csv / live.csv, run_meta.json,
+# acc_len_per_step.tsv, sglang.log etc.). Not committed — only the
+# rendered figures + summary.txt under figures/ are tracked.
+results/
+
+# Keep .gitkeep stubs so empty placeholders survive
+!**/.gitkeep

@@ -1,0 +1,17 @@
+=== Phase 3 vs demo2-v2 cross-experiment summary ===
+
+R1 end-of-segment vs v2 specialist diagonal:
+domain             P3 R1   v2 spec    Δ(P3-v2)
+math               3.073     3.210      -0.137
+code               1.954     2.520      -0.566
+commonsense        2.142     2.280      -0.138
+finance            1.743     2.270      -0.527
+chat               1.741     2.300      -0.559
+
+R2 end-of-segment vs v2 mixed row:
+domain             P3 R2    v2 mix    Δ(P3-v2)
+math               3.504     3.100      +0.404
+code               2.251     2.420      -0.169
+commonsense        2.396     2.260      +0.136
+finance            1.943     2.270      -0.327
+chat               1.887     2.280      -0.393

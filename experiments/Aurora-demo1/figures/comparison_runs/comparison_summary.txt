@@ -1,0 +1,41 @@
+=== Multi-Run Comparison Summary ===
+
+--- sequential_seed42 ---
+  trainer steps: 29370
+  wall time: 9.58h
+  end-of-segment AL:
+    round1/math              : 3.081
+    round1/code              : 1.957
+    round1/commonsense       : 2.141
+    round1/finance           : 1.746
+    round1/chat              : 1.741
+    round2/math              : 3.509
+    round2/code              : 2.247
+    round2/commonsense       : 2.390
+    round2/finance           : 1.945
+    round2/chat              : 1.891
+  R1 mean: 2.133,  R2 mean: 2.397,  ΔR2-R1 mean: +0.263
+
+--- shuffled_seed42 ---
+  trainer steps: 29387
+  wall time: 10.12h
+  end-of-segment AL:
+    round1/math              : 1.539
+    round1/code              : 1.830
+    round1/commonsense       : 1.972
+    round1/finance           : 2.073
+    round1/chat              : 2.144
+    round2/math              : 2.204
+    round2/code              : 2.211
+    round2/commonsense       : 2.223
+    round2/finance           : 2.278
+    round2/chat              : 2.303
+  R1 mean: 1.912,  R2 mean: 2.244,  ΔR2-R1 mean: +0.332
+
+=== Cross-Run Forgetting Comparison (R2-R1 per domain) ===
+domain              sequential_seed42       shuffled_seed42
+math                           +0.428                +0.664
+code                           +0.290                +0.381
+commonsense                    +0.250                +0.251
+finance                        +0.199                +0.205
+chat                           +0.150                +0.159
