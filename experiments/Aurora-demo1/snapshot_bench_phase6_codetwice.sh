@@ -18,8 +18,9 @@
 # pattern, e.g., iter_500/, depends on version).
 #
 # Cell = (run_tag, iter_subdir, eval_domain, rep).
-#   ~30 snapshots × 5 evals × 2 reps = 300 cells per run.
-#   8-GPU wave: 300/8 ≈ 38 waves × ~3min = ~2h.
+# At default save_interval=500 + 6 segments × 3000 train steps/seg = 18000
+# total steps → 36 ckpts × 5 evals × 2 reps = 360 cells per run.
+#   8-GPU wave: 360/8 = 45 waves × ~3min = ~2.25h, comfortably within 8h.
 
 set -euo pipefail
 
