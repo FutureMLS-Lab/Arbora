@@ -772,7 +772,7 @@ python experiments/Aurora-demo1/analysis/plot_phase3_results.py
 
 | # | Bug | Symptom | Fix |
 |---|-----|---------|-----|
-| 1 | Stale artifacts protection | `FATAL: rerun would mix old+new artifacts` | `--export=...,FORCE=1,...` 自动归档老 dir 到 `.bak.<ts>/` |
+| 1 | Stale artifacts protection | `FATAL: rerun would mix old+new artifacts` | **2026-05-01 起 smart auto-FORCE**：上次 run **不完整**（timeline 段数 < 期望或最后段 exit≠0）→ 自动 archive 到 `.bak.<ts>/`，不用 `FORCE=1`。上次 run **完整完成**（所有段都到位+末段 exit=0）→ 仍要 `--export=ALL,FORCE=1`，避免误覆盖好数据。重提失败 run 现在零摩擦 |
 | 2 | 8h 时限 | run 16h，slurm 8h 默认上限被 kill | `--time=72:00:00`（cluster cap = 3 天） |
 | 3 | `SGLANG_GPUS=4` 误用 | `CUDA error: invalid device ordinal` | `SGLANG_GPUS` 是 `CUDA_VISIBLE_DEVICES` 值，不是数量；保持 `SGLANG_GPUS=2 SGLANG_TP_SIZE=1` |
 | 4 | Per-segment 30min timeout（旧默认 1800s 偏小） | full PER_SEG=24K 时段长 ~57 min（240K req 9.58h ÷ 10 段），整段超时 exit=124 | **2026-04-30 起 `_run_aurora_core.sh` 默认改为 14400s (4h)**——以前要靠 sbatch `--export=...,AURORA_SEGMENT_TIMEOUT_SEC=14400` 显式传，现在 baked in。phase6_4round full 第一次提交 (job 83528) 就是踩了这个 footgun timeout，详情见 §7.8 |

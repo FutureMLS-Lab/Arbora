@@ -248,14 +248,47 @@ run_aurora_core() {
     # NOTE: traffic_timeline_live.csv intentionally NOT in this list — it's a
     # monitoring artifact, always overwritten at start of every run.
     if [[ "${#stale_paths[@]}" -gt 0 ]]; then
-        if [[ "${FORCE:-0}" != "1" ]]; then
-            echo "FATAL: rerun would mix old+new artifacts. Stale paths:" >&2
-            printf '  %s\n' "${stale_paths[@]}" >&2
-            echo "Options:" >&2
-            echo "  - rename/remove the listed paths, OR" >&2
-            echo "  - resubmit with sbatch --export=ALL,FORCE=1 ..." >&2
-            exit 1
+        # Smart auto-FORCE: if the previous run was INCOMPLETE (segment count
+        # in traffic_timeline.csv < expected number of segments), the partial
+        # data is useless and almost certainly the user is just re-submitting
+        # after a crash / timeout / scancel. Archive automatically without
+        # making them remember the FORCE=1 flag. If the previous run was
+        # COMPLETE (all expected segments + last segment exit=0), we still
+        # require explicit FORCE=1 — that protects good data from accidental
+        # overwrite.
+        local _prev_complete=0
+        local _prev_segs=0
+        local _prev_expected=0
+        local _prev_last_exit=""
+        if [[ -f "$results_dir/traffic_timeline.csv" ]]; then
+            _prev_segs=$(awk -F, 'NR > 1 && NF >= 6' "$results_dir/traffic_timeline.csv" | wc -l)
+            _prev_expected=$(echo "$TRAFFIC_SEQ" | wc -w)
+            _prev_last_exit=$(awk -F, 'NR > 1 && NF >= 6 {e=$6} END {print e}' "$results_dir/traffic_timeline.csv")
+            if [[ "$_prev_segs" -ge "$_prev_expected" ]] \
+               && [[ "${_prev_last_exit:-1}" -eq 0 ]]; then
+                _prev_complete=1
+            fi
         fi
+
+        if [[ "${FORCE:-0}" != "1" ]]; then
+            if [[ "$_prev_complete" -eq 1 ]]; then
+                # Previous run is genuine completed data. Require explicit FORCE=1.
+                echo "FATAL: previous run COMPLETED cleanly (timeline has $_prev_segs/$_prev_expected segments, last exit=$_prev_last_exit)." >&2
+                echo "       Refusing to overwrite good data. Stale paths:" >&2
+                printf '  %s\n' "${stale_paths[@]}" >&2
+                echo "Options:" >&2
+                echo "  - to keep old run, change RUN_NAME or seed, OR" >&2
+                echo "  - to overwrite, resubmit with sbatch --export=ALL,FORCE=1 ..." >&2
+                exit 1
+            else
+                # Previous run was incomplete (crash / timeout / scancel) —
+                # auto-archive without forcing the operator to remember FORCE=1.
+                echo "WARN: previous run was INCOMPLETE (timeline has $_prev_segs/$_prev_expected segments, last exit=${_prev_last_exit:-<none>})." >&2
+                echo "      Auto-archiving partial artifacts (set FORCE=0 explicitly to disable this)." >&2
+                FORCE=1
+            fi
+        fi
+
         local stamp
         stamp=$(date +%s)
         echo "WARN: FORCE=1 — archiving old artifacts:" >&2
