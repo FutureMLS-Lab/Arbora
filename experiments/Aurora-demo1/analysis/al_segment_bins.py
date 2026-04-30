@@ -21,14 +21,21 @@ both into a single CSV (distinguished by a ``bin_kind`` column):
 
 Each bin row reports: ``mean_AL, median_AL, std_AL, p10_AL, p90_AL, n_steps``.
 
-Two figures are produced, one per binning mode. Both:
-  - x-axis = within-segment requests (0 to PER_SEGMENT)
-  - one line per training segment
-  - color by **domain** (5 colors: math/code/commonsense/finance/chat),
-    so all 4 code occurrences in a 4-round run share a color
-  - line style by **occurrence index of that domain** (solid → dashed →
-    dotted → dashdot), so re-exposures are visually disambiguated
-  - shaded band = [mean − std, mean + std]
+Two figures are produced, one per binning mode. Layout matches
+``plot_AL_vs_requests.py`` so the shape stays familiar:
+  - x-axis = **cumulative** requests served (0 → n_segs × PER_SEG); segments
+    are concatenated horizontally, NOT overlaid
+  - y-axis = acc_len, with the random-init baseline at **y=0** (trainer-log
+    floor; per README §10.bis, ``simulated_acc_len`` ranges [0, K]; the
+    SGLang-side accept_length floor is 1 but that's a different metric)
+  - background = domain-colored bands, alpha steps up for each repeat of the
+    same domain (so 4 code segments in 4round_codereuse don't blur together)
+  - raw per-step trace in light gray (the "细致 AL" layer covering every step)
+  - per-bin mean as a red line + std fill; **NO connector across segment
+    boundaries** — the visible gap at each domain switch IS the signal of
+    abrupt domain change, drawing a connector would interpolate across it
+  - domain labels at top: ``math, code¹, code², commonsense, finance, chat``
+    (occurrence superscript only when the domain repeats)
 
 Designed for phase6 (codetwice + 4round_codereuse) but works on any run with
 ``acc_len_per_step.tsv`` + ``traffic_timeline.csv``. The post-hoc tsv stays on
@@ -59,7 +66,6 @@ from plot_AL_vs_requests import (  # noqa: E402
     setup_style,
 )
 
-LINESTYLES = ["-", "--", ":", "-."]
 CSV_COLUMNS = [
     "seg_idx", "segment", "bin_kind", "bin_idx",
     "bin_start_req", "bin_end_req",
@@ -162,53 +168,119 @@ def plot_bins(
     rows: list[dict],
     segs: list[tuple],
     per_seg: int,
+    acc_lens: np.ndarray,
+    cum_req: np.ndarray,
+    seg_idx_arr: np.ndarray,
     bin_kind_label: str,
     out_path: Path,
     title_suffix: str,
 ) -> None:
-    """One figure: x = within-seg reqs, y = mean_AL, one line per segment.
+    """One figure with the same X-axis convention as plot_AL_vs_requests.py:
 
-    Color by domain, linestyle by within-domain occurrence index.
+    - x = **cumulative** requests served by SGLang (0 → n_segs × per_seg)
+    - y = acc_len (trainer-log scale: floor = 0, NOT 1)
+    - background = domain-colored bands; same-domain repeats get progressively
+      darker alpha so 4 code segments in the 4round_codereuse run are visually
+      distinguishable
+    - raw per-step in light gray (the "细致 AL" layer)
+    - per-bin mean as a dense red line spanning all segments + std fill band
+    - random-init baseline at y=0 (per README §10.bis: trainer-log
+      ``simulated_acc_len`` has range [0, K], NOT the SGLang [1, K+1])
     """
     setup_style()
-    fig, ax = plt.subplots(figsize=(13, 6))
+    fig, ax = plt.subplots(figsize=(15, 6))
 
-    # Group rows by seg_idx so we can plot one line per segment.
+    n_segs = len(segs)
+    total_K = n_segs * per_seg / 1000.0
+
+    # --- ymax: scale purely to actual data (no fixed floor — smoke runs only
+    #     reach ~1.0 so a hardcoded 4.2 floor would leave half the canvas empty).
+    ymax = max(float(acc_lens.max()) * 1.10, 0.5)
+
+    # --- Background bands by domain, alpha varied per occurrence ---
+    domain_occ_bg: dict[str, int] = defaultdict(int)
+    alpha_steps = [0.10, 0.16, 0.22, 0.28]
+    for s, (seg_name, _, _) in enumerate(segs):
+        x0 = s * per_seg / 1000.0
+        x1 = (s + 1) * per_seg / 1000.0
+        domain = seg_name.split("/")[-1]
+        occ = domain_occ_bg[domain]
+        domain_occ_bg[domain] += 1
+        color = DOMAIN_COLORS.get(domain, "#888888")
+        ax.axvspan(x0, x1, alpha=alpha_steps[min(occ, len(alpha_steps) - 1)],
+                   color=color, zorder=0)
+
+    # --- Raw per-step in light gray (assigned-to-segment steps only) ---
+    assigned = seg_idx_arr >= 0
+    if assigned.any():
+        ax.plot(cum_req[assigned] / 1000.0, acc_lens[assigned],
+                color="#9aa0a6", linewidth=0.4, alpha=0.55, zorder=2,
+                label="raw per-step")
+
+    # --- Per-bin mean: one line PER segment (no cross-boundary connectors) ---
+    # Connecting last-bin-of-seg-N to first-bin-of-seg-(N+1) would interpolate
+    # across the domain switch — visually misleading. Drop the connector and
+    # let the visible gap at each boundary BE the signal of the abrupt domain
+    # change. The raw gray layer still covers the full x-axis density.
     by_seg: dict[int, list[dict]] = defaultdict(list)
     for r in rows:
         by_seg[r["seg_idx"]].append(r)
-
-    domain_occ: dict[str, int] = defaultdict(int)
-
-    for s in range(len(segs)):
+    line_label_used = False
+    for s in range(n_segs):
         seg_rows = sorted(by_seg.get(s, []), key=lambda r: r["bin_idx"])
         if not seg_rows:
-            domain_occ[segs[s][0].split("/")[-1]] += 1
             continue
-        seg_name = segs[s][0]
+        xs = np.array([
+            (s * per_seg + (r["bin_start_req"] + r["bin_end_req"]) / 2.0) / 1000.0
+            for r in seg_rows
+        ])
+        ys = np.array([r["mean_AL"] for r in seg_rows])
+        sd = np.array([r["std_AL"] for r in seg_rows])
+        label = f"binned mean ({bin_kind_label})" if not line_label_used else None
+        line_label_used = True
+        ax.fill_between(xs, np.maximum(ys - sd, 0.0), ys + sd,
+                        color="#c0392b", alpha=0.18, linewidth=0, zorder=3)
+        ax.plot(xs, ys, color="#c0392b", linewidth=1.8, zorder=4, label=label)
+        ax.plot(xs, ys, "o", color="#c0392b", markersize=2.6,
+                markerfacecolor="white", markeredgewidth=1.0, zorder=5)
+
+    # --- Domain labels at top of each band; show occurrence index when a
+    #     domain repeats (codetwice has 2× code; 4round_codereuse has 4×
+    #     of every domain). Pure "code / code" is ambiguous; "code¹ / code²"
+    #     reads at a glance.
+    SUP = {0: "", 1: "¹", 2: "²", 3: "³", 4: "⁴", 5: "⁵"}
+    domain_total = defaultdict(int)
+    for seg_name, _, _ in segs:
+        domain_total[seg_name.split("/")[-1]] += 1
+    domain_seen: dict[str, int] = defaultdict(int)
+    for i, (seg_name, _, _) in enumerate(segs):
         domain = seg_name.split("/")[-1]
-        occ_idx = domain_occ[domain]
-        domain_occ[domain] += 1
-        color = DOMAIN_COLORS.get(domain, "#444444")
-        style = LINESTYLES[occ_idx % len(LINESTYLES)]
+        domain_seen[domain] += 1
+        sup = SUP.get(domain_seen[domain], f"^{domain_seen[domain]}") if domain_total[domain] > 1 else ""
+        x_mid = (i + 0.5) * per_seg / 1000.0
+        ax.text(x_mid, ymax * 0.97, f"{domain}{sup}",
+                ha="center", va="top", fontsize=9, alpha=0.85,
+                fontweight="bold")
 
-        # Bin midpoint on the within-segment reqs axis.
-        x = np.array([(r["bin_start_req"] + r["bin_end_req"]) / 2.0 for r in seg_rows])
-        y = np.array([r["mean_AL"] for r in seg_rows])
-        std = np.array([r["std_AL"] for r in seg_rows])
+    # --- Segment boundary dividers ---
+    for i in range(1, n_segs):
+        ax.axvline(i * per_seg / 1000.0, color="black", linestyle=":",
+                   alpha=0.30, linewidth=0.7, zorder=1)
 
-        ax.plot(x / 1000.0, y, color=color, linestyle=style, linewidth=1.6,
-                label=f"{s}: {seg_name}")
-        ax.fill_between(x / 1000.0, y - std, y + std, color=color, alpha=0.10, linewidth=0)
+    # --- Random-init baseline (trainer-log floor = 0, per README §10.bis) ---
+    ax.axhline(y=0.0, color="#c0392b", linestyle="--", alpha=0.4, linewidth=1,
+               zorder=1, label="random init baseline (trainer acc_len floor=0)")
 
-    ax.axhline(y=1.0, color="#c0392b", linestyle="--", alpha=0.4, linewidth=1,
-               label="random init baseline (acc_len=1.0)")
-    ax.set_xlabel("Within-segment requests served (K)")
-    ax.set_ylabel("acc_len  (mean within bin; ±1 std band)")
-    ax.set_xlim(0, per_seg / 1000.0)
-    ax.set_title(f"AL trajectory inside each segment — {title_suffix}")
-    # Legend can be long for 20-segment runs; place outside.
-    ax.legend(loc="center left", bbox_to_anchor=(1.0, 0.5), fontsize=9, ncol=1)
+    ax.set_xlabel("Requests served by SGLang (K)")
+    ax.set_ylabel("acc_len  (raw per-step + binned mean ±1 std)")
+    ax.set_xlim(0, total_K)
+    ax.set_ylim(0, ymax)
+    # One tick per segment boundary so ticks line up with the shading.
+    tick_step = per_seg / 1000.0
+    ax.set_xticks(np.arange(0, total_K + tick_step / 2, tick_step))
+    ax.set_xticklabels([f"{t:g}" for t in np.arange(0, total_K + tick_step / 2, tick_step)])
+    ax.set_title(f"AL trajectory across {int(total_K)}K requests — {title_suffix}")
+    ax.legend(loc="lower right", fontsize=10)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     plt.savefig(out_path, bbox_inches="tight")
@@ -292,6 +364,7 @@ def main() -> int:
     if pct_rows:
         plot_bins(
             pct_rows, segs, per_seg,
+            acc_lens=acc_lens, cum_req=cum_req, seg_idx_arr=seg_idx,
             bin_kind_label=f"pct_{args.bin_pct:g}",
             out_path=plot_prefix.with_name(plot_prefix.name + "_pct.png"),
             title_suffix=f"percentile bins ({args.bin_pct:g}% wide)",
@@ -299,6 +372,7 @@ def main() -> int:
     if reqs_rows:
         plot_bins(
             reqs_rows, segs, per_seg,
+            acc_lens=acc_lens, cum_req=cum_req, seg_idx_arr=seg_idx,
             bin_kind_label=f"reqs_{args.bin_reqs}",
             out_path=plot_prefix.with_name(plot_prefix.name + "_reqs.png"),
             title_suffix=f"absolute-reqs bins ({args.bin_reqs} reqs wide)",
