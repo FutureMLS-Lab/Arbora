@@ -109,9 +109,9 @@ def write_csv(drops: dict[str, list[dict]], out_path: Path) -> None:
 
 def print_table(drops: dict[str, list[dict]]) -> None:
     print(f"{'domain':<12} | "
-          f"{'end_R1':>6} {'start_R2':>8} {'ΔR1→R2':>+8} | "
-          f"{'end_R2':>6} {'start_R3':>8} {'ΔR2→R3':>+8} | "
-          f"{'end_R3':>6} {'start_R4':>8} {'ΔR3→R4':>+8}")
+          f"{'end_R1':>6} {'start_R2':>8} {'ΔR1→R2':>8} | "
+          f"{'end_R2':>6} {'start_R3':>8} {'ΔR2→R3':>8} | "
+          f"{'end_R3':>6} {'start_R4':>8} {'ΔR3→R4':>8}")
     print("-" * 105)
     for domain in DOMAIN_ORDER:
         rows = drops.get(domain, [])
