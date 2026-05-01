@@ -1338,14 +1338,15 @@ sbatch experiments/Aurora-demo1/snapshot_bench_phase6_4round_codereuse.sh
 每个 wave = 8 cells 并行，wave time = max(cell time)；绝大多数 wave 含 400-prompt cell
 → **wave avg ~17-18 min**。
 
-| Run | n_ckpt | n_cells | n_waves | 真实 ETA | `--time` 设置 |
-|---|---:|---:|---:|---:|---:|
-| codetwice | 36 | 360 | 45 | ~12.8h | **16:00:00** |
-| 4round_codereuse | ~120 | 1200 | 150 | ~42.5h | **60:00:00** |
+| Run | n_ckpt | n_cells | n_waves | 真实 ETA | `--time` 设置 | 头部余量 |
+|---|---:|---:|---:|---:|---:|---:|
+| codetwice | 36 | 360 | 45 | ~12.8h | **20:00:00** | ~7h (~56%) |
+| 4round_codereuse | ~120 | 1200 | 150 | ~42.5h | **60:00:00** | ~17h (~40%) |
 
 之前 script 注释里写"3 min/wave / 7.5h"是基于一个老的小 EVAL_N 估的，跟现在 EVAL_N 不
-匹配。把 `--time=08:00:00` （codetwice 旧）/ `--time=16:00:00` （4round 旧）跑满都不够
-（job 83793 烧了 3.4h 前 19/45 waves 才让我们注意到这个估算不对）。
+匹配。`--time=08:00:00`（codetwice 旧）/ `--time=16:00:00`（codetwice 第二轮 / 4round 旧）
+跑满都不够（job 83793 烧了 3.4h 才发现 HF broken；83824 用 8h 撑不住；83825 用 16h 边缘
+偏紧 → 最终 codetwice 20h / 4round 60h）。
 
 监控建议（bench wave 起来后 ~5min 看第一 wave 是否健康）：
 

@@ -6,25 +6,24 @@
 #SBATCH --gres=gpu:8
 #SBATCH --cpus-per-task=72
 #SBATCH --mem=1200G
-# 16h: 45 waves × ~17 min/wave = ~12.8h real ETA (per-cell timing measured at
-# 2.56s/it for SGLang EAGLE3 spec dec @ Qwen3-4B, with EVAL_N up to 400 for
-# math/commonsense). Old 8h estimate was based on a 3-min/wave guess that
-# didn't match current EVAL_N — see README §7.8.7.b table.
-#SBATCH --time=16:00:00
+# 20h: 45 waves × ~17 min/wave ≈ 12.8h ETA + ~7h headroom. Per-cell timing
+# measured at 2.56s/it (SGLang EAGLE3 spec dec on Qwen3-4B); wave time
+# bounded by max cell, most waves contain a 400-prompt cs/math cell. See
+# README §7.8.7.b for the cell-timing table.
+#SBATCH --time=20:00:00
 #SBATCH --output=experiments/Aurora-demo1/logs/snapshot_bench_phase6_codetwice_%j.log
 #SBATCH --error=experiments/Aurora-demo1/logs/snapshot_bench_phase6_codetwice_%j.log
 
-# Phase 6 (codetwice): bench AL on every Aurora snapshot from the
-# phase6_codetwice run, on ALL 5 domain evals, 2 reps each, 8-GPU wave parallel.
+# Phase 6 codetwice: snapshot bench wave.
 #
-# Aurora writes ckpts to checkpoints/<run_tag>/checkpoints/<subdir>/.
-# We scan for any subdir containing config.json (Aurora's actual naming
-# pattern, e.g., iter_500/, depends on version).
-#
-# Cell = (run_tag, iter_subdir, eval_domain, rep).
-# At default save_interval=500 + 6 segments × 3000 train steps/seg = 18000
-# total steps → 36 ckpts × 5 evals × 2 reps = 360 cells per run.
-#   8-GPU wave: 360/8 = 45 waves × ~3min = ~2.25h, comfortably within 8h.
+# - Cells = 36 ckpts × 5 eval domains × 2 reps = 360, 8-GPU wave-parallel
+#   (45 waves; wave time = max cell time).
+# - Inputs: iter_xxx/hf/{config.json, model.safetensors} produced by
+#   tools/patch_eagle3_hf.py (DCP→HF, see README §7.8.7.a). Do NOT use
+#   vendor/aurora/tools/convert_to_hf.py — its no-prune mode drops
+#   t2d/d2t and breaks SGLang's vocab-size assertion.
+# - Output: results/frozen_eval_trajectory_phase6_codetwice.csv
+#   (ckpt × eval × rep wide table, ingested by tools/ingest_event_log.py).
 
 set -euo pipefail
 
