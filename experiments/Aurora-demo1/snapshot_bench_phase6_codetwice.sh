@@ -6,7 +6,11 @@
 #SBATCH --gres=gpu:8
 #SBATCH --cpus-per-task=72
 #SBATCH --mem=1200G
-#SBATCH --time=08:00:00
+# 16h: 45 waves × ~17 min/wave = ~12.8h real ETA (per-cell timing measured at
+# 2.56s/it for SGLang EAGLE3 spec dec @ Qwen3-4B, with EVAL_N up to 400 for
+# math/commonsense). Old 8h estimate was based on a 3-min/wave guess that
+# didn't match current EVAL_N — see README §7.8.7.b table.
+#SBATCH --time=16:00:00
 #SBATCH --output=experiments/Aurora-demo1/logs/snapshot_bench_phase6_codetwice_%j.log
 #SBATCH --error=experiments/Aurora-demo1/logs/snapshot_bench_phase6_codetwice_%j.log
 

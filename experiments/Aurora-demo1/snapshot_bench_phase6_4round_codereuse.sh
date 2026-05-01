@@ -6,7 +6,12 @@
 #SBATCH --gres=gpu:8
 #SBATCH --cpus-per-task=72
 #SBATCH --mem=1200G
-#SBATCH --time=16:00:00
+# 60h: 150 waves × ~17 min/wave = ~42.5h real ETA (per-cell timing measured at
+# 2.56s/it; wave bound by max cell, almost every wave contains a 400-prompt
+# cs/math cell @ ~17 min). Old 16h estimate was based on a 3-min/wave guess —
+# see README §7.8.7.b. Cluster typically allows --time=72h on h200 partition,
+# so 60h leaves 12h headroom for slow-cell variance.
+#SBATCH --time=60:00:00
 #SBATCH --output=experiments/Aurora-demo1/logs/snapshot_bench_phase6_4round_codereuse_%j.log
 #SBATCH --error=experiments/Aurora-demo1/logs/snapshot_bench_phase6_4round_codereuse_%j.log
 

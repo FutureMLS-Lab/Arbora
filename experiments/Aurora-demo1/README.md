@@ -1245,93 +1245,118 @@ python experiments/Aurora-demo1/analysis/forgetting_metrics_4round.py \
 
 **workflow 总览（重要——必须按这个顺序）**：
 
-1. **§7.8.7.a 前置步骤：把 Aurora DCP ckpt 转成 HF 格式**（`vendor/aurora/tools/convert_to_hf.py`）
+1. **§7.8.7.a 前置步骤：把 Aurora DCP ckpt 转成 SGLang-EAGLE3-兼容 HF 格式**
+   （用本仓库 `tools/patch_eagle3_hf.py`，**不要**用 `vendor/aurora/tools/convert_to_hf.py`，详见下面 caveat）
 2. **§7.8.7.b 起 bench wave**（`sbatch ...`）
-3. §7.8.7.c bench script 已知约束（discovery glob、SBATCH 资源）
+3. §7.8.7.c bench script 已知约束（discovery glob、SBATCH 资源、--time 估算）
 
-##### 7.8.7.a 前置步骤：DCP → HF convert
+##### 7.8.7.a 前置步骤：DCP → HF convert（用本仓库 patch_eagle3_hf.py）
 
 **为什么需要**：Aurora trainer 写出的 ckpt 是 PyTorch DCP（Distributed Checkpoint）
 格式（`iter_xxx/model/__N_M.distcp` + `meta.json`），而 `benchmarks/bench_eagle3.py`
 的 `--speculative-draft-model-path` 期望 HuggingFace 标准格式（`config.json` +
-`model.safetensors`）。直接传 DCP 路径会 fail（`ModuleNotFoundError` /
-`config.json missing`）。Aurora 自带 `tools/convert_to_hf.py` 解决这个，但**需要
-在 bench wave 之前手跑一次**（per run，per ckpt）。
+`model.safetensors`）。
 
-**单 ckpt 命令**（先用一个 ckpt 验证环境通）：
+**坑（写下来以免重犯）**：Aurora 自带的 `vendor/aurora/tools/convert_to_hf.py` 在
+**no-prune 模式**下有两个 bug，对我们这个 EAGLE3 vocab-pruning（draft_vocab_size=32000，
+target vocab_size=151936）的训练**不能用**：
 
-```bash
-cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge/experiments/Aurora-demo1/vendor/aurora
-conda activate aurora    # 必须 aurora env，specforge env 会 ModuleNotFoundError；详见 §4.1
+1. **drop t2d/d2t**（line 189-190 显式 `continue` 跳过）—— 这俩是 32000-pruned-draft ↔
+   151936-target 的双向映射表，trainer 的 lm_head 是 [32000, 2560] 的 pruned 版本，
+   SGLang 必须靠 t2d/d2t 才能恢复完整 vocab 的输出
+2. **mis-set draft_vocab_size = vocab_size = 151936**（line 212）—— 应该是 32000
 
-RUN_DIR=/data/home/chuyi2024/rw/speculative-decoding/SpecForge/experiments/Aurora-demo1/checkpoints/phase6_codetwice_seed42
-ITER=$RUN_DIR/checkpoints/iter_0000501
+结果：bench wave 起来后所有 cell 报
+`AssertionError: self.org_vocab_size=151936 ... loaded_weight.shape[output_dim]=32000`，
+SGLang 装不进去。曾经在 job 83793 上烧了 3.4h GPU 才发现（failures.log 360 行全 fail）。
 
-python tools/convert_to_hf.py \
-    --input-dir $ITER/model \
-    --config $RUN_DIR/scratch_draft_model/config.json \
-    --output-dir $ITER/hf \
-    -f
-# 产物：$ITER/hf/{config.json, model.safetensors}
-```
-
-`--config` 必须传——Aurora 的 `iter_xxx/` 顶层和 `iter_xxx/model/` 都没有 `config.json`，
-默认值找不到；但同一 run dir 顶层的 `scratch_draft_model/config.json`（trainer 起步用
-的 random-init draft config）正好是同 architecture，可以直接复用。
-
-`WARNING: Missing keys: ['t2d', 'd2t', 'embed_tokens.weight']` 是 benign 的——EAGLE3
-draft 不存自己的 embed_tokens（共用 target 的），t2d/d2t 是 vocab pruning 时才有的
-mapping 表，没启用 prune 就是 missing。
-
-**全量循环**（每 ckpt ~20 sec，36 ckpt @ codetwice ≈ 12 min；4round ckpt 数视 SAVE_INTERVAL
-而定）：
+**正解**：用本仓库 `tools/patch_eagle3_hf.py`，从 DCP 直接读全部 16 个 key（含 t2d/d2t），
+strip `model_state.model.draft_model.` 前缀，cast 到 bfloat16 (trainer 训练 dtype)，
+keep t2d/d2t 为 int，写 `draft_vocab_size=32000` 的 config。idempotency check 用 safetensors
+header 看 t2d/d2t 是否已在（不全量 reload）。
 
 ```bash
 cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
-conda activate aurora
+conda activate aurora    # 必须 aurora env，需要 torch.distributed.checkpoint API；详见 §4.1
 
-RUN_DIR=$PWD/experiments/Aurora-demo1/checkpoints/phase6_codetwice_seed42
-CONFIG=$RUN_DIR/scratch_draft_model/config.json
-ITERS=( $(ls -d $RUN_DIR/checkpoints/iter_* | sort) )
-N=${#ITERS[@]}
-echo "Total $N iter dirs to convert"
+# 单 ckpt（debug / 验证产物）
+python experiments/Aurora-demo1/tools/patch_eagle3_hf.py \
+    --iter-dir experiments/Aurora-demo1/checkpoints/phase6_codetwice_seed42/checkpoints/iter_0000501
 
-cd $PWD/experiments/Aurora-demo1/vendor/aurora
-for i in "${!ITERS[@]}"; do
-    ITER=${ITERS[$i]}
-    OUT=$ITER/hf
-    if [[ -f $OUT/config.json && -f $OUT/model.safetensors ]]; then
-        echo "[$((i+1))/$N] $(basename $ITER) skip"; continue
-    fi
-    echo "[$((i+1))/$N] $(basename $ITER) ..."
-    python tools/convert_to_hf.py \
-        --input-dir $ITER/model --config $CONFIG --output-dir $OUT -f \
-        2>&1 | tail -2 || { echo "FAIL on $ITER"; break; }
-done
+# 全量 run（loop 所有 iter_xxx，每 ckpt ~20 sec，36 ckpt @ codetwice ≈ 12 min）
+python experiments/Aurora-demo1/tools/patch_eagle3_hf.py \
+    --run-dir experiments/Aurora-demo1/checkpoints/phase6_codetwice_seed42
 
-# 验证：HF 目录数 = ckpt 目录数
-ls -d $RUN_DIR/checkpoints/iter_*/hf 2>/dev/null | wc -l
+# 加 -f 强制重做（即使已转过）
+python experiments/Aurora-demo1/tools/patch_eagle3_hf.py \
+    --run-dir experiments/Aurora-demo1/checkpoints/phase6_codetwice_seed42 -f
 ```
 
-`if [[ -f $OUT/config.json && ... ]] skip` 实现幂等 —— 重跑 loop 不会重转已完成的
-ckpt。如果某个 ckpt 中途转错（比如磁盘满），删掉对应的 `iter_xxx/hf/` 重跑 loop 即可。
+期望产物（每 iter）：
 
-**4round_codereuse 同理**——把 `RUN_DIR` 换成 `phase6_4round_codereuse_seed42` 再跑同样
-loop。
+```
+iter_xxx/hf/
+├── config.json        # draft_vocab_size: 32000, vocab_size: 151936, dtype: bfloat16
+└── model.safetensors  # ~1.18 GB (16 keys: 14 model weights + t2d + d2t)
+```
+
+**4round_codereuse 同理**——把 `--run-dir` 换成 `phase6_4round_codereuse_seed42` 即可
+（脚本 idempotency 自动 skip 已转好的）。
+
+**坑 2（不要 pipe 到 tail）**：跑 loop 时**不要** `python ... 2>&1 | tail -50` —— `tail`
+默认会 buffer stdout 直到 EOF，用户会看到"卡住"几分钟没动静。脚本本身 `print(..., flush=True)`，
+直接前台跑（不加 pipe）就有逐 iter 进度。要保存 log 用 `tee` 而不是 `tail`。
 
 ##### 7.8.7.b sbatch bench wave
 
 ```bash
+# convert 完成后，先清掉旧 failures.log（避免误读上次 fail）
+rm -f experiments/Aurora-demo1/results/failures.log
 sbatch experiments/Aurora-demo1/snapshot_bench_phase6_codetwice.sh
 # → results/frozen_eval_trajectory_phase6_codetwice.csv
 
+# 4round 训完 + convert 完成后再起这条
+rm -f experiments/Aurora-demo1/results/failures.log
 sbatch experiments/Aurora-demo1/snapshot_bench_phase6_4round_codereuse.sh
 # → results/frozen_eval_trajectory_phase6_4round_codereuse.csv
 ```
 
-cell 数 ≈ `n_ckpt × 5 evals × 2 reps`（codetwice: 36 × 5 × 2 = 360；4round 视 ckpt 数
-而定，≈ 1200）。8 GPU wave 并行，每 cell ~3 min。codetwice ~2.3h（--time 8h），
-4round ~10h（--time 16h）。
+**真实 cell timing**（实测 `2.56s/it` for SGLang EAGLE3 spec dec @ Qwen3-4B）：
+
+| eval domain | EVAL_N | per-cell run 时长 | + server load 总时长 |
+|---|---:|---:|---:|
+| chat | 200 | 8.5 min | ~10 min |
+| finance | 200 | 8.5 min | ~10 min |
+| code | 364 | 15.5 min | ~16 min |
+| commonsense | 400 | 17 min | ~18 min |
+| math | 400 | 17 min | ~18 min |
+
+每个 wave = 8 cells 并行，wave time = max(cell time)；绝大多数 wave 含 400-prompt cell
+→ **wave avg ~17-18 min**。
+
+| Run | n_ckpt | n_cells | n_waves | 真实 ETA | `--time` 设置 |
+|---|---:|---:|---:|---:|---:|
+| codetwice | 36 | 360 | 45 | ~12.8h | **16:00:00** |
+| 4round_codereuse | ~120 | 1200 | 150 | ~42.5h | **60:00:00** |
+
+之前 script 注释里写"3 min/wave / 7.5h"是基于一个老的小 EVAL_N 估的，跟现在 EVAL_N 不
+匹配。把 `--time=08:00:00` （codetwice 旧）/ `--time=16:00:00` （4round 旧）跑满都不够
+（job 83793 烧了 3.4h 前 19/45 waves 才让我们注意到这个估算不对）。
+
+监控建议（bench wave 起来后 ~5min 看第一 wave 是否健康）：
+
+```bash
+JOB=<bench job id>
+SBLOG=experiments/Aurora-demo1/logs/snapshot_bench_phase6_codetwice_${JOB}.log
+grep "Wave done" $SBLOG | head -3        # 看 wave 在前进
+ls -la experiments/Aurora-demo1/results/failures.log 2>/dev/null  # 没 file = 没 cell fail
+ls experiments/Aurora-demo1/logs/bench_phase6_codetwice_seed42_iter_0000501_*_gpu0.log 2>/dev/null \
+    | head -1 | xargs tail -10           # 看 cell 实际在跑出 AL 数字
+```
+
+如果第一 wave 跑通（没 failures.log + bench cell log 有 `accept len: x.xx` 数字），
+基本稳了，等 ~12.8h（codetwice）或 ~42.5h（4round）。如果第一 wave 全 fail（failures.log
+出现 8 行），立即 `scancel <jobid>` 不浪费 GPU。
 
 ##### 7.8.7.c bench script discovery + SBATCH 资源约束
 
