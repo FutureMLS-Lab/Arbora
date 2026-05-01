@@ -24,6 +24,14 @@
 >
 > §5.4.2 (codetwice frozen-eval) 待 83828 完成，§5.4.3.h (4round frozen-eval) 待 83989 完成。
 > 设计目标"越概括越好"——motivation / idea / 实验结果三件事讲清楚就够，技术细节让 README 兜底。
+>
+> **2026-05-02 师兄 review**：看了 `figures/phase6_anchor_isolation_comparison.png`（codetwice vs
+> 4round_codereuse 同 prompts、唯一变量 isolation gap 的 anchor 对比图）后 confirm "**可以
+> 直接用 / 这个要发 EMNLP**"。论文目标随之升级到 **EMNLP** 级别：要求更严谨证据
+> （cross-seed CI、frozen-eval 一致性、ablation），相应的 future-work（§6.3）已加 seed=43
+> replicate 项。师兄另一个 hmmm 点：4round code² end (2.315) > codetwice code² end (2.288)
+> 即"中间隔了 4 段非 code 还能让 code² 终点反超"，可能是 positive transfer，待 frozen-eval
+> + 多 seed 验证后再 claim。
 
 **核心论点（thesis）**：把 EAGLE3 draft 训练从 offline shuffle 推到 online sequential
 （让 draft 跟 inference traffic 实时 finetune），会暴露**domain-shift forgetting**
@@ -585,11 +593,28 @@ end_R4 = 2.56
 每次 transition 都丢 ~0.4，**但每轮 24K 训练带来的 gain > forgetting**，所以 start
 净额上升。**learning rate > forgetting rate 的赛跑结果，不是没 forget**。
 
-跟 codetwice §5.4.1 决定性对比：
-- **codetwice**（同 24K prompts 直接相邻，**0 段非 self 隔离**）：跌幅 −0.02（噪声内）
-- **4round**（同 24K prompts，4 段非 self 隔离）：跌幅 +0.39
+跟 codetwice §5.4.1 决定性对比（**Fig 15** in §A.1，
+`figures/phase6_anchor_isolation_comparison.png`）：
 
-**跌幅 20× 量级差，唯一变量是中间隔了多少非 self domain → forgetting 的硬证据**。
+| | codetwice (back-to-back) | 4round (4-seg gap) | Δ |
+|---|---:|---:|---:|
+| code¹ end | 2.004 | 1.996 | **−0.008**（对照组干净）|
+| code² start | **1.982** | **1.608** | **−0.374** |
+| **isolation drop** | **+0.022** | **+0.388** | **18× ratio** |
+| code² end | 2.288 | 2.315 | +0.027 |
+| within-code² gain | +0.307 | +0.707 | +0.400 |
+
+- **code¹ end 几乎完全一致 (Δ=−0.008)** → 验证两个 run 的实验对照组干净（前 2 段
+  TRAFFIC_SEQ 同 math+code，第一段 code 训完应到同水平）。
+- **code² start 差 −0.374** → byte-identical 输入下 isolation 直接造成的 forgetting
+  量化值，**~20× 量级差**是 paper 的硬证据。
+- **code² end 4round 反超 codetwice (+0.027)** —— 这是 **hmmm 点**：4 段非 code
+  训练或许给 model 加了 general capability，反过来帮助 code 第二次学习（positive
+  transfer hypothesis）。也可能是单 seed 噪声 (~0.03)。**待 frozen-eval + 多 seed
+  验证再 claim**（详见 §6.3 future work）。
+- **within-code² gain 4round 是 codetwice 2.3×** → 4round 模型从 1.61 起步追到
+  2.32（+0.71），codetwice 从 1.98 起步只多涨到 2.29（+0.31）。说明 **recovery
+  过程比首次 learning 更激烈**。
 
 ##### 5.4.3.e Anchor data identity verification
 
@@ -688,6 +713,13 @@ drops，说明 model overfit training prompts 但 unseen prompts 上更差，这
 
 ### 6.3 Future work
 
+- **EMNLP-priority：seed=43 replicate of codetwice + 4round_codereuse**——
+  师兄 confirm paper 升级到 EMNLP 级别后，必须有 cross-seed 验证。两个 run
+  各跑一次 seed=43（每个 ~6h + ~18h GPU walltime），focus 验证以下两件事：
+  (a) §5.4.3.d Fig 15 的 isolation drop 0.388 vs 0.022 在 seed=43 下是否
+  保持 ≥10× 量级差（核心 finding 必须 robust）；(b) code² end 4round 反超
+  codetwice (+0.027) 是 positive-transfer 真信号还是单 seed 噪声（差值 0.03
+  与单 seed SE ≈ 0.04 同量级，**当前不能 claim**）。
 - 跨 seed 跑出 sequential / shuffled / codetwice / 4round 的 bootstrap CI
   （特别针对 §6.2 power 受限点：现在 codetwice 同 domain 切换 SE ≈ 0.04，
   3 seeds 能让 SE 缩到 ~0.025，4-5 seeds 到 ~0.02 — 足以 detect 真实
@@ -762,6 +794,7 @@ prompts）的 in-segment AL 切换跌幅 (−0.02 ± 0.04) 在统计噪声内；
 | Fig 12 | §5.4.3.a | `figures/phase6_4round_codereuse_seed42/live_al_round_drops_4round__pct_1.png` | 5 domain × 3 cross-round transition 的 forgetting drops 配对柱（pct_1 binning，paper 主用）|
 | Fig 13 | §5.4.3.c | `figures/phase6_4round_codereuse_seed42/start_al_round_progression__start.png` | 5 domain × 3 window size × 4 round 的 start AL saturating curve（每 panel 5 条 line）|
 | Fig 14 | §5.4.3.c | `figures/phase6_4round_codereuse_seed42/start_al_round_progression__delta.png` | 同上但 y = R(n+1) − R(n) 增量；显示 saturation slope 形态 |
+| **Fig 15** ⭐⭐⭐ | **§5.4.3.d** | `figures/phase6_anchor_isolation_comparison.png` | **决定性对比图**：codetwice (back-to-back) vs 4round_codereuse (4-seg gap) 的 code anchor 4 个 anchor 点（code¹ start/end + code² start/end）。同 prompts byte-identical，唯一变量是 isolation gap → drop 0.022 vs 0.388 (18× ratio) 是 forgetting 因 time-isolation 的硬证据。师兄 confirm "可以直接用 / EMNLP-grade" |
 
 ### A.2 Supplementary（论文附录用）
 
@@ -893,5 +926,6 @@ prompts）的 in-segment AL 切换跌幅 (−0.02 ± 0.04) 在统计噪声内；
 - `8ae93cd`：Outline §5.4.1 codetwice live-AL findings + README §7.8.7 DCP→HF flow + ylabel fix
 - `2f5e1f6`：Outline §3.2.bis bench wave purpose + §4.4.4 job table
 - `deadbfd`：Outline §5.4.3 4round live-AL findings + README §7.8.5.ter 3-script family
+- `cacbf38` / `d27d3fc`：`compare_codetwice_vs_4round_anchor.py` + 修标注重叠（决定性对比图脚本，paper Fig 15）
 
 完整 commit 链可 `git log --oneline -- experiments/Aurora-demo1/`。

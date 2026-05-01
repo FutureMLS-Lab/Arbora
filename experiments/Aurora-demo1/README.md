@@ -1290,6 +1290,7 @@ python experiments/Aurora-demo1/analysis/live_al_round_drops_4round.py \
 | `live_al_round_progression_4round.py` | `al_segment_bins.csv` | `live_al_round_progression.png`（5 domain × {start, end} × 4 round × dual binning, 2-panel）| 仅 stdout, code anchor 4 round start/end | 一图看完 5 domain 的 saturation 形态 |
 | `anchor_start_al_at_multiple_windows.py` | `acc_len_per_step.tsv` 直接读 | `anchor_start_al_at_multiple_windows.png`（code anchor × 4 window 2×2 grid, 含不可信 W=24 panel 作 debug 对照） | 仅 stdout, code anchor × 4 window | debug "narrow window 是否更接近 cold-start"（结论：W=24 是 boundary artifact 不可信，详见 §5.4.3.c） |
 | `start_al_round_progression_4round.py` | `acc_len_per_step.tsv` 直接读 | `start_al_round_progression__start.png`（5 domain × 3 window，1×3 grid）+ `__delta.png`（同 schema, y=R(n+1)-R(n) 增量）| `__start.csv`（60 行）+ `__delta.csv`（45 行）| **paper-grade**：5 domain × 3 window × {start AL + 增量} 全集 |
+| `compare_codetwice_vs_4round_anchor.py` | 两个 run 的 `al_segment_bins.csv` | `figures/phase6_anchor_isolation_comparison.png` ⭐⭐⭐ Fig 15 | stdout 4×4 表 | **决定性对比图**（paper §5.4.3.d）：codetwice vs 4round_codereuse 同 prompts 下 isolation drop 0.022 vs 0.388 (18× ratio)，师兄 confirm EMNLP-grade |
 
 CLI 速查（按上面表的顺序）：
 
@@ -1927,6 +1928,7 @@ scp chuyi2024@<cluster_login_ip>:/data/home/chuyi2024/rw/speculative-decoding/Sp
 | `live_al_round_progression.png` (4round only) | 2-panel comprehensive | 5 domain × {start, end} × 4 round × dual binning，信息量大但 lots-of-lines；supplementary |
 | `anchor_start_al_at_multiple_windows.png` (4round only) | 2×2 grid debug | code anchor × 4 window (含**不可信** W=24 panel)；用来论证主图为何选 W=240，**不入 paper 主图** |
 | `code_anchor_start_al_table.png` (4round only) | dark-theme 表格图 | advisor-facing 微信用，**不入 paper** |
+| `phase6_anchor_isolation_comparison.png` ⭐⭐⭐ (cross-run) | 1-panel comparison line | **Fig 15 决定性对比图** (paper §5.4.3.d)：codetwice vs 4round_codereuse 同 prompts 下 anchor 的 4 个 anchor 点 + isolation drop 0.022 vs 0.388 (18× ratio)。师兄 2026-05-02 confirm "可以直接用 / EMNLP-grade" |
 
 **待出**（frozen-eval 分析，bench wave 完成后）：
 
