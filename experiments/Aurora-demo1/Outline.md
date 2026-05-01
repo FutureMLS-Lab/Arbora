@@ -458,10 +458,79 @@ snapshot bench wave (job 83793) 跑完后，36 个 ckpt × 5 eval domain × 2 re
   的差距，决定了"再多一段 code"在 generalization 上是否真的买到东西（vs
   仅仅 saturate 训练 prompts）。
 
-#### 5.4.3 4round_codereuse（pending training 83541 + bench wave 完成）
+#### 5.4.3 4round_codereuse（live-AL 已出，frozen-eval 待 4round bench wave）
 
-20 段 4 轮的 live-AL trajectory 和 4 round forgetting metric 待 83541 训完后
-跑出。重点观察：
+83541 已 COMPLETED（18h22min wall, 20 段全 exit 0, 120 ckpts），live-AL 数据
+已经能算出 5 domain × 3 round-transition 的跌幅表（`live_al_round_drops_4round.py`
+脚本，详见 README §7.8.5.bis；同时输出 `reqs_1000` 和 `pct_1` 两个粒度版本）。
+
+##### 5.4.3.a Live-AL re-entry drops（5 × 3 = 15 cells）
+
+每个 domain 在每个 cross-round transition（R1→R2, R2→R3, R3→R4）末→头 1k reqs 跌幅：
+
+| domain | ΔR1→R2 | ΔR2→R3 | ΔR3→R4 |
+|---|---:|---:|---:|
+| math | +0.66 | +0.40 | +0.43 |
+| **code (anchor)** | +0.39 | +0.41 | +0.37 |
+| commonsense | +0.32 | +0.33 | +0.28 |
+| finance | +0.16 | +0.18 | +0.22 |
+| chat | +0.05 | +0.09 | +0.06 |
+
+（数据来自 `figures/phase6_4round_codereuse_seed42/live_al_round_drops_4round__reqs_1000.csv`；
+同 schema 的 `pct_1` 版本 figure path 同目录后缀 `__pct_1`。）
+
+**关键发现**：
+
+1. **所有 5 domain 在每个 cross-round transition 上都有正跌幅** —— forgetting
+   普遍存在，不是某个 domain 特例。
+2. **code anchor 的跌幅极稳定（0.37 - 0.41）** —— 4 次 prompts 完全一样，
+   跌幅几乎不随轮数变化。这点跟 codetwice 实验关键 contrast：codetwice 同 prompts
+   连续两段（无中间 domain）跌幅 −0.02（在噪声内），4round 同 prompts 隔 4 段跌幅
+   ~0.4——**说明 same-prompts 的 forgetting 受时间隔离决定，而不是"同 prompts 永
+   不 forget"**。这强化了 §5.4.1 的 caveat：codetwice "无 forget"严格只是
+   "epoch 2 of same prompts 无 forget"，而**当中间隔了其它 domain 时，即使是
+   same prompts 也会 forget**。
+3. **跌幅大小排序 math > code/cs > fin > chat** —— 跟 §5.4.1 中观察的"chat / fin
+   绝对 AL 上限低"一致，跌幅幅度跟 domain 的"AL ceiling - 当前 model state"成正比。
+4. **跌幅随轮数有缩小趋势（math: 0.66→0.43, cs: 0.32→0.28）但不单调** —— 暗示
+   多轮重曝产生的累积 capability 让"再 forget"幅度变小，但 saturation 还没到。
+
+##### 5.4.3.b Cross-round end-of-round AL ramps（saturation 速度）
+
+5 个 domain 在 4 轮末尾的 mean AL（segment last 1% bin）演化，看 marginal
+gain 是否 saturating：
+
+| domain | end R1 | end R2 | end R3 | end R4 | R4 − R1 | R4 − R3 |
+|---|---:|---:|---:|---:|---:|---:|
+| math | 3.164 | 3.422 | 3.582 | 3.614 | +0.45 | **+0.032** |
+| **code (anchor)** | 1.996 | 2.315 | 2.460 | 2.559 | +0.56 | **+0.099** |
+| commonsense | 2.202 | 2.412 | 2.540 | 2.616 | +0.41 | **+0.076** |
+| finance | 1.803 | 1.973 | 2.156 | 2.178 | +0.38 | **+0.022** |
+| chat | 1.763 | 1.876 | 2.001 | 2.054 | +0.29 | **+0.053** |
+
+- **所有 domain R3→R4 marginal gain 都 < 0.10**，明显 saturating。fin 和 math 几乎
+  到顶（gain ≤ 0.03）。
+- **anchor (code) 跟 non-anchor (math/cs/fin/chat) saturation 速度同量级** ——
+  code 4 次同 prompts 的 R4 总 gain +0.56 vs non-anchor 域的 +0.29-0.45。两者在
+  同一量级，**说明 prompt-set diversity 对 saturation 速度影响有限**，dominant 因素
+  是"重曝次数"本身。
+
+##### 5.4.3.c 待 frozen-eval bench wave 跑完后补的 §5.4.3.d
+
+bench wave (`snapshot_bench_phase6_4round_codereuse.sh`，~42.5h ETA) 出
+`frozen_eval_trajectory_phase6_4round_codereuse.csv` 后，跑
+`forgetting_metrics_4round.py` 得到：
+
+- 每个 domain × 每个 round 的 `peak_R{r}`、`end_R{r}`、`return_R{r}` (r ∈ {1,2,3,4})
+- 跨轮指标 `forgetting_R1→Rr`、`recovery_Rr`、`cumulative_recovery = peak_R4 − return_R2`
+- code anchor caveat（saturation 数字单独章节，`--anchor-domain code` 默认行为）
+
+跟 §5.4.3.a 的 live-AL drops 互相印证 —— 如果 frozen-eval drops 跟 live-AL drops
+**同方向同量级**，forgetting claim 极强；如果 frozen-eval drops **显著大于** live-AL
+drops，说明 model overfit training prompts 但 unseen prompts 上更差，这个 gap
+本身就是 finding。
+
+##### 5.4.3 caveat 总结
 
 - **anchor caveat**：code 锚点 4 次都是同一份 prompt，所以 `peak_code_R{r}`
   for r > 1 反映的是对**同一组 prompts 的 saturation**，不是对新 code 数据

@@ -1217,6 +1217,54 @@ per-step tsv 在 cluster 本地保留（`results/<run>/acc_len_per_step.tsv`）�
 后 1%"、"前 500 reqs"、"中段稳态" 等自定义窗口都可以用 pandas 后处理 CSV 或者新写脚本
 重抽 tsv 实现，**不需要重跑 GPU**。
 
+#### 7.8.5.bis `analysis/live_al_round_drops_4round.py`：4 轮 live-AL re-entry 跌幅
+
+`al_segment_bins.csv`（同时含 `pct_1` 和 `reqs_1000` 两套 binning）的下游消费者，
+专门算 4round 实验里 **5 个 domain × 3 个 round transition** 的 live-AL 跌幅。每个 cell：
+
+```
+drop = mean_AL[end of prior round's last bin]
+     − mean_AL[start of next round's first bin]
+```
+
+"last/first bin" 的定义跟 binning kind 走，**默认两套都出**：
+
+| bin_kind | first bin | last bin | 适合看 |
+|---|---|---|---|
+| `reqs_1000` | 头 1 000 reqs（idx 0）| 尾 1 000 reqs（idx 23 @ PER_SEG=24K）| 跨段绝对刻度对比；smoother（n_steps 多） |
+| `pct_1` | 头 1%（idx 0，≈240 reqs）| 尾 1%（idx 99）| segment 长度归一化对比；finer-grained（n_steps 少 4×）|
+
+正值 = model 在那 4 段非本 domain segments 期间"忘了"该 domain 的能力。具体单位是
+**trainer log 上对训练 prompts 测的 AL**（live signal），所以这个跌幅严格说是"在训练
+prompts 上的 forgetting"，不是"在 unseen prompts 上的 generalization 退化"——后者要
+§7.8.6 `forgetting_metrics_4round.py` 用 bench wave 出的 frozen-eval csv 才能算。
+
+**两套 forgetting 数据互补**：
+
+| 脚本 | 数据源 | 测什么 | 何时跑 |
+|---|---|---|---|
+| `live_al_round_drops_4round.py` | trainer per-step log（`acc_len_per_step.tsv` → `al_segment_bins.csv`）| training-prompt 上的 forgetting | training 一结束就能跑（**不依赖 bench wave**） |
+| `forgetting_metrics_4round.py` | bench wave 的 `frozen_eval_trajectory_phase6_4round_codereuse.csv` | unseen-prompt 上的 forgetting + recovery + cumulative gain | 等 bench wave 跑完（~42.5h） |
+
+CLI：
+
+```bash
+python experiments/Aurora-demo1/analysis/live_al_round_drops_4round.py \
+    --csv experiments/Aurora-demo1/results/phase6_4round_codereuse_seed42/al_segment_bins.csv \
+    --out-prefix experiments/Aurora-demo1/figures/phase6_4round_codereuse_seed42/live_al_round_drops_4round
+# 产物（默认 reqs_1000 + pct_1 两套各一对，文件名带 __<bin_kind> 后缀）：
+#   <prefix>__reqs_1000.csv     5 × 3 = 15 行 (domain, transition, end_prior, start_next, drop)
+#   <prefix>__reqs_1000.png     grouped bar (5 domain × 3 transition)
+#   <prefix>__pct_1.csv         同 schema, pct_1 binning
+#   <prefix>__pct_1.png         同样 grouped bar
+# 想只跑一套加 --bin-kinds reqs_1000 或 --bin-kinds pct_1
+```
+
+**code 是 anchor**（4 次同一份 round1/code.jsonl prompts），所以 code 那行的跌幅
+是"对同一 prompt 集的纯 forgetting"测量；其它 4 个 domain 的 R1↔R2、R3↔R4 prompt 集
+不同（round1/* vs round2/*），跌幅里有"forgetting + prompt-distribution shift"两种
+贡献的混合，**写 paper 引用时 anchor row（code）的解读最干净**。
+
 #### 7.8.6 `analysis/forgetting_metrics_4round.py`：4 轮 forgetting 指标
 
 `forgetting_metrics.py` 的 4-round 版本。**不动**原 2-round 脚本。关键差异：
