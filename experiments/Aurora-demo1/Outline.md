@@ -1,9 +1,19 @@
 # Paper Outline: Domain-shift Forgetting in Online Speculative Decoding
 
-> **Status (2026-05-01)**：phase6 codetwice full ✅ done（job 83542 COMPLETED，6 段全 exit 0）；
-> phase6 4round_codereuse full 🔄 仍在跑（job 83541，elapsed ~12.5h，剩 ~6h）；codetwice
-> snapshot bench wave 已起 (job 83793, R)。§5.4 已用 codetwice live-AL 填了 cross-domain
-> switch-drop 量化；4round live-AL + frozen-eval 待 83541 / 83793 完工再补。设计目标
+> **Status (2026-05-01 晚)**：
+>
+> - phase6 codetwice full ✅ done（job 83542，6.0h，6 段全 exit 0）
+> - phase6 4round_codereuse full 🔄 R（job 83541，elapsed ~16h50min，剩 ~1h50min；seg 17/20 round2/cs 在跑）
+> - codetwice snapshot bench wave 🔄 R（job 83825，--time=16h，ETA ~12.8h）
+>   - 之前 job 83793 用 broken HF（`vendor/aurora/tools/convert_to_hf.py` no-prune 模式
+>     drop t2d/d2t + 错写 draft_vocab_size=151936）→ 360 cells 全 fail；改用本仓库
+>     `tools/patch_eagle3_hf.py` 直接从 DCP 读全部 16 个 key 后修复，详见 README §7.8.7.a
+>   - 之前 job 83824 用 8h --time（基于老的 3min/wave 估算）→ scancel；新 job 83825
+>     用 16h --time 覆盖实测 17min/wave × 45 waves ≈ 12.8h
+> - 4round snapshot bench wave ⏳ pending（等 83541 训完 + 4round convert，--time=60h, ETA ~42.5h）
+>
+> §5.4.1 已用 codetwice live-AL 填了 cross-domain switch-drop 量化；§5.4.2 待 83825
+> 完成（codetwice frozen-eval）；§5.4.3 待 83541 完成 + 4round bench wave。设计目标
 > "越概括越好"——motivation / idea / 实验结果三件事讲清楚就够，技术细节让 README 兜底。
 
 **核心论点（thesis）**：把 EAGLE3 draft 训练从 offline shuffle 推到 online sequential
@@ -87,6 +97,35 @@ baseline_round1_2 [240K]）。
 3. **Per-token α_k**（`per_token_accept_rate`）：cumulative accept_length 拆
    成每位 token 的命中概率，offline 修复了 demo1 老脚本里 `train/acc_k` 的
    口径错位（详见 draft-demo2 README §1.4）。
+
+#### 3.2.bis 为什么 (1) 和 (2) 都需要——live AL 是混合信号，frozen-eval 才能隔离 forgetting
+
+Live AL trace 来自训练中"当前 segment 在干什么"——比如 cs 段训练时，trainer 只看到
+cs prompts，输出的 acc_len 反映的是**当前 model state 在 cs prompts 上的表现**，
+完全没有 code prompt 经过模型，**不存在"model 还能不能做 code"的信号**。所以 live AL
+对 forgetting 的回答力是部分的：能告诉你 cross-segment switch 时段间起点跌幅（模型
+对新 domain 的冷启动），不能告诉你"训完 cs/fin/chat 之后 model 在 code 上掉了多少"。
+
+Frozen-eval AL matrix 把这两件事分开：
+
+| 信号 | 实验设置 | 能回答什么 |
+|---|---|---|
+| **Live AL trace** | trainer 训练中输出 acc_len，input 跟着 segment 切换 | 跨域切换时段间起点的"重新冷启动"幅度（对**新** domain 的初次 acc）；段内学习速率 |
+| **Frozen-eval matrix** | trainer 每 N 步存 ckpt，bench wave 把每个 ckpt 在 5 个 domain 各 200-400 个**固定** prompt 上重跑（model 冻住，inputs 标准化）| 在训练时刻 T 时，model 在 domain D 上的**真实 capability**（不依赖此刻 trainer 在看什么）；forgetting/recovery 的核心证据 |
+
+具体到 paper §5.4 的 hypothesis：
+
+- **codetwice §5.4.2**：seg 1 末（一段 code 后）、seg 2 末（两段 code 后）、seg 5 末
+  （cs/fin/chat 全训完后）这三个 ckpt 在 **code domain frozen eval** 上的 AL，决定：
+  (a) 第二段 code 暴露在 generalization 上是否真有增益（vs 仅 saturate 训练 prompts），
+  (b) cs/fin/chat 训完之后 code capability 掉了多少（real forgetting）。Live AL 这两件
+  事都答不出。
+- **4round §5.4.3**：4 轮中每个 non-anchor domain（math/cs/fin/chat）在 R1/R2/R3/R4 末
+  尾的 frozen-eval AL，决定 cross-round forgetting/recovery dynamics 是否随轮数 saturate。
+
+**bench wave 因此是 paper 的核心数据获取步骤**——单次 wave 等于一张 36 ckpt × 5 eval ×
+2 rep = 360 cell 的矩阵，约 12.8h GPU walltime（codetwice），是论文 §5.4.2 / §5.4.3
+所有定量结论的基础数据集。
 
 ### 3.3 四种 traffic shape（实验设计变量）
 
@@ -256,15 +295,18 @@ section，并默认从聚合 bootstrap CI 排除。
 新写 `forgetting_metrics_4round.py` 处理 occurrence-based round indexing
 （4round 中每个 domain 出现 4 次而 round1/round2 prefix 只有 2 个 unique 值）。
 
-#### 4.4.4 当前状态（2026-05-01）
+#### 4.4.4 当前状态（2026-05-01 晚）
 
-| Job | Mode | Shape | 状态 | Wall (实测/预计) |
-|---|---|---|---|---|
-| 83487 | smoke | codetwice | ✅ done | ~28 min |
-| 83488 | smoke | 4round_codereuse | ✅ done | ~67 min |
-| 83542 | full | codetwice | ✅ done (gpuh2001) | ~6.0h |
-| 83541 | full | 4round_codereuse | 🔄 running on gpuh2002 | ~18h 预计（elapsed 12.5h）|
-| 83793 | bench wave | codetwice | 🔄 R on gpuh2001 | ~2.3h 预计 |
+| Job | Mode | Shape | 节点 | 状态 | Wall（实测/预计） |
+|---|---|---|---|---|---|
+| 83487 | smoke | codetwice | h2002 | ✅ done | ~28 min |
+| 83488 | smoke | 4round_codereuse | h2002 | ✅ done | ~67 min |
+| 83542 | full training | codetwice | h2001 | ✅ done | ~6.0h（6 段全 exit 0）|
+| 83541 | full training | 4round_codereuse | h2002 | 🔄 R | ~18h 预计（elapsed 16h50min, seg 17/20）|
+| 83793 | bench wave (broken) | codetwice | h2001 | ❌ scancel | 3.4h 跑了 19/45 waves 全 fail（HF 缺 t2d/d2t）|
+| 83824 | bench wave (8h --time) | codetwice | h2001 | ❌ scancel | 用 patched HF 跑通了，但 --time 不够（实测 ~17min/wave，需 16h） |
+| 83825 | bench wave (16h --time) | codetwice | h2001 | 🔄 R | ~12.8h 预计（45 waves × ~17min/wave）|
+| (待提交) | bench wave (60h --time) | 4round_codereuse | (h2002 释放后) | ⏳ 待 | ~42.5h 预计（150 waves × ~17min）|
 
 smoke 的 al_segment_bins 图（验证脚本 + design）：
 
