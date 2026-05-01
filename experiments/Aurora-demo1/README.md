@@ -1013,7 +1013,7 @@ sbatch --export=ALL,PER_SEGMENT=8000,SAVE_INTERVAL=100 \
     experiments/Aurora-demo1/run_phase6_codetwice.sh full 42
 ```
 
-#### 7.8.4 已完成的 smoke run + 已提交的 full run（2026-04-30）
+#### 7.8.4 已完成的 smoke run + full run 状态（2026-05-01 更新）
 
 | Job | Mode | Shape | 节点 | 状态 | 墙钟 | run_tag |
 |---|---|---|---|---|---|---|
@@ -1021,10 +1021,12 @@ sbatch --export=ALL,PER_SEGMENT=8000,SAVE_INTERVAL=100 \
 | 83488 | smoke | 4round_codereuse | gpuh2002 | ✅ done | ~67 min | `phase6_4round_codereuse_smoke_seed42_83488` |
 | 83528 | full | 4round_codereuse | gpuh2002 | ❌ TIMEOUT seg 0 (exit=124, dt=1800s) | — | 默认 segment timeout 30 min 不够 full 用；patch 后重提 |
 | 83529 | full | codetwice | gpuh2002 | ❌ 已 scancel | — | 同样会踩 timeout；scancel + patch 后重提 |
-| **新提交** | full | 4round_codereuse + codetwice | — | 等 patch 落地后重提 | ~10h + ~30h | 默认 `AURORA_SEGMENT_TIMEOUT_SEC=14400`（4h）已 baked in |
+| 83542 | full | codetwice | gpuh2001 | ✅ done | ~6.0h | `phase6_codetwice_seed42`（6 段全 exit 0, n=24000）|
+| 83541 | full | 4round_codereuse | gpuh2002 | 🔄 R | ~18h 预计（elapsed ~12.5h, 13/20 段完成）| `phase6_4round_codereuse_seed42` |
+| 83793 | bench wave | codetwice | gpuh2001 | 🔄 R | ~2.3h 预计 | snapshot bench: 36 ckpt × 5 evals × 2 reps = 360 cells |
 
-队列里 jxliu 的 `habs_openmx`（job 83265）占着 h2001 还有 ~60h，所以 83529 不会落 h2001，
-得等 83528 跑完 h2002 → 串行总 wall 大约 **40h**（4round 30h + codetwice 10h）。
+`AURORA_SEGMENT_TIMEOUT_SEC=14400`（4h）已 baked in（commit `e0839a0`），83541 / 83542 都
+没踩 timeout。codetwice 实测每段 ~57 min，4round_codereuse 实测每段 ~53 min。
 
 验证（每段 1K req，每 segment 200–300 s）：
 
@@ -1218,10 +1220,89 @@ python experiments/Aurora-demo1/analysis/forgetting_metrics_4round.py \
     --out experiments/Aurora-demo1/figures/phase6_4round_codereuse_seed42_FINAL/forgetting_metrics_4round.md
 ```
 
-#### 7.8.7 Snapshot bench scripts（等 full run 完成后再跑）
+#### 7.8.7 Snapshot bench scripts（每个 full run 完成后再跑）
 
-每个 traffic shape 配一个独立的 bench 脚本（拷自 `snapshot_bench_wave.sh`，只改 glob
-和聚合输出 csv 名）：
+每个 traffic shape 配一个独立的 bench 脚本：`snapshot_bench_phase6_codetwice.sh` /
+`snapshot_bench_phase6_4round_codereuse.sh`。最终目标是把每个 ckpt 在 5 个 eval domain
+上 bench 出 frozen-eval AL，汇总到 `results/frozen_eval_trajectory_phase6_<shape>.csv`。
+
+**workflow 总览（重要——必须按这个顺序）**：
+
+1. **§7.8.7.a 前置步骤：把 Aurora DCP ckpt 转成 HF 格式**（`vendor/aurora/tools/convert_to_hf.py`）
+2. **§7.8.7.b 起 bench wave**（`sbatch ...`）
+3. §7.8.7.c bench script 已知约束（discovery glob、SBATCH 资源）
+
+##### 7.8.7.a 前置步骤：DCP → HF convert
+
+**为什么需要**：Aurora trainer 写出的 ckpt 是 PyTorch DCP（Distributed Checkpoint）
+格式（`iter_xxx/model/__N_M.distcp` + `meta.json`），而 `benchmarks/bench_eagle3.py`
+的 `--speculative-draft-model-path` 期望 HuggingFace 标准格式（`config.json` +
+`model.safetensors`）。直接传 DCP 路径会 fail（`ModuleNotFoundError` /
+`config.json missing`）。Aurora 自带 `tools/convert_to_hf.py` 解决这个，但**需要
+在 bench wave 之前手跑一次**（per run，per ckpt）。
+
+**单 ckpt 命令**（先用一个 ckpt 验证环境通）：
+
+```bash
+cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge/experiments/Aurora-demo1/vendor/aurora
+conda activate aurora    # specforge env 没有 aurora 包
+
+RUN_DIR=/data/home/chuyi2024/rw/speculative-decoding/SpecForge/experiments/Aurora-demo1/checkpoints/phase6_codetwice_seed42
+ITER=$RUN_DIR/checkpoints/iter_0000501
+
+python tools/convert_to_hf.py \
+    --input-dir $ITER/model \
+    --config $RUN_DIR/scratch_draft_model/config.json \
+    --output-dir $ITER/hf \
+    -f
+# 产物：$ITER/hf/{config.json, model.safetensors}
+```
+
+`--config` 必须传——Aurora 的 `iter_xxx/` 顶层和 `iter_xxx/model/` 都没有 `config.json`，
+默认值找不到；但同一 run dir 顶层的 `scratch_draft_model/config.json`（trainer 起步用
+的 random-init draft config）正好是同 architecture，可以直接复用。
+
+`WARNING: Missing keys: ['t2d', 'd2t', 'embed_tokens.weight']` 是 benign 的——EAGLE3
+draft 不存自己的 embed_tokens（共用 target 的），t2d/d2t 是 vocab pruning 时才有的
+mapping 表，没启用 prune 就是 missing。
+
+**全量循环**（每 ckpt ~20 sec，36 ckpt @ codetwice ≈ 12 min；4round ckpt 数视 SAVE_INTERVAL
+而定）：
+
+```bash
+cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
+conda activate aurora
+
+RUN_DIR=$PWD/experiments/Aurora-demo1/checkpoints/phase6_codetwice_seed42
+CONFIG=$RUN_DIR/scratch_draft_model/config.json
+ITERS=( $(ls -d $RUN_DIR/checkpoints/iter_* | sort) )
+N=${#ITERS[@]}
+echo "Total $N iter dirs to convert"
+
+cd $PWD/experiments/Aurora-demo1/vendor/aurora
+for i in "${!ITERS[@]}"; do
+    ITER=${ITERS[$i]}
+    OUT=$ITER/hf
+    if [[ -f $OUT/config.json && -f $OUT/model.safetensors ]]; then
+        echo "[$((i+1))/$N] $(basename $ITER) skip"; continue
+    fi
+    echo "[$((i+1))/$N] $(basename $ITER) ..."
+    python tools/convert_to_hf.py \
+        --input-dir $ITER/model --config $CONFIG --output-dir $OUT -f \
+        2>&1 | tail -2 || { echo "FAIL on $ITER"; break; }
+done
+
+# 验证：HF 目录数 = ckpt 目录数
+ls -d $RUN_DIR/checkpoints/iter_*/hf 2>/dev/null | wc -l
+```
+
+`if [[ -f $OUT/config.json && ... ]] skip` 实现幂等 —— 重跑 loop 不会重转已完成的
+ckpt。如果某个 ckpt 中途转错（比如磁盘满），删掉对应的 `iter_xxx/hf/` 重跑 loop 即可。
+
+**4round_codereuse 同理**——把 `RUN_DIR` 换成 `phase6_4round_codereuse_seed42` 再跑同样
+loop。
+
+##### 7.8.7.b sbatch bench wave
 
 ```bash
 sbatch experiments/Aurora-demo1/snapshot_bench_phase6_codetwice.sh
@@ -1231,15 +1312,30 @@ sbatch experiments/Aurora-demo1/snapshot_bench_phase6_4round_codereuse.sh
 # → results/frozen_eval_trajectory_phase6_4round_codereuse.csv
 ```
 
-bench glob `phase6_<shape>_seed*` 通过**两道过滤**跳过 smoke + 备份目录：
-1. **glob 位置**：smoke run_tag = `phase6_<shape>_smoke_seed42_<jobid>`（`_smoke_` 在 `_seed` 前），不匹配 `phase6_<shape>_seed*`
-2. **`case *smoke* continue` 显式 fallback**：即使将来命名约定变化让 glob 误匹配 smoke，循环开头的 `*smoke*) continue` 兜底跳过
+cell 数 ≈ `n_ckpt × 5 evals × 2 reps`（codetwice: 36 × 5 × 2 = 360；4round 视 ckpt 数
+而定，≈ 1200）。8 GPU wave 并行，每 cell ~3 min。codetwice ~2.3h（--time 8h），
+4round ~10h（--time 16h）。
 
-注意：bench glob **写死成 `phase6_codetwice_seed*` / `phase6_4round_codereuse_seed*`**。
-如果未来改 `RUN_NAME` 自定义后缀（比如 `phase6_codetwice_v2`），bench 不会自动发现，
-要同步改 bench 脚本的 glob 行 (line 59)。`_FINAL_<ts>` 备份目录目前不属于过滤范围 ——
-若手工把 backup 目录也放进 `checkpoints/` 里，bench 会重复扫一遍；约定上 backup
-应该只进 `results/`，`checkpoints/` 只放训练 run 本身的目录。
+##### 7.8.7.c bench script discovery + SBATCH 资源约束
+
+**discovery glob**（commit `662c80d` 后）：bench script 的 line 70 要求每个 `iter_xxx/`
+里有 **`hf/config.json`**（不是顶层 `config.json`），传给 bench 的 path 是 `iter_xxx/hf`。
+这是 §7.8.7.a 转换步骤的 hard 依赖——**没跑 convert loop 直接 sbatch 会 `Discovered 0
+bench cells` + `FATAL: no snapshots`**（exit 1 in 2 sec）。
+
+**glob 名空间**：bench glob `phase6_<shape>_seed*` 通过**两道过滤**跳过 smoke + 备份：
+1. **glob 位置**：smoke run_tag = `phase6_<shape>_smoke_seed42_<jobid>`（`_smoke_` 在 `_seed` 前），不匹配 `phase6_<shape>_seed*`
+2. **`case *smoke* continue` 显式 fallback**：循环开头的 `*smoke*) continue` 兜底跳过即使 glob 误匹配的 smoke
+
+bench glob **写死成 `phase6_codetwice_seed*` / `phase6_4round_codereuse_seed*`**。如果
+未来改 `RUN_NAME` 自定义后缀（比如 `phase6_codetwice_v2`），bench 不会自动发现，要
+同步改 bench 脚本的 glob 行（line 60）。`.bak.*` 备份目录会被 glob 匹到，但循环里
+`if [[ ! -d "$aurora_ckpt_root" ]]` (line 65) 会跳过没有 `checkpoints/` 子目录的 backup
+（比如老 `_FINAL_<ts>` 风格的备份只在 `results/` 里，不会进 `checkpoints/`）。
+
+**SBATCH 资源**（commit `e86255c` 后）：从 `192 cores / 1900G` 改成 `72 cores / 1200G`
+（`--gres=gpu:8` 不变），适应 shared partition——h2002 被别的 job 占着时，72c/1200G
+可以在 h2001 落地；老的 192c/1900G 会无限 PD（h2001 上单 user 拿不到那么多 core）。
 
 ---
 
