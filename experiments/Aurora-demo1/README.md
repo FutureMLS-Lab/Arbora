@@ -1265,6 +1265,53 @@ python experiments/Aurora-demo1/analysis/live_al_round_drops_4round.py \
 不同（round1/* vs round2/*），跌幅里有"forgetting + prompt-distribution shift"两种
 贡献的混合，**写 paper 引用时 anchor row（code）的解读最干净**。
 
+#### 7.8.5.ter Live-AL start-of-round 分析（3 个 sibling 脚本，回答"重曝累积"问题）
+
+回答"重曝同一 domain N 次后，每次 cold-start 的 AL 是否单调上升 / 多快 saturate"。
+3 个脚本各有专攻，全部消费 `acc_len_per_step.tsv` 或 `al_segment_bins.csv`，**均
+不依赖 bench wave**（live AL 即可算）。
+
+| 脚本 | 输入 | 主图 | 主表 | 主用途 |
+|---|---|---|---|---|
+| `live_al_round_progression_4round.py` | `al_segment_bins.csv` | `live_al_round_progression.png`（5 domain × {start, end} × 4 round × dual binning, 2-panel）| 仅 stdout, code anchor 4 round start/end | 一图看完 5 domain 的 saturation 形态 |
+| `anchor_start_al_at_multiple_windows.py` | `acc_len_per_step.tsv` 直接读 | `anchor_start_al_at_multiple_windows.png`（code anchor × 4 window 2×2 grid, 含不可信 W=24 panel 作 debug 对照） | 仅 stdout, code anchor × 4 window | debug "narrow window 是否更接近 cold-start"（结论：W=24 是 boundary artifact 不可信，详见 §5.4.3.c） |
+| `start_al_round_progression_4round.py` | `acc_len_per_step.tsv` 直接读 | `start_al_round_progression__start.png`（5 domain × 3 window，1×3 grid）+ `__delta.png`（同 schema, y=R(n+1)-R(n) 增量）| `__start.csv`（60 行）+ `__delta.csv`（45 行）| **paper-grade**：5 domain × 3 window × {start AL + 增量} 全集 |
+
+CLI 速查（按上面表的顺序）：
+
+```bash
+# 1) 5 domain × dual binning, 一图看 start+end 演化
+python experiments/Aurora-demo1/analysis/live_al_round_progression_4round.py \
+    --csv experiments/Aurora-demo1/results/phase6_4round_codereuse_seed42/al_segment_bins.csv \
+    --out experiments/Aurora-demo1/figures/phase6_4round_codereuse_seed42/live_al_round_progression.png
+
+# 2) anchor (code only) × 4 window，含不可信 W=24 panel
+python experiments/Aurora-demo1/analysis/anchor_start_al_at_multiple_windows.py \
+    --results-dir experiments/Aurora-demo1/results/phase6_4round_codereuse_seed42 \
+    --out experiments/Aurora-demo1/figures/phase6_4round_codereuse_seed42/anchor_start_al_at_multiple_windows.png
+
+# 3) 5 domain × 3 window × {start, delta}
+python experiments/Aurora-demo1/analysis/start_al_round_progression_4round.py \
+    --results-dir experiments/Aurora-demo1/results/phase6_4round_codereuse_seed42 \
+    --out-prefix experiments/Aurora-demo1/figures/phase6_4round_codereuse_seed42/start_al_round_progression
+```
+
+**关键发现**（详见 Outline §5.4.3.c-d-e）：
+
+1. **code anchor 4 轮 start AL（W=240）**：0.81 → 1.61 → 1.91 → 2.09，严格 monotonic
+   上升、increments 0.80/0.30/0.18 = saturating curve
+2. **5 domain 都呈类似 saturating ascending**——learning rate > forgetting rate 的
+   赛跑结果，**不否定 forgetting**（forgetting 在 §7.8.5.bis 的 end→start drops 那
+   边量化，code anchor ~0.4 / transition）
+3. **identity verified**：4 次 code 段同 jsonl (md5 一致) + `--no-shuffle` +
+   `--temperature 0` → byte-identical 输入序列，唯一变量是 model state（详见
+   Outline §5.4.3.e）
+4. **W=24 不可信 boundary artifact**：first batch 跨 segment 边界，单 trainer step
+   acc_len 反映**前 segment**的 domain 而非 cold-start 真值。可信下限是 W=120
+   (~8 steps 平均)
+5. **trainer warmup**：seg 0 (math R1) 头 240 reqs 期间 trainer 没产 acc_len 行，
+   math R1 用 NaN-fill 跳过（详见 Outline §5.4.3.f）
+
 #### 7.8.6 `analysis/forgetting_metrics_4round.py`：4 轮 forgetting 指标
 
 `forgetting_metrics.py` 的 4-round 版本。**不动**原 2-round 脚本。关键差异：

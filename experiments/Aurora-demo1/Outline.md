@@ -515,7 +515,99 @@ gain 是否 saturating：
   同一量级，**说明 prompt-set diversity 对 saturation 速度影响有限**，dominant 因素
   是"重曝次数"本身。
 
-##### 5.4.3.c 待 frozen-eval bench wave 跑完后补的 §5.4.3.d
+##### 5.4.3.c Code anchor start-of-segment AL × 4 rounds × 3 window sizes（saturating learning curve）
+
+针对 code anchor 单独的"重新进入 segment 的瞬时 AL"分析（脚本
+`anchor_start_al_at_multiple_windows.py` + `start_al_round_progression_4round.py`，
+README §7.8.5.ter）。每个 W 是计算"重新进入新 segment 后头 W 个 SGLang requests 的
+mean acc_len"的窗口宽度：
+
+| W (reqs) | R1 | R2 | R3 | R4 | 增量 (R2-R1, R3-R2, R4-R3) |
+|---|---:|---:|---:|---:|---|
+| 120 (~0.5%) | 0.881 | 1.645 | 1.937 | 2.094 | +0.76, +0.29, +0.16 |
+| **240 (~1%)** | **0.810** | **1.608** | **1.908** | **2.093** | **+0.80, +0.30, +0.19** |
+| 1000 (~4.2%) | 0.944 | 1.730 | 2.014 | 2.189 | +0.79, +0.28, +0.18 |
+
+3 个 window 都讲同款 saturating curve：
+- **严格 monotonic 上升**（R(n+1) > R(n) 无一例外）
+- **Increments 减半趋势**：~0.80 → ~0.30 → ~0.18 — 每多曝一次同份 prompts，能多
+  retain 的 capability 越来越少
+- **W=24 (n=1)** 单 trainer step 不可信（首 batch 跨 segment 边界，acc_len 反映上段
+  domain，**不是 cold-start 真值**），故省略
+
+→ paper claim：**"重曝同一 prompt set，模型 cold-start 时 retained capability 呈
+saturating 上升"**。
+
+##### 5.4.3.d 方法学澄清：ascending start AL ≠ no forgetting
+
+5 个 domain 的 start AL 都 ascending（详见 §5.4.3.c 的 code 数据 + 全 5 domain
+版本在 figure `start_al_round_progression__start.png`），**这不否定 forgetting 存在**。
+两个 metric 测的是不同的事：
+
+| Metric | 公式 | 反映 |
+|---|---|---|
+| **start AL across rounds** | start_R(1..4) 序列 | model 4 轮重曝下**累积保留**的能力 |
+| **end → start drop** (§5.4.3.a) | end_R(n) − start_R(n+1) | 4 段非 self-domain 隔离期间**丢的能力** = forgetting |
+
+具体到 code anchor（同 24K prompts byte-identical）：
+
+```
+end_R1 = 2.00  ─ "训完 R1 段后水平"
+                 │
+                 ├─ 4 段非 code 训练 → forgetting 0.39
+                 ▼
+start_R2 = 1.61
+end_R2 = 2.31  ─ "再训 24K，多学一点"
+                 │
+                 ├─ 4 段非 code → forgetting 0.40
+                 ▼
+start_R3 = 1.91
+end_R3 = 2.46
+                 │
+                 ├─ 4 段非 code → forgetting 0.37
+                 ▼
+start_R4 = 2.09
+end_R4 = 2.56
+```
+
+每次 transition 都丢 ~0.4，**但每轮 24K 训练带来的 gain > forgetting**，所以 start
+净额上升。**learning rate > forgetting rate 的赛跑结果，不是没 forget**。
+
+跟 codetwice §5.4.1 决定性对比：
+- **codetwice**（同 24K prompts 直接相邻，**0 段非 self 隔离**）：跌幅 −0.02（噪声内）
+- **4round**（同 24K prompts，4 段非 self 隔离）：跌幅 +0.39
+
+**跌幅 20× 量级差，唯一变量是中间隔了多少非 self domain → forgetting 的硬证据**。
+
+##### 5.4.3.e Anchor data identity verification
+
+为了让 §5.4.3.c 的 saturating curve 可以归因为"纯 model state 演化"而非"prompts
+变化"，验证 4 次 code segments 收到的 user prompts 完全一致：
+
+| 证据层 | 内容 |
+|---|---|
+| 文件 | `cache/dataset/aurora_segments/round1/code.jsonl`，size 125716654 bytes，md5 = `40bf1515d2548b73acd304f8232935ff`，mtime 早于训练启动（4月 28 vs 5月 1） |
+| timeline.csv | seg 1/6/11/16 4 行 jsonl path 完全一致；4 段 n_samples 全 = 24000 |
+| send 流程 | `send_requests.sh` 调用 `send_user_requests.py` 时传 `--no-shuffle`（关 shuffle）+ `--temperature 0`（greedy generation）+ `load_dataset` 用 `for i, line in enumerate(f)` 顺序读 |
+
+→ **4 次 code 段收到的 user prompts byte-identical 序列，唯一变量是 model state**。
+唯一可能微差是 12 worker 并发 dispatch 在 SGLang 端的 micro-batch 拼接顺序（ms 级
+非确定性，不影响 acc_len 期望）。
+
+##### 5.4.3.f Trainer warmup caveat（math R1 数据缺失）
+
+整个 run 的第一段（seg 0 = math R1）头 ~240 SGLang reqs 期间 trainer 进程在做
+dispatch 设置 / callback init / scratch_draft 加载，**没产出任何 acc_len 行**。
+所以：
+
+- math R1 的 start AL（W=120/240）= **N/A**（0 trainer step in window）
+- math R1 W=1000 = 0.378（n=37 step）—— 跑到第 1000 reqs 时 trainer 才热起来，
+  这 37 step 还反映 random init draft 的低能力
+
+→ paper / appendix 提一句即可，**不影响 4round forgetting + saturation 的核心结论**
+（只是少 1 个 R1→R2 比较点，math 的 R2→R3 + R3→R4 仍展示 saturating 模式）。
+
+##### 5.4.3.g 待 frozen-eval bench wave 跑完后补的 §5.4.3.h
 
 bench wave (`snapshot_bench_phase6_4round_codereuse.sh`，~42.5h ETA) 出
 `frozen_eval_trajectory_phase6_4round_codereuse.csv` 后，跑
@@ -532,14 +624,17 @@ drops，说明 model overfit training prompts 但 unseen prompts 上更差，这
 
 ##### 5.4.3 caveat 总结
 
-- **anchor caveat**：code 锚点 4 次都是同一份 prompt，所以 `peak_code_R{r}`
-  for r > 1 反映的是对**同一组 prompts 的 saturation**，不是对新 code 数据
-  的 generalization。`forgetting_metrics_4round.py --anchor-domain code`
+- **anchor caveat**：code 锚点 4 次都是同一份 prompt（已 §5.4.3.e 验证），所以
+  `peak_code_R{r}` for r > 1 反映的是对**同一组 prompts 的 saturation**，不是对新
+  code 数据的 generalization。`forgetting_metrics_4round.py --anchor-domain code`
   默认会把 code 单独拆出 caveat 章节。
 - **non-anchor domain 4 轮 dynamics**：math / cs / fin / chat 在 4round 里
   有 R1/R2/R3/R4 共 4 次出现（R3/R4 是 R1/R2 prompt 路径的重放），是否
   在 R3/R4 仍能看到稳定 +ΔAL（cumulative recovery > 0），表示 4 轮重曝对
-  generalization 仍然有边际增益。
+  generalization 仍然有边际增益（已在 §5.4.3.b end-of-round table 看到 yes）。
+- **trainer warmup 影响 seg 0**：详见 §5.4.3.f，math R1 在 W ≤ 240 reqs 窗口下
+  没数据（trainer 进程还没产生 acc_len 行），不构成 systematic bias，但作图 / 算
+  R1→R2 跌幅时要 NaN-fill 显式跳过。
 
 ---
 
