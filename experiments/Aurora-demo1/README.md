@@ -16,7 +16,7 @@ training-serving 闭环，量化两个待研究的问题：
 
 ---
 
-## 当前进度（2026-04-30）
+## 当前进度（2026-05-01）
 
 | Phase | 状态 | 备注 |
 |---|---|---|
@@ -33,11 +33,15 @@ training-serving 闭环，量化两个待研究的问题：
 | Phase 4a：PER_SEGMENT=1000（10K req，extreme）| ✅ | job 82678 / gpuh2001 / 0.80h / R1 mean 0.90, R2 mean 1.22（data-starved 极端，R1<random baseline）|
 | Phase 4b：PER_SEGMENT=8000（80K req，"1000\*8" 师兄 baseline）| ✅ | job 82679 / gpuh2001 / 3.72h / R1 mean 1.75, R2 mean 2.11, Δ +0.35 |
 | Phase 5：cross-PER_SEGMENT 三点 Scylla log-linear 拟合 | ✅ | **HOLDS：5/5 domain R²≥0.97，slope b ∈ [0.64, 1.26]——Scylla data-axis 推广到 online sequential**（详见 §12） |
-| Phase 6：snapshot bench wave（~50 snapshot × 5 eval × 2 rep = 500 cells）| ⏳ 待 | Phase 5 confirm 后；~3.3h |
+| Phase 6：sequential snapshot bench wave（~50 snapshot × 5 eval × 2 rep = 500 cells）| ⏳ 待 | Phase 5 confirm 后；~3.3h |
 | Phase 7：analysis 出主图（live AL trace + frozen eval lines + baseline）| ⏳ 待 | Phase 6 done 后；~10 min |
 | Phase 6 (变体)：phase6_codetwice + phase6_4round_codereuse smoke | ✅ | smoke 通过——job 83487 codetwice 28 min / job 83488 4round 67 min；详见 §7.8 |
-| Phase 6 (变体) full | ❌→🔁 重试 | **job 83528 timeout 死了**（segment 0 exit=124, dt=1800s）—— 默认 `AURORA_SEGMENT_TIMEOUT_SEC=1800` (30 min) 对 full PER_SEG=24K (~57 min/seg) 不够。已 patch 默认值到 14400s (4h)，重提两个 full（83528 后续 / 83529 已 scancel）|
-| Phase 6 (变体) analysis：snapshot bench + al_segment_bins + forgetting_metrics_4round | ⏳ 待 | full 跑完后；snapshot bench ~5–10h，analysis ~10 min |
+| Phase 6 (变体) codetwice full | ✅ | job 83542 / gpuh2001 / 6.0h / 6 段全 exit 0, n=24000；al_segment_bins.png 已 commit (`ccdecca` + `e378ffd`) |
+| Phase 6 (变体) 4round_codereuse full | 🔄 R | job 83541 / gpuh2002 / elapsed ~16h50min；剩 ~1h50min（seg 17/20 在跑，avg ~50min/seg） |
+| Phase 6 (变体) DCP→HF convert pipeline | ✅ | `tools/patch_eagle3_hf.py`（绕开 vendor `convert_to_hf.py` 的 bug，详见 §7.8.7.a）；codetwice 36 个 ckpt 已转 |
+| Phase 6 (变体) codetwice snapshot bench wave | 🔄 R | job 83825 / gpuh2001 / `--time=16h` / ~12.8h ETA（之前 83793 用 broken HF 全 fail / 83824 用 8h --time 撑不住已 scancel）|
+| Phase 6 (变体) 4round snapshot bench wave | ⏳ 待 | 等 83541 + 4round convert 完；`--time=60h` / ~42.5h ETA（150 waves × ~17min/wave）|
+| Phase 6 (变体) analysis：al_segment_bins (4round) + forgetting_metrics_4round + Outline §5.4.2/§5.4.3 填数字 | ⏳ 待 | bench wave done 后；~10 min |
 
 ---
 
