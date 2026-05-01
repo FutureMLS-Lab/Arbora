@@ -78,21 +78,31 @@ def load_seg_data(csv_path: Path, bin_kind: str) -> dict[int, dict]:
 
 
 def domain_round_data(seg_data: dict[int, dict]) -> dict[str, dict[str, list[float]]]:
-    """domain → {'starts': [4 floats], 'ends': [4 floats]}."""
+    """domain → {'starts': [4 floats], 'ends': [4 floats]}.
+
+    Missing first/last bin (e.g. seg 0's first bin if trainer hadn't yet emitted
+    acc_len during the first 240 reqs of warmup) → NaN, so matplotlib skips it.
+    """
     domain_segs: dict[str, list[int]] = defaultdict(list)
     for s in sorted(seg_data.keys()):
         domain_segs[seg_data[s]["segment"].split("/")[-1]].append(s)
 
     out: dict[str, dict[str, list[float]]] = {}
+    nan = float("nan")
     for domain in DOMAIN_ORDER:
         segs = domain_segs.get(domain, [])
         if len(segs) < 4:
             continue
         out[domain] = {
-            "starts": [seg_data[s]["first"] for s in segs[:4]],
-            "ends":   [seg_data[s]["last"]  for s in segs[:4]],
+            "starts": [seg_data[s].get("first", nan) for s in segs[:4]],
+            "ends":   [seg_data[s].get("last",  nan) for s in segs[:4]],
         }
     return out
+
+
+def _fmt(v: float) -> str:
+    import math
+    return "  N/A " if math.isnan(v) else f"{v:>6.3f}"
 
 
 def print_anchor_table(csv_path: Path) -> None:
@@ -110,7 +120,7 @@ def print_anchor_table(csv_path: Path) -> None:
             continue
         parts = [f"{bin_kind:<12}"]
         for s, e in zip(d["starts"], d["ends"]):
-            parts.append(f"{s:>8.3f} {e:>7.3f}")
+            parts.append(f"{_fmt(s):>8} {_fmt(e):>7}")
         print(" | ".join(parts))
 
 
