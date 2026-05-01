@@ -286,7 +286,7 @@ def plot_bins(
     # together convey the floor. An explicit dashed line on TOP of the
     # x-axis spine just looks like "two origins".
     ax.set_xlabel("Requests served by SGLang (K)")
-    ax.set_ylabel("acc_len  (raw per-step + binned mean; floor=0 = random init)")
+    ax.set_ylabel("acc_len  (binned mean; 0 = random init)")
     ax.set_xlim(0, total_K)
     ax.set_ylim(0, ymax)
     # One tick per segment boundary so ticks line up with the shading.

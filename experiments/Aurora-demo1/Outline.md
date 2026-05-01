@@ -1,9 +1,10 @@
 # Paper Outline: Domain-shift Forgetting in Online Speculative Decoding
 
-> **Status**：本大纲基于已完成实验 + 当前在跑的 phase6 full run 撰写。phase6
-> full 结果（4round_codereuse / codetwice on h2002，预计 +30h / +40h 完工）出来后
-> §5.5 / §6 会再补。设计目标"越概括越好"——把 motivation / idea / 实验结果三件
-> 事讲清楚就够，技术细节让 README 兜底。
+> **Status (2026-05-01)**：phase6 codetwice full ✅ done（job 83542 COMPLETED，6 段全 exit 0）；
+> phase6 4round_codereuse full 🔄 仍在跑（job 83541，elapsed ~12.5h，剩 ~6h）；codetwice
+> snapshot bench wave 已起 (job 83793, R)。§5.4 已用 codetwice live-AL 填了 cross-domain
+> switch-drop 量化；4round live-AL + frozen-eval 待 83541 / 83793 完工再补。设计目标
+> "越概括越好"——motivation / idea / 实验结果三件事讲清楚就够，技术细节让 README 兜底。
 
 **核心论点（thesis）**：把 EAGLE3 draft 训练从 offline shuffle 推到 online sequential
 （让 draft 跟 inference traffic 实时 finetune），会暴露**domain-shift forgetting**
@@ -261,8 +262,9 @@ section，并默认从聚合 bootstrap CI 排除。
 |---|---|---|---|---|
 | 83487 | smoke | codetwice | ✅ done | ~28 min |
 | 83488 | smoke | 4round_codereuse | ✅ done | ~67 min |
-| 83541 | full | 4round_codereuse | 🔄 running on gpuh2002 | ~30h 预计 |
-| 83542 | full | codetwice | 🔄 PD（等 h2002）| ~10h 预计 |
+| 83542 | full | codetwice | ✅ done (gpuh2001) | ~6.0h |
+| 83541 | full | 4round_codereuse | 🔄 running on gpuh2002 | ~18h 预计（elapsed 12.5h）|
+| 83793 | bench wave | codetwice | 🔄 R on gpuh2001 | ~2.3h 预计 |
 
 smoke 的 al_segment_bins 图（验证脚本 + design）：
 
@@ -326,22 +328,107 @@ Phase 6 (sequential bench wave) 跑完后这张 markdown 表会有具体数字�
 output 路径：[figures/forgetting_summary.md](figures/forgetting_summary.md)
 （待 snapshot bench wave 跑完）。
 
-### 5.4 Traffic-shape Variations（pending phase6 full）
+### 5.4 Traffic-shape Variations
 
-**hypothesis 待验**：
+两个 hypothesis：
 
 1. **codetwice**：双 code 暴露给后续 cs/fin/chat 段提供"protective transfer"——
    in-segment AL ramp 起点更高 / 收敛更快 / cross-domain forgetting 更轻？
 2. **4round_codereuse**：4 轮 anchor 让 R3/R4 的 forgetting/recovery 显著区别于
    2-round sequential？code 锚 saturation 还是有 marginal gain？
 
-phase6 full（jobs 83541 + 83542）跑完后将有：
-- `figures/phase6_codetwice_seed42_FINAL_<ts>/al_segment_bins_{pct,reqs}.png`
-- `figures/phase6_4round_codereuse_seed42_FINAL_<ts>/al_segment_bins_{pct,reqs}.png`
-- `figures/phase6_4round_codereuse_seed42_FINAL_<ts>/forgetting_metrics_4round.md`
+下面 §5.4.1 已用 codetwice full live-AL 数据填出第一个核心发现；§5.4.2 / §5.4.3
+待 codetwice snapshot bench wave (job 83793) + 4round_codereuse training
+(job 83541) + 4round_codereuse bench wave 全部完成后再补。
 
-预计 +30h~+40h（取决于 jxliu's habs_openmx 是否提前结束让 codetwice 并行）。
-本节的具体数字 / 解释 / 是否支持 hypothesis 待 results 出来再补。
+#### 5.4.1 Codetwice live-AL: forgetting 是跨域现象而非时间衰减
+
+![codetwice full pct bins](figures/phase6_codetwice_seed42/al_segment_bins_pct.png)
+
+**实验**：6 段顺序 = math, **code¹, code²**, commonsense, finance, chat，每段 24K
+样本（~57 min/seg），总 144K 样本 / ~6h；两段 code 都读同一份 `round1/code.jsonl`
+（即 epoch 2 of same data，详见下面 caveat）。
+
+**核心信号——5 个段间切换的"切换跌幅"**：每段开头 1% (240 reqs) 的 mean live AL
+对比上一段末尾 1% 的 mean live AL：
+
+| 切换 | 上段末尾 (mean AL) | 新段开头 (mean AL) | Δ (跌幅) |
+|---|---:|---:|---:|
+| math → code¹ | 3.158 | 0.690 | **−2.47** |
+| **code¹ → code²** | 2.004 | **1.982** | **−0.02** |
+| code² → commonsense | 2.288 | 1.141 | −1.15 |
+| commonsense → finance | 2.232 | 1.253 | −0.98 |
+| finance → chat | 1.832 | 1.398 | −0.43 |
+
+**统计显著性 sanity check**——code¹ → code² 的 −0.022 是不是 noise？
+
+| | mean | std | n_steps | SE |
+|---|---:|---:|---:|---:|
+| seg 1 code bin 99（上段末尾）| 2.004 | 0.141 | 34 | 0.024 |
+| seg 2 code bin 0（下段开头）| 1.982 | 0.139 | 25 | 0.028 |
+
+差值 SE ≈ √(0.024² + 0.028²) = **0.037**；t ≈ −0.022 / 0.037 ≈ −0.6（双尾 p ≈ 0.55）。
+**code¹ → code² 跌幅在统计噪声内**。其它 4 个跨域跌幅 0.43 - 2.47 全部是 10× ~ 60×
+SE（高度显著）。**比值至少 20 倍。**
+
+**严格表述（paper 落笔时不要 over-claim "no forget"）**：
+
+> codetwice 实验下，连续两段同 domain (code) 的 in-segment AL 切换跌幅
+> (−0.022 ± 0.037) 在 single-seed 噪声内，与"无 forget"一致；跨域切换
+> (math→code, code→cs, cs→fin, fin→chat) 跌幅在 0.43 - 2.47 之间，量级远
+> 高于噪声 (≥10× SE)。**当前观测窗下，forgetting 是跨域现象**——同 domain
+> 重曝在统计上不可区分。增加 seed 或减小 noise floor 后是否仍然观察不到
+> forget，是 future work（§6.3）。
+
+**次要观察**：
+
+1. **第二个 code 段仍有持续学习增益**：seg 2 末尾 mean AL = 2.288，比 seg 1 末尾
+   2.004 高 +0.28（≈ 7.6× SE，显著）。即使是 epoch 2 of same prompts，模型还在
+   涨——24K 样本不接近 saturation。
+2. **末尾 AL 绝对值递减是 domain inherent difficulty，不是 forgetting**：math
+   3.158 > code² 2.288 > cs 2.232 > fin 1.832 > chat 1.776。chat / fin 自然 AL
+   上限低（生成更开放、模型更难精确预测下一 token），属于 baseline 差异，**不
+   要误读为"训练越往后越遗忘"**。
+
+**Caveat（重要，影响下文 §6.2 / §6.3）**：codetwice 的两段 code 读的是同一份
+`round1/code.jsonl`，因此 code² 在数据上**严格等同于 epoch 2 of code¹**——如果
+trainer batch 顺序也固定，那就是"再走一遍同样数据"，本来就不该 forget。所以
+当前实验的"无 forget"信号**只能反映"同一份 prompts 走第二遍 (epoch 2) 不会
+forget"**——是否"同 domain 不同 prompts"（e.g., `round1/code` 训完切到
+`round2/code`）也无 forget，是另一回事，**不能从 codetwice 直接推过去**。严格
+隔离应该用 `round1/code` + `round2/code` 做"双 code"实验，列入 §6.3 future
+work。`phase6_4round_codereuse` 同样用 `round1/code` 做 4 次 anchor，也不在
+严格意义上隔离这一点（详见 §6.2 第 4 条）。
+
+#### 5.4.2 Codetwice frozen-eval（pending bench wave 83793 完成）
+
+snapshot bench wave (job 83793) 跑完后，36 个 ckpt × 5 eval domain × 2 reps
+= 360 cells 会汇总到 `results/frozen_eval_trajectory_phase6_codetwice.csv`。
+关键问题：
+
+- **冻结 eval 上看 forgetting 真实程度**：cs / fin / chat 段训完后，把 model
+  freeze 在固定的 200-400 个 code prompt 上 bench，AL 是否显著下降？live AL
+  下降可能只是 input 分布变化（live trace 的输入是 cs/fin/chat prompts，模型
+  没机会展示 code capability），冻结 eval 才能区分"输入分布换了 vs weight 真
+  的丢了 code 能力"。
+- **双 code 暴露的 protective transfer 验证**：seg 1 末尾（一段 code 训练后）
+  和 seg 2 末尾（两段 code 训练后）这两个 ckpt 对 code domain frozen-eval AL
+  的差距，决定了"再多一段 code"在 generalization 上是否真的买到东西（vs
+  仅仅 saturate 训练 prompts）。
+
+#### 5.4.3 4round_codereuse（pending training 83541 + bench wave 完成）
+
+20 段 4 轮的 live-AL trajectory 和 4 round forgetting metric 待 83541 训完后
+跑出。重点观察：
+
+- **anchor caveat**：code 锚点 4 次都是同一份 prompt，所以 `peak_code_R{r}`
+  for r > 1 反映的是对**同一组 prompts 的 saturation**，不是对新 code 数据
+  的 generalization。`forgetting_metrics_4round.py --anchor-domain code`
+  默认会把 code 单独拆出 caveat 章节。
+- **non-anchor domain 4 轮 dynamics**：math / cs / fin / chat 在 4round 里
+  有 R1/R2/R3/R4 共 4 次出现（R3/R4 是 R1/R2 prompt 路径的重放），是否
+  在 R3/R4 仍能看到稳定 +ΔAL（cumulative recovery > 0），表示 4 轮重曝对
+  generalization 仍然有边际增益。
 
 ---
 
@@ -364,8 +451,18 @@ phase6 full（jobs 83541 + 83542）跑完后将有：
   组合，未做 model-axis scan。
 - **5 domain pool**：onlinesd registry 的 5 域不一定 represent 真实 traffic
   分布；real-world 域更多更杂。
-- **single-seed**：每条 traffic shape 跑了 seed=42 单点；seed=43 的 sequential
-  早期 cancel，没有 cross-seed CI。
+- **single-seed → power 受限**：每条 traffic shape 跑了 seed=42 单点；seed=43
+  的 sequential 早期 cancel，没有 cross-seed CI。在 §5.4.1 codetwice 实验
+  下，code¹→code² 的 −0.02 跌幅 SE ≈ 0.04，意味着 effect size < 0.04 的真实
+  forgetting **当前 power 检测不到**——所以"未观察到 forget"不能 strict claim
+  成"无 forget"；增 seed 后 noise floor 缩小可能露出小 effect。
+- **同 jsonl 重曝 ≠ 严格"重新暴露 same domain"**：codetwice 的两段 code 都用
+  `round1/code.jsonl`，4round 的 4 次 code 也都是同一份；这意味着"双 code /
+  4× code"实验混了"epoch 2 of same prompts (saturation)"和"同 domain 不同
+  prompts (true generalization)"两种贡献。结果应当解读为"epoch 2-4 of code
+  prompts 不会 forget"，而不是"同 domain 重曝普遍不会 forget"。严格隔离
+  forgetting 需要把 anchor domain 拆成 `round1/code` + `round2/code`（不同
+  子集），是 §6.3 future work。
 - **forgetting metric 的局限**：peak/return/recovery 都是单 ckpt 单 eval，
   没考虑 trajectory shape；al_segment_bins.py 部分弥补了这点。
 - **online 训练 ≠ continual learning**：spec dec 没有 task boundaries 概念，
@@ -374,6 +471,13 @@ phase6 full（jobs 83541 + 83542）跑完后将有：
 ### 6.3 Future work
 
 - 跨 seed 跑出 sequential / shuffled / codetwice / 4round 的 bootstrap CI
+  （特别针对 §6.2 power 受限点：现在 codetwice 同 domain 切换 SE ≈ 0.04，
+  3 seeds 能让 SE 缩到 ~0.025，4-5 seeds 到 ~0.02 — 足以 detect 真实
+  effect size ≥ 0.05 的 forget）
+- **严格"同 domain 重曝"实验**：把 codetwice 重做成 `math, round1/code,
+  round2/code, cs, fin, chat`（用不同 code 子集而非同一份 jsonl）；同样
+  把 4round_codereuse 的 anchor 改成 `round1/code → round2/code → round1/code
+  → round2/code`，让"重曝"信号和"epoch 2 of same prompts"两种贡献分开
 - 加 replay buffer / EWC / lwf 等经典 continual learning baseline
   与 traffic-shape 缓解策略做对比
 - 把锚点从 code 推广到任意 domain，看是否所有 domain 的"4 次重曝"都展示同款
@@ -393,8 +497,12 @@ online sequential，**首次系统量化了 cross-domain forgetting / recovery
 两个 analysis 工具把"per-segment AL 形状"和"cross-round forgetting/recovery"
 两组指标做成可复用的 pipeline，给后续 research 提供 ready-to-use 测度。
 
-具体的 phase6 traffic-shape 验证（codetwice / 4round_codereuse）在 full run
-跑完后补 §5.4 与 §6 结论。
+phase6 codetwice full run 已经给出第一个具体发现（§5.4.1）：在当前 single-seed
+power 下，**forgetting 是跨域现象——同 domain 连续两段（即使是 epoch 2 of same
+prompts）的 in-segment AL 切换跌幅 (−0.02 ± 0.04) 在统计噪声内；跨域切换跌幅
+(0.43–2.47) 是噪声的 10× 以上**，量级差至少 20×。frozen-eval trajectory
+（job 83793 在跑）+ 4round_codereuse training (job 83541 在跑) + 4round bench wave
+跑完后，§5.4.2 / §5.4.3 / §6.2 / §6.3 会再补具体数字。
 
 ---
 
@@ -431,8 +539,8 @@ online sequential，**首次系统量化了 cross-domain forgetting / recovery
 | Fig 7 | §4.3.5 | `figures/comparison_runs/03_forgetting_delta_per_run.png` | sequential vs shuffled ΔR2−R1 配对柱 |
 | Fig 8 | §4.4.4 | `figures/phase6_codetwice_smoke/al_segment_bins_pct.png` | phase6 codetwice smoke 段内 AL 轨迹（pct binning） |
 | Fig 9 | §4.4.4 | `figures/phase6_4round_codereuse_smoke/al_segment_bins_pct.png` | phase6 4round_codereuse smoke 段内 AL 轨迹（20 段叠加，pct binning） |
-| Fig 10 | (pending §5.4) | `figures/phase6_codetwice_seed42_FINAL_<ts>/al_segment_bins_pct.png` | phase6 codetwice **full** 主图（待 phase6 full）|
-| Fig 11 | (pending §5.4) | `figures/phase6_4round_codereuse_seed42_FINAL_<ts>/al_segment_bins_pct.png` | phase6 4round **full** 主图（待 phase6 full）|
+| Fig 10 | §5.4.1 | `figures/phase6_codetwice_seed42/al_segment_bins_pct.png` | phase6 codetwice **full** 主图（已生成，commit `ccdecca`）|
+| Fig 11 | (pending §5.4.3) | `figures/phase6_4round_codereuse_seed42/al_segment_bins_pct.png` | phase6 4round **full** 主图（待 job 83541 完工）|
 
 ### A.2 Supplementary（论文附录用）
 
@@ -501,7 +609,7 @@ online sequential，**首次系统量化了 cross-domain forgetting / recovery
 | Table 1 | `../draft-demo2/figures_v1/matrix.csv` | 6×5 / 7×5 accept_length 数字 |
 | Table 2 | `../draft-demo2/figures_v1/per_token_accept_rate.csv` | 5 domain × {1..5} 位置 α_k |
 | Table 3 | `figures/forgetting_summary.md`（pending） | sequential domain × (peak_R1, end_R1, return_R2, peak_R2, forgetting, recovery) |
-| Table 4 | `figures/phase6_4round_codereuse_seed42_FINAL_<ts>/forgetting_metrics_4round.md`（pending） | 4round R1..R4 的 peak/end/return + cross-round forgetting/recovery + code anchor caveat 单独段 |
+| Table 4 | `figures/phase6_4round_codereuse_seed42/forgetting_metrics_4round.md`（pending job 83541 + bench wave） | 4round R1..R4 的 peak/end/return + cross-round forgetting/recovery + code anchor caveat 单独段 |
 
 ### A.5 关键 commit refs（reproducibility）
 

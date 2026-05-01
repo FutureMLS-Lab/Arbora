@@ -4,8 +4,8 @@
 #SBATCH --partition=h200
 #SBATCH --nodes=1
 #SBATCH --gres=gpu:8
-#SBATCH --cpus-per-task=192
-#SBATCH --mem=1900G
+#SBATCH --cpus-per-task=72
+#SBATCH --mem=1200G
 #SBATCH --time=08:00:00
 #SBATCH --output=experiments/Aurora-demo1/logs/snapshot_bench_phase6_codetwice_%j.log
 #SBATCH --error=experiments/Aurora-demo1/logs/snapshot_bench_phase6_codetwice_%j.log
@@ -67,11 +67,11 @@ for run_dir in "$CKPT_ROOT"/phase6_codetwice_seed*; do
         continue
     fi
     for iter_dir in "$aurora_ckpt_root"/*; do
-        [[ -d "$iter_dir" && -f "$iter_dir/config.json" ]] || continue
+        [[ -d "$iter_dir" && -f "$iter_dir/hf/config.json" ]] || continue
         iter_name=$(basename "$iter_dir")
         for eval_d in "${EVAL_DOMAINS[@]}"; do
             for rep in 1 2; do
-                CELLS+=("$run_tag|$iter_name|$eval_d|$rep|$iter_dir")
+                CELLS+=("$run_tag|$iter_name|$eval_d|$rep|$iter_dir/hf")
             done
         done
     done
