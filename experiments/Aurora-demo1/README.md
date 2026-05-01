@@ -216,6 +216,23 @@ experiments/Aurora-demo1/
 └── vendor/aurora/                 # togethercomputer/aurora clone（gitignored）
 ```
 
+### 4.1 conda env 用法（哪个步骤跑哪个 env）
+
+仓库里有**两个独立 conda env**，用错会 `ModuleNotFoundError`，下面这张表给一个权威参考：
+
+| env | 装了什么 | 什么时候 activate |
+|---|---|---|
+| **`aurora`** (py3.12，由 `setup_aurora.sh` 创建) | `aurora` 训练库 + `_sglang` fork + draft model 工具链；含 `vendor/aurora/tools/convert_to_hf.py` 依赖的 `aurora.models.draft` | (1) Aurora 训练 run（`run_aurora_sequential.sh` / `run_phase6_*.sh` 内部已 `conda activate aurora`，**不用手切**）；(2) **手跑 `tools/convert_to_hf.py` 把 DCP ckpt 转成 HF**（详见 §7.8.7.a，**必须**手切到 aurora env） |
+| **`specforge`** (项目根 conda env) | SpecForge 主库 + `benchmarks/bench_eagle3.py` + analysis 脚本依赖（matplotlib / pandas / numpy 等） | (1) **所有 analysis / 出图脚本**：`analysis/al_segment_bins.py`、`analysis/forgetting_metrics_4round.py`、`analysis/sequential_trajectory.py`、`analysis/plot_AL_vs_requests.py`；(2) bench wave 内部跑 `benchmarks/bench_eagle3.py`（`snapshot_bench_*.sh` 默认 SBATCH 进 specforge env）；(3) cluster 上各种 git / sbatch / squeue / sacct 等 ad-hoc 命令 |
+
+**踩过的坑**（写下来防止重复）：
+
+- `convert_to_hf.py` 在 specforge env 跑 → `ModuleNotFoundError: No module named 'aurora'`。因为 specforge env 没装 aurora 包。**先 `conda activate aurora`**。
+- `al_segment_bins.py` 在 aurora env 跑也行（matplotlib 依赖一般两个 env 都有），但**约定上用 specforge env**——因为 analysis 脚本是 SpecForge 项目维护的，不属于 aurora 训练侧。
+- 训练脚本（`run_phase6_*.sh`）在 sbatch 脚本里**显式 `conda activate aurora`**（`_run_aurora_core.sh:233`），调用方提交前不需要先切 env。
+
+**快速判断规则**：脚本入口 import 了 `aurora.*` 或 `_sglang` → aurora env；其它 → specforge env。
+
 ---
 
 ## 5. 数据流
@@ -1245,7 +1262,7 @@ python experiments/Aurora-demo1/analysis/forgetting_metrics_4round.py \
 
 ```bash
 cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge/experiments/Aurora-demo1/vendor/aurora
-conda activate aurora    # specforge env 没有 aurora 包
+conda activate aurora    # 必须 aurora env，specforge env 会 ModuleNotFoundError；详见 §4.1
 
 RUN_DIR=/data/home/chuyi2024/rw/speculative-decoding/SpecForge/experiments/Aurora-demo1/checkpoints/phase6_codetwice_seed42
 ITER=$RUN_DIR/checkpoints/iter_0000501
