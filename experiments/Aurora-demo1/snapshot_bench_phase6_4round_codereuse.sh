@@ -4,8 +4,8 @@
 #SBATCH --partition=h200
 #SBATCH --nodes=1
 #SBATCH --gres=gpu:8
-#SBATCH --cpus-per-task=192
-#SBATCH --mem=1900G
+#SBATCH --cpus-per-task=72
+#SBATCH --mem=1200G
 #SBATCH --time=16:00:00
 #SBATCH --output=experiments/Aurora-demo1/logs/snapshot_bench_phase6_4round_codereuse_%j.log
 #SBATCH --error=experiments/Aurora-demo1/logs/snapshot_bench_phase6_4round_codereuse_%j.log
