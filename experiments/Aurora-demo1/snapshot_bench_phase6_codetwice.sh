@@ -67,11 +67,11 @@ for run_dir in "$CKPT_ROOT"/phase6_codetwice_seed*; do
         continue
     fi
     for iter_dir in "$aurora_ckpt_root"/*; do
-        [[ -d "$iter_dir" && -f "$iter_dir/config.json" ]] || continue
+        [[ -d "$iter_dir" && -f "$iter_dir/hf/config.json" ]] || continue
         iter_name=$(basename "$iter_dir")
         for eval_d in "${EVAL_DOMAINS[@]}"; do
             for rep in 1 2; do
-                CELLS+=("$run_tag|$iter_name|$eval_d|$rep|$iter_dir")
+                CELLS+=("$run_tag|$iter_name|$eval_d|$rep|$iter_dir/hf")
             done
         done
     done
