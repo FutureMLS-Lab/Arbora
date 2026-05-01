@@ -16,7 +16,7 @@ training-serving 闭环，量化两个待研究的问题：
 
 ---
 
-## 当前进度（2026-05-01）
+## 当前进度（2026-05-02）
 
 | Phase | 状态 | 备注 |
 |---|---|---|
@@ -32,16 +32,17 @@ training-serving 闭环，量化两个待研究的问题：
 | ~~Phase 3c：sequential_seed43~~ | ❌ cancel | 算力改投 Phase 4 |
 | Phase 4a：PER_SEGMENT=1000（10K req，extreme）| ✅ | job 82678 / gpuh2001 / 0.80h / R1 mean 0.90, R2 mean 1.22（data-starved 极端，R1<random baseline）|
 | Phase 4b：PER_SEGMENT=8000（80K req，"1000\*8" 师兄 baseline）| ✅ | job 82679 / gpuh2001 / 3.72h / R1 mean 1.75, R2 mean 2.11, Δ +0.35 |
-| Phase 5：cross-PER_SEGMENT 三点 Scylla log-linear 拟合 | ✅ | **HOLDS：5/5 domain R²≥0.97，slope b ∈ [0.64, 1.26]——Scylla data-axis 推广到 online sequential**（详见 §12） |
-| Phase 6：sequential snapshot bench wave（~50 snapshot × 5 eval × 2 rep = 500 cells）| ⏳ 待 | Phase 5 confirm 后；~3.3h |
-| Phase 7：analysis 出主图（live AL trace + frozen eval lines + baseline）| ⏳ 待 | Phase 6 done 后；~10 min |
-| Phase 6 (变体)：phase6_codetwice + phase6_4round_codereuse smoke | ✅ | smoke 通过——job 83487 codetwice 28 min / job 83488 4round 67 min；详见 §7.8 |
-| Phase 6 (变体) codetwice full | ✅ | job 83542 / gpuh2001 / 6.0h / 6 段全 exit 0, n=24000；al_segment_bins.png 已 commit (`ccdecca` + `e378ffd`) |
-| Phase 6 (变体) 4round_codereuse full | 🔄 R | job 83541 / gpuh2002 / elapsed ~16h50min；剩 ~1h50min（seg 17/20 在跑，avg ~50min/seg） |
-| Phase 6 (变体) DCP→HF convert pipeline | ✅ | `tools/patch_eagle3_hf.py`（绕开 vendor `convert_to_hf.py` 的 bug，详见 §7.8.7.a）；codetwice 36 个 ckpt 已转 |
-| Phase 6 (变体) codetwice snapshot bench wave | 🔄 R | job 83825 / gpuh2001 / `--time=16h` / ~12.8h ETA（之前 83793 用 broken HF 全 fail / 83824 用 8h --time 撑不住已 scancel）|
-| Phase 6 (变体) 4round snapshot bench wave | ⏳ 待 | 等 83541 + 4round convert 完；`--time=60h` / ~42.5h ETA（150 waves × ~17min/wave）|
-| Phase 6 (变体) analysis：al_segment_bins (4round) + forgetting_metrics_4round + Outline §5.4.2/§5.4.3 填数字 | ⏳ 待 | bench wave done 后；~10 min |
+| Phase 5：cross-PER_SEGMENT 三点 Scylla log-linear 拟合 | 🟦 split-out | **HOLDS：5/5 domain R²≥0.97，slope b ∈ [0.64, 1.26]**（详见 §12）。**师兄 2026-05-01 confirm 这条研究线属于另一篇 paper**（Scylla data-axis），**不进 forgetting paper**。phase4/5 figures 已存档，不再继续 |
+| Phase 6：sequential_seed42 snapshot bench wave | 🟦 deferred | sequential_seed42 (Phase 3a) 的 frozen-eval matrix 暂未跑（变体优先）；可日后补 |
+| Phase 6 (变体) smoke：codetwice + 4round_codereuse | ✅ | smoke 通过——job 83487 codetwice 28 min / job 83488 4round 67 min |
+| Phase 6 (变体) full training：codetwice | ✅ | job 83542 / gpuh2001 / 6.0h / 6 段全 exit 0, n=24000 / 36 ckpts；live-AL al_segment_bins 已 commit |
+| Phase 6 (变体) full training：4round_codereuse | ✅ | job 83541 / gpuh2002 / 18h22min / 20 段全 exit 0 / 120 ckpts；live-AL 全套 figures 已 commit (§7.8.5 / §7.8.5.bis / §7.8.5.ter) |
+| Phase 6 (变体) DCP→HF convert pipeline | ✅ | `tools/patch_eagle3_hf.py`（绕开 vendor `convert_to_hf.py` 的 t2d/d2t drop bug，详见 §7.8.7.a）；codetwice 36 + 4round 120 ckpts 全转完 |
+| Phase 6 (变体) codetwice snapshot bench wave | 🔄 R | job **83828** / gpuh2001 / `--time=20h` / ETA ~12.8h（45 waves × ~17min/wave）。曾 83793 用 broken HF 全 fail / 83824 8h--time 偏紧 / 83825 16h--time 偏紧，最终 83828 20h |
+| Phase 6 (变体) 4round snapshot bench wave | 🟡 PD→R | job **83989** / `--time=60h` / ETA ~42.5h（150 waves × ~17min/wave）。等 h2002 free 后 R |
+| Phase 6 (变体) live-AL 5×4-round dynamics 分析 | ✅ | Outline §5.4.1 (codetwice) + §5.4.3.a-f (4round) 全部 fill 完具体数字。Saturation curve / forgetting drops / anchor identity / trainer warmup caveat 全 documented |
+| Phase 6 (变体) frozen-eval 分析 codetwice → Outline §5.4.2 | ⏳ 待 | 83828 done 后写脚本（参考 `analysis/sequential_trajectory.py`）+ 出图；~30 min |
+| Phase 6 (变体) frozen-eval 分析 4round → Outline §5.4.3.h | ⏳ 待 | 83989 done 后跑 `analysis/forgetting_metrics_4round.py`；~10 min |
 
 ---
 
@@ -1034,20 +1035,33 @@ sbatch --export=ALL,PER_SEGMENT=8000,SAVE_INTERVAL=100 \
     experiments/Aurora-demo1/run_phase6_codetwice.sh full 42
 ```
 
-#### 7.8.4 已完成的 smoke run + full run 状态（2026-05-01 更新）
 
-| Job | Mode | Shape | 节点 | 状态 | 墙钟 | run_tag |
+#### 7.8.4 已完成的 smoke run + full run 状态（2026-05-02 更新）
+
+按时间顺序、含失败原因（让你不踩同样坑）：
+
+| Job | Mode | Shape | 节点 | 状态 | 墙钟 | 失败/备注 |
 |---|---|---|---|---|---|---|
-| 83487 | smoke | codetwice | gpuh2002 | ✅ done | ~28 min | `phase6_codetwice_smoke_seed42_83487` |
-| 83488 | smoke | 4round_codereuse | gpuh2002 | ✅ done | ~67 min | `phase6_4round_codereuse_smoke_seed42_83488` |
-| 83528 | full | 4round_codereuse | gpuh2002 | ❌ TIMEOUT seg 0 (exit=124, dt=1800s) | — | 默认 segment timeout 30 min 不够 full 用；patch 后重提 |
-| 83529 | full | codetwice | gpuh2002 | ❌ 已 scancel | — | 同样会踩 timeout；scancel + patch 后重提 |
-| 83542 | full | codetwice | gpuh2001 | ✅ done | ~6.0h | `phase6_codetwice_seed42`（6 段全 exit 0, n=24000）|
-| 83541 | full | 4round_codereuse | gpuh2002 | 🔄 R | ~18h 预计（elapsed ~12.5h, 13/20 段完成）| `phase6_4round_codereuse_seed42` |
-| 83793 | bench wave | codetwice | gpuh2001 | 🔄 R | ~2.3h 预计 | snapshot bench: 36 ckpt × 5 evals × 2 reps = 360 cells |
+| 83487 | smoke | codetwice | gpuh2002 | ✅ done | 28 min | run_tag `phase6_codetwice_smoke_seed42_83487` |
+| 83488 | smoke | 4round_codereuse | gpuh2002 | ✅ done | 67 min | run_tag `phase6_4round_codereuse_smoke_seed42_83488` |
+| 83528 | full training | 4round_codereuse | gpuh2002 | ❌ TIMEOUT seg 0 | — | 默认 segment timeout 30 min 不够 full 用 → patch `AURORA_SEGMENT_TIMEOUT_SEC=14400`（4h） baked in (commit `e0839a0`) |
+| 83529 | full training | codetwice | gpuh2002 | ❌ scancel | — | 同样 timeout 风险，scancel + patch 后重提 |
+| **83542** | full training | codetwice | gpuh2001 | ✅ **done** | 6.0h | run_tag `phase6_codetwice_seed42`，6 段全 exit 0, n=24000；avg ~57min/seg |
+| **83541** | full training | 4round_codereuse | gpuh2002 | ✅ **done** | 18h22min | run_tag `phase6_4round_codereuse_seed42`，20 段全 exit 0；avg ~53min/seg；120 ckpts saved |
+| 83793 | bench wave | codetwice | gpuh2001 | ❌ all-fail (3.4h) | — | broken HF：vendor `convert_to_hf.py` no-prune 模式 drop t2d/d2t + 错写 `draft_vocab_size=151936` → SGLang vocab assertion 全部 360 cells 在 first wave 全 fail（详见 §7.8.7.a 的"踩过的坑"） |
+| 83824 | bench wave | codetwice | gpuh2001 | ❌ scancel (12 min) | — | 用 patched HF (`tools/patch_eagle3_hf.py`) 跑通了 first wave，但 `--time=8h` 远不够（实测 ~17min/wave × 45 waves = 12.8h），scancel 改 `--time=16h` 重提 |
+| 83825 | bench wave | codetwice | gpuh2001 | ❌ scancel (23 min) | — | `--time=16h` 仍偏紧（headroom 仅 25%），cleanup 脚本注释 + 改 `--time=20h` 重提 |
+| **83828** | bench wave | codetwice | gpuh2001 | 🔄 **R** | `--time=20h` / ETA ~12.8h | 当前活跃；监控 `experiments/Aurora-demo1/logs/snapshot_bench_phase6_codetwice_83828.log` |
+| **83989** | bench wave | 4round_codereuse | (PD→will-R on h2002) | 🟡 **PD** | `--time=60h` / ETA ~42.5h | 当前等 h2002 free（h2002 release after 83541 done，但可能有别 user holding） |
 
-`AURORA_SEGMENT_TIMEOUT_SEC=14400`（4h）已 baked in（commit `e0839a0`），83541 / 83542 都
-没踩 timeout。codetwice 实测每段 ~57 min，4round_codereuse 实测每段 ~53 min。
+**踩过的坑总览（让你不重蹈覆辙）**：
+
+1. **`AURORA_SEGMENT_TIMEOUT_SEC` 默认 30 min 对 full PER_SEG=24K 不够**（实测 ~57min/seg）→ patch baked-in 14400s (commit `e0839a0`)
+2. **`vendor/aurora/tools/convert_to_hf.py` no-prune 模式有 bug**：drop t2d/d2t + 错写 draft_vocab_size = 151936（应 32000）→ SGLang load fail。**必须用本仓库 `tools/patch_eagle3_hf.py`**（详见 §7.8.7.a）
+3. **bench wave `--time` 估算偏小**：旧注释里的"3 min/wave"是基于一个老的小 EVAL_N，实测每 wave ~17 min（限于最长 cell = 400-prompt 的 cs/math）。codetwice 16h 偏紧，**最终落定 codetwice=20h / 4round=60h**（详见 §7.8.7.b 的 cell-timing 表）
+4. **bench wave `cell` 第一次 fail 别等 8h 才发现**：sbatch 后 ~5min 看 first wave 是否成功（grep "Wave done"，看 failures.log 是否 0 字节），第一 wave 全 fail 立即 scancel
+5. **conda env 用错** → bench/analysis 走 specforge env，DCP convert / aurora 训练走 aurora env（详见 §4.1）
+6. **login002 没 GPU**：bench 不能直接 `python` 跑，必须 sbatch；`/tmp/foo.log` 是 compute 节点的 local /tmp，login 看不到 → SBATCH `--output` 放共享 home (`experiments/Aurora-demo1/logs/...`)
 
 验证（每段 1K req，每 segment 200–300 s）：
 
@@ -1143,12 +1157,12 @@ CSV 用 `bin_kind` 列区分两套行，事后 pandas 直接 filter 任选其一
 ##### CLI
 
 ```bash
-RUN=experiments/Aurora-demo1/results/phase6_codetwice_FINAL_<ts>
+RUN=experiments/Aurora-demo1/results/phase6_codetwice_seed42   # or phase6_4round_codereuse_seed42
 python experiments/Aurora-demo1/analysis/al_segment_bins.py \
     --results-dir $RUN \
     --bin-pct 1 --bin-reqs 1000 \
     --out-csv $RUN/al_segment_bins.csv \
-    --out-plot-prefix experiments/Aurora-demo1/figures/<run_tag>/al_segment_bins
+    --out-plot-prefix experiments/Aurora-demo1/figures/$(basename $RUN)/al_segment_bins
 # 产出：
 #   - $RUN/al_segment_bins.csv             （pct + reqs 两套 bin 行 + bin_kind 列）
 #   - figures/<run_tag>/al_segment_bins_pct.png
@@ -1331,9 +1345,9 @@ python experiments/Aurora-demo1/analysis/start_al_round_progression_4round.py \
 
 ```bash
 python experiments/Aurora-demo1/analysis/forgetting_metrics_4round.py \
-    --frozen-csv results/.../frozen_eval_trajectory_phase6_4round_codereuse.csv \
+    --frozen-csv experiments/Aurora-demo1/results/frozen_eval_trajectory_phase6_4round_codereuse.csv \
     --timeline-csv results/.../traffic_timeline.csv \
-    --out experiments/Aurora-demo1/figures/phase6_4round_codereuse_seed42_FINAL/forgetting_metrics_4round.md
+    --out experiments/Aurora-demo1/figures/phase6_4round_codereuse_seed42/forgetting_metrics_4round.md
 ```
 
 #### 7.8.7 Snapshot bench scripts（每个 full run 完成后再跑）
@@ -1897,6 +1911,29 @@ scp chuyi2024@<cluster_login_ip>:/data/home/chuyi2024/rw/speculative-decoding/Sp
 |---|---|
 | `sequential_trajectory.png` | **最终主图**：live training AL（蓝色实线）+ 选 4 个 ckpt 的 5-domain frozen eval AL（虚线横线）+ baseline_round1 在 5 个 domain 上的静态参考线 + 10 个 traffic 段背景。一张图同时回答 (a) 训练时模型能力如何随 domain 切换演化、(b) online sequential vs offline shuffle 谁强、(c) 各 domain 学习速率 |
 | `forgetting_summary.md` | text，每个 domain 的 (peak_round1, end_round1, return_round2, peak_round2, forgetting, recovery, vs_b1, vs_b2) 7 列指标 + bootstrap 95% CI |
+
+### 15.4.bis Phase 6 (变体) figures —— `figures/phase6_codetwice_seed42/` + `figures/phase6_4round_codereuse_seed42/`
+
+**已生成**（live-AL 分析，2026-05-02）：
+
+| 文件 | 类型 | 测什么 / 用在哪 |
+|---|---|---|
+| `al_segment_bins_pct.png` ⭐⭐ | trajectory + 段背景 | full 6-段 (codetwice) / 20-段 (4round) AL trajectory，pct binning；**Outline §5.4.1 Fig 10 / §5.4.3 Fig 11 主图**——一图看 cross-domain switch drops + saturating curve |
+| `al_segment_bins_reqs.png` | 同上 | reqs binning 版（绝对刻度），supplementary |
+| `live_al_round_drops_4round__pct_1.png` ⭐⭐ (4round only) | 5 domain × 3 transition 配对柱 | **Fig 12 主图**：cross-round forgetting drops 量化；code anchor 0.39/0.41/0.37 是关键数字 |
+| `live_al_round_drops_4round__reqs_1000.png` (4round only) | 同上 | reqs_1000 binning 版 supplementary |
+| `start_al_round_progression__start.png` ⭐⭐ (4round only) | 1×3 panel × 5 domain | **Fig 13 主图**：5 domain × 3 window × 4 round 的 start AL saturating curve |
+| `start_al_round_progression__delta.png` (4round only) | 1×3 panel × 5 domain | **Fig 14 主图**：每 panel 5 条 line, y = R(n+1) − R(n) 增量；显示 saturation slope |
+| `live_al_round_progression.png` (4round only) | 2-panel comprehensive | 5 domain × {start, end} × 4 round × dual binning，信息量大但 lots-of-lines；supplementary |
+| `anchor_start_al_at_multiple_windows.png` (4round only) | 2×2 grid debug | code anchor × 4 window (含**不可信** W=24 panel)；用来论证主图为何选 W=240，**不入 paper 主图** |
+| `code_anchor_start_al_table.png` (4round only) | dark-theme 表格图 | advisor-facing 微信用，**不入 paper** |
+
+**待出**（frozen-eval 分析，bench wave 完成后）：
+
+| 文件（pending） | 触发 | 内容 |
+|---|---|---|
+| codetwice frozen-eval trajectory | 83828 完工 | live AL trace + 4 个代表 ckpt 的 5-domain frozen eval AL 横线 + 6 段背景 (Outline §5.4.2 Fig)|
+| `phase6_4round_codereuse_seed42/forgetting_metrics_4round.md` | 83989 完工 | 4 round R1..R4 frozen-eval 的 peak/end/return + cross-round forgetting/recovery 完整数字表 (Outline §5.4.3.h Table 6) |
 
 ### 15.5 Deprecated（**别看 / 别讲**）
 
