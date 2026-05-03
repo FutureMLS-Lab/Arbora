@@ -113,12 +113,30 @@ def main() -> int:
             vals = per_ckpt_eval.get((it, d))
             traj[d].append(np.mean(vals) if vals else np.nan)
 
-    # Determine which segment each ckpt belongs to (by t_unix)
+    # Determine which segment each ckpt belongs to.
+    #
+    # We CANNOT use t_unix (= iter_dir.stat().st_mtime) because patch_eagle3_hf.py
+    # added an `hf/` subdir to every iter_xxx, which updates the parent dir's
+    # mtime to the convert-script run time (i.e. AFTER all training segments
+    # ended). All ckpts then map to "no segment" → empty summary table.
+    #
+    # Instead, assign by ckpt-index modulo n_segs, since save_interval and
+    # PER_SEGMENT are deterministic per run → ckpts uniformly distributed
+    # across segments. (codetwice: 36 ckpts / 6 segs = 6 ckpts per segment;
+    # 4round_codereuse: 120 / 20 = 6 likewise.)
+    n_iters = len(iters)
+    n_segs = len(segs)
+    if n_iters == 0 or n_segs == 0:
+        print("FATAL: empty iters or segs", file=sys.stderr)
+        return 1
+    ckpts_per_seg = n_iters / n_segs   # may not be integer, use float division below
     seg_of_iter: dict[int, int] = {}
-    for it in iters:
-        t = iter_t_unix.get(it)
-        if t is not None:
-            seg_of_iter[it] = assign_seg_to_ckpt(t, segs)
+    for ckpt_idx, it in enumerate(iters):
+        seg_i = min(int(ckpt_idx // ckpts_per_seg) if ckpts_per_seg >= 1
+                    else int(ckpt_idx * n_segs / n_iters), n_segs - 1)
+        seg_of_iter[it] = seg_i
+    print(f"  ckpt→segment mapping: {n_iters} ckpts / {n_segs} segs "
+          f"= {ckpts_per_seg:.1f} ckpts/seg", file=sys.stderr)
 
     # --- write per-ckpt × per-eval CSV ---
     out_csv = args.out_prefix.with_suffix(".csv")
