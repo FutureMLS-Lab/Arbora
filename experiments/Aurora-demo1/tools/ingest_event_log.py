@@ -79,13 +79,31 @@ def main() -> int:
     ap.add_argument("--eval-domains", nargs="+", required=True,
                     help="Eval domains in expected cell name suffix")
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--run-prefix", nargs="+", default=None,
+                    help="run dir name prefix(es) to scan; defaults are auto-derived "
+                         "from --out filename (frozen_eval_trajectory_<X>.csv → <X>_) "
+                         "and fall back to ['sequential_'] for the legacy sequential bench wave.")
     args = ap.parse_args()
+
+    # Auto-derive run prefix from --out filename if user didn't pass --run-prefix.
+    # `frozen_eval_trajectory_phase6_codetwice.csv` → 'phase6_codetwice_'
+    # `frozen_eval_trajectory_phase6_4round_codereuse.csv` → 'phase6_4round_codereuse_'
+    # `frozen_eval_trajectory.csv` → fall back to 'sequential_' (legacy)
+    if args.run_prefix is None:
+        out_stem = args.out.stem  # filename without extension
+        suffix = ""
+        if out_stem.startswith("frozen_eval_trajectory_"):
+            suffix = out_stem[len("frozen_eval_trajectory_"):]
+        args.run_prefix = [f"{suffix}_"] if suffix else ["sequential_"]
+    print(f"[ingest] scanning run dirs with prefix in {args.run_prefix}", file=sys.stderr)
 
     rows: list[dict] = []
     run_dirs = sorted(d for d in args.checkpoints_root.iterdir()
-                      if d.is_dir() and "smoke" not in d.name and d.name.startswith("sequential_"))
+                      if d.is_dir() and "smoke" not in d.name
+                      and any(d.name.startswith(p) for p in args.run_prefix))
     if not run_dirs:
-        print(f"WARN: no sequential_* run dirs found under {args.checkpoints_root}", file=sys.stderr)
+        print(f"WARN: no run dirs matching prefix(es) {args.run_prefix} "
+              f"under {args.checkpoints_root}", file=sys.stderr)
         return 1
 
     for run_dir in run_dirs:
