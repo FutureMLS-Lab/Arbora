@@ -22,9 +22,9 @@
 > Phase 5 Scylla scaling 不进 forgetting paper**（属于 separate paper），所以 Outline §A.3
 > 已经把 phase4/5 figures 标"不入图"。
 >
-> §5.4.2 (codetwice frozen-eval) ✅ done（83828 跑完 360 cells，aggregator 修
-> 了两个 bug 后 salvage 出 CSV，trajectory figure 已 commit Fig 16）；
-> §5.4.3.h (4round frozen-eval) 待 83989 完成（~30h 后）。
+> §5.4.2 + §5.4.3.g 全部 ✅ done（83828 + 83989 各跑完 360/1200 cells，aggregator
+> 修两个 bug 后 salvage CSV，trajectory figures 已 commit Fig 16 + Fig 17）。
+> seed=43 cross-seed replicate（84541-84544，EMNLP 用）还在跑。
 > 设计目标"越概括越好"——motivation / idea / 实验结果三件事讲清楚就够，技术细节让 README 兜底。
 >
 > **2026-05-02 师兄 review**：看了 `figures/phase6_anchor_isolation_comparison.png`（codetwice vs
@@ -55,7 +55,7 @@ traffic 的分布。
 **新问题**：真实 inference traffic 不是 i.i.d.，而是
 **domain-mixed 且 non-stationary**——某个时段全是 code completion，下一时段
 切到 math reasoning，再切到 chat。在这种 sequential domain shift 下，draft
-在新 domain 学的时候会丢失旧 domain 的能力（**catastrophic forgetting**），
+在新 domain 学的时候会丢失旧 domain 的能力（**domain-shift forgetting**），
 也可能在 revisit 时部分**恢复**（recovery）。这两个量与暴露顺序、单段数据量、
 domain 重叠度都有关系，但目前 spec dec 文献里**没有系统的量化**。
 
@@ -79,11 +79,11 @@ domain 重叠度都有关系，但目前 spec dec 文献里**没有系统的量�
   HTTP callback 与 SGLang server 解耦——SGLang 每次 accept/reject 把 logit
   + draft tokens 推回 trainer，trainer 用一阶梯度更新 draft，每 N 步 dump
   一个 ckpt。SGLang 不重启，draft 通过共享 weight 持续生效。
-- **Continual learning baseline**：经典 continual learning 文献研究 task
-  boundary 切换时的 catastrophic forgetting / replay buffer / EWC 等机制。
-  online speculator training 里没有显式 task boundary 概念，但 traffic 的
-  domain 切换在效果上类似——本工作把"forgetting"概念从 supervised classification
-  延伸到 spec dec 的 acceptance rate 这一信号上。
+- **本工作的 forgetting 定义**：online speculator training 没有显式 task
+  boundary 概念，traffic 的 domain 切换是连续的；我们把"forgetting"定义为
+  draft 在某 domain D 训练完后，经过其它 domain 训练再回到 D 时的 acceptance
+  rate (acc_len) 下降。这是 spec dec 自身的信号，不依赖 supervised classification
+  的 accuracy 概念。
 
 ---
 
@@ -150,7 +150,7 @@ Frozen-eval AL matrix 把这两件事分开：
 
 | Shape | 段数 | TRAFFIC_SEQ | 测什么 |
 |---|---|---|---|
-| **`sequential`** (canonical) | 10 | 2 round × 5 domain，path 全用 round1/round2 各自的 24K | catastrophic forgetting × recovery 基本量 |
+| **`sequential`** (canonical) | 10 | 2 round × 5 domain，path 全用 round1/round2 各自的 24K | domain-shift forgetting × recovery 基本量 |
 | **`shuffled`** (control) | 10 | 跟 sequential 同样 240K samples，但分段全部 5-domain 混合 | sequential vs shuffled 受控对比 |
 | **`phase6_codetwice`** | 6 | math, **code, code**, cs, fin, chat（双 code 来自同一 round1/code.jsonl） | back-to-back code re-exposure 给后续 non-code 段的 forgetting protection |
 | **`phase6_4round_codereuse`** | 20 | 4 轮 × 5 domain，每轮 code 锚 round1/code，其它 domain 在 round1/round2 间交替（R3/R4 是 R1/R2 路径级重放） | 把 code 当不变锚点，4 轮 dynamics |
@@ -222,9 +222,9 @@ v1 主图 + 完整对照见 §A 附录。
 3. **多域混合 generalization 极弱**——mix_no_math ablation 显示 mixed→math 优势 95% 来自 math 数据本身
 4. **后续 domain-aware data-mix 研究可直接变数据**，不用担心 vocab 混杂
 
-→ **桥到 demo1 online 部分**：online sequential 下观测到的 cross-domain forgetting
-**不归因于 vocab**，归因于 capability 学习/遗忘动态。这就让 continual learning 文献的
-"forgetting"概念和 spec dec 的 acceptance rate 之间建立了语义桥梁。
+→ **桥到 demo1 online 部分**：online sequential 下观测到的 domain-shift forgetting
+**不归因于 vocab**，归因于 capability 学习/遗忘动态。这把 forgetting 现象在
+spec dec 的 acceptance rate 信号上量化清楚。
 
 ### 4.3 Online Sequential vs Offline Shuffle（Aurora-demo1 Phase 3）
 
@@ -290,8 +290,8 @@ R1+R2 平均 vs shuffled R1+R2 平均 → sequential 整体领先 +0.16 AL。
 #### 4.4.1 `phase6_codetwice` (6 段)
 
 `math, code, code, cs, fin, chat`，两个 code 段都读同一份 round1/code.jsonl。
-**hypothesis**：连续两次 code 暴露能否给后续 cs/fin/chat 段降低对 code 的
-catastrophic forgetting？相对 sequential 基线（math→code→cs→...），双暴露
+**hypothesis**：连续两次 code 暴露能否降低后续 cs/fin/chat 段对 code 的
+domain-shift forgetting？相对 sequential 基线（math→code→cs→...），双暴露
 是否使 cs/fin/chat 段的 in-segment AL ramp 更陡或起点更高？
 
 #### 4.4.2 `phase6_4round_codereuse` (20 段)
@@ -485,7 +485,7 @@ eval domain × 2 rep = 360 cells. Aggregated CSV:
 
 ★ = 该 domain 训练完时的 peak frozen-eval AL（对该 domain 是最高水平）。
 
-##### 5.4.2.b 关键发现 1：code 在 cs/fin/chat 段确实 forget，但 partial（**not catastrophic**）
+##### 5.4.2.b 关键发现 1：code 在 cs/fin/chat 段确实 forget，但只是 partial
 
 |  step | code frozen-eval AL | Δ vs prev | 解读 |
 |---|---:|---:|---|
@@ -734,20 +734,43 @@ dispatch 设置 / callback init / scratch_draft 加载，**没产出任何 acc_l
 → paper / appendix 提一句即可，**不影响 4round forgetting + saturation 的核心结论**
 （只是少 1 个 R1→R2 比较点，math 的 R2→R3 + R3→R4 仍展示 saturating 模式）。
 
-##### 5.4.3.g 待 frozen-eval bench wave 跑完后补的 §5.4.3.h
+##### 5.4.3.g 4round frozen-eval ✅ done (job 83989)
 
-bench wave (`snapshot_bench_phase6_4round_codereuse.sh`，~42.5h ETA) 出
-`frozen_eval_trajectory_phase6_4round_codereuse.csv` 后，跑
-`forgetting_metrics_4round.py` 得到：
+snapshot bench wave (job 83989, --time=60h, 26h47min wall) on 120 ckpt × 5
+eval × 2 rep = 1200 cells。CSV: `results/frozen_eval_trajectory_phase6_4round_codereuse.csv`，
+trajectory figure: `figures/phase6_4round_codereuse_seed42/frozen_eval_trajectory.png` (Fig 17)。
 
-- 每个 domain × 每个 round 的 `peak_R{r}`、`end_R{r}`、`return_R{r}` (r ∈ {1,2,3,4})
-- 跨轮指标 `forgetting_R1→Rr`、`recovery_Rr`、`cumulative_recovery = peak_R4 − return_R2`
-- code anchor caveat（saturation 数字单独章节，`--anchor-domain code` 默认行为）
+**Code (anchor) 4 轮 end-of-segment AL 演化**（4 次都用同 prompts）：
 
-跟 §5.4.3.a 的 live-AL drops 互相印证 —— 如果 frozen-eval drops 跟 live-AL drops
-**同方向同量级**，forgetting claim 极强；如果 frozen-eval drops **显著大于** live-AL
-drops，说明 model overfit training prompts 但 unseen prompts 上更差，这个 gap
-本身就是 finding。
+| 轮次 | seg | code end AL | 增量 |
+|---|---|---:|---:|
+| R1 | 1 | 2.507 | — |
+| R2 | 6 | 2.724 | **+0.217** |
+| R3 | 11 | 2.795 | +0.071 |
+| R4 | 16 | 2.835 | +0.040 |
+
+→ saturating curve（增量 0.22 → 0.07 → 0.04），跟 §5.4.3.c live-AL start AL
+saturating 一致，但 frozen-eval 是 unseen-prompts 上的真实 capability。
+
+**Forgetting / recovery per round**（每轮中间隔 4 段非 code）：
+
+| transition | code peak | 冷启 (next math 段 end) | drop | 恢复后 (next code 段 end) | recovery |
+|---|---:|---:|---:|---:|---:|
+| R1→R2 | 2.507 | 2.294 | **−0.213** | 2.724 | +0.430 |
+| R2→R3 | 2.724 | 2.444 | **−0.280** | 2.795 | +0.351 |
+| R3→R4 | 2.795 | 2.532 | **−0.263** | 2.835 | +0.303 |
+
+每轮 forget ~0.25 (~10% of peak)，recovery 每轮 > forgetting (net positive)，
+但 recovery saturating (0.43 → 0.35 → 0.30)。
+
+**净 forgetting from R4 peak (seg 16) to run end (seg 19 chat 训完)**：
+2.835 → 2.622 = **loss 7.5%**（跟 §5.4.2 codetwice 6.5% 同量级）。
+
+**§5.4.3.g 总结**：4 轮重曝下 forgetting 仍持续存在（每轮 ~10% drop）但被
+recovery 完全 overcome（每轮 net positive）。Saturation 同时存在（recovery
+速率逐轮下降），暗示再多几轮 marginal gain 会越来越小。**这是 paper 里的关键
+EMNLP-grade finding：domain-shift forgetting 真实但 partial，可被同 domain 重曝
+的 recovery 抵消并且累积。**
 
 ##### 5.4.3 caveat 总结
 
@@ -798,8 +821,6 @@ drops，说明 model overfit training prompts 但 unseen prompts 上更差，这
   子集），是 §6.3 future work。
 - **forgetting metric 的局限**：peak/return/recovery 都是单 ckpt 单 eval，
   没考虑 trajectory shape；al_segment_bins.py 部分弥补了这点。
-- **online 训练 ≠ continual learning**：spec dec 没有 task boundaries 概念，
-  也没有 replay buffer；和经典 continual learning 文献的 baseline 不直接可比。
 
 ### 6.3 Future work
 
@@ -818,8 +839,7 @@ drops，说明 model overfit training prompts 但 unseen prompts 上更差，这
   round2/code, cs, fin, chat`（用不同 code 子集而非同一份 jsonl）；同样
   把 4round_codereuse 的 anchor 改成 `round1/code → round2/code → round1/code
   → round2/code`，让"重曝"信号和"epoch 2 of same prompts"两种贡献分开
-- 加 replay buffer / EWC / lwf 等经典 continual learning baseline
-  与 traffic-shape 缓解策略做对比
+- 加 memory-aware finetuning / replay-style baseline 与 traffic-shape 缓解策略做对比
 - 把锚点从 code 推广到任意 domain，看是否所有 domain 的"4 次重曝"都展示同款
   saturation
 - 用真实 production traffic（非 controlled 5-domain pool）重做实验，看
@@ -855,8 +875,6 @@ prompts）的 in-segment AL 切换跌幅 (−0.02 ± 0.04) 在统计噪声内；
 - SpecDec：Leviathan et al., "Fast Inference from Transformers via Speculative
   Decoding", ICML 2023. (arxiv 2211.17192)
 - Aurora online speculator：togethercomputer/aurora (arxiv 2602.06932)
-- Continual learning：Kirkpatrick et al., "Overcoming catastrophic forgetting
-  in neural networks", PNAS 2017. (EWC)
 - SpecBench / SpecForge tooling：sgl-project/SpecForge
 
 ---
@@ -886,6 +904,7 @@ prompts）的 in-segment AL 切换跌幅 (−0.02 ± 0.04) 在统计噪声内；
 | Fig 14 | §5.4.3.c | `figures/phase6_4round_codereuse_seed42/start_al_round_progression__delta.png` | 同上但 y = R(n+1) − R(n) 增量；显示 saturation slope 形态 |
 | **Fig 15** ⭐⭐⭐ | **§5.4.3.d** | `figures/phase6_anchor_isolation_comparison.png` | **决定性对比图**：codetwice (back-to-back) vs 4round_codereuse (4-seg gap) 的 code anchor 4 个 anchor 点（code¹ start/end + code² start/end）。同 prompts byte-identical，唯一变量是 isolation gap → drop 0.022 vs 0.388 (18× ratio) 是 forgetting 因 time-isolation 的硬证据。师兄 confirm "可以直接用 / EMNLP-grade" |
 | **Fig 16** ⭐⭐ | **§5.4.2** | `figures/phase6_codetwice_seed42/frozen_eval_trajectory.png` | codetwice frozen-eval AL 5-domain trajectory across 36 ckpts × 6 segments。**code 列 peak 2.564 (seg 2) → end 2.398 (seg 5) 净 loss 6.5%**——证 live-AL drops overestimate forgetting，weight-level 真实 loss 是 partial。math 列对比 forget 6.9%。|
+| **Fig 17** ⭐⭐ | **§5.4.3.g** | `figures/phase6_4round_codereuse_seed42/frozen_eval_trajectory.png` | 4round_codereuse frozen-eval AL 5-domain trajectory across 120 ckpts × 20 segments。Code anchor end peaks 2.507 → 2.724 → 2.795 → 2.835 (saturating)，每轮 forget ~10% then recover net positive。R4 peak 2.835 比 codetwice 单轮 peak 2.564 高 +10% (4 轮累积效益)。|
 
 ### A.2 Supplementary（论文附录用）
 
@@ -1026,5 +1045,81 @@ prompts）的 in-segment AL 切换跌幅 (−0.02 ± 0.04) 在统计噪声内；
 - `eb3924d`：`analysis/frozen_eval_trajectory.py` 新建（generic 5-domain × N-ckpt × N-seg trajectory 图）
 - `ecd506f`：fix ckpt→segment 分配从 t_unix 改成 ckpt-index based（patch_eagle3_hf 改 iter dir mtime → t_unix 全失效）
 - `fc2587d`：codetwice frozen-eval trajectory figure + csv（Fig 16）
+- (待 commit)：4round_codereuse frozen-eval trajectory figure + csv（Fig 17，§5.4.3.g）
 
 完整 commit 链可 `git log --oneline -- experiments/Aurora-demo1/`。
+
+### A.6 所有 figure / table 的清单一览（按用途分组）
+
+> 这一节是给师兄/合作者快速定位"某个 finding 来自哪张图"的索引。所有 path
+> 相对仓库根 `SpecForge/`。⭐ 数量表 paper 重要性：⭐⭐⭐ = 核心主图；⭐⭐ = 主图；
+> ⭐ = 次要主图；无 = supplementary / debug。
+
+#### A.6.1 Effect-1：vocab 不是 bottleneck（demo2 offline matrix）
+
+| ⭐ | path | 说明 |
+|---|---|---|
+| ⭐⭐ | `experiments/draft-demo2/figures_v1/vocab_coverage_matrix.png` | vocab coverage matrix：6 × 5 train→eval top-32K coverage ≥ 99.4% |
+| ⭐ | `experiments/draft-demo2/figures_v1/vocab_coverage_matrix.csv` | 数据 |
+
+#### A.6.2 Effect-2：capability 才是 bottleneck（demo2 mix_no_math ablation）
+
+| ⭐ | path | 说明 |
+|---|---|---|
+| ⭐⭐⭐ | `experiments/draft-demo2/figures_v2/matrix.png` | v2 7×5 accept_length matrix（含 mix_no_math 行）|
+| ⭐⭐ | `experiments/draft-demo2/figures_v2/matrix.csv` | 数据：mix→math 3.10 / mix_no_math→math 2.56 / Δ +0.54 |
+| ⭐ | `experiments/draft-demo2/figures_v2/diag_vs_offdiag.png` | specialist self vs cross-domain bar |
+| ⭐ | `experiments/draft-demo2/figures_v2/per_token_accept_rate.png` | per-token α_k |
+
+#### A.6.3 Effect-3：online sequential ≥ offline shuffle（Aurora-demo1 Phase 3）
+
+| ⭐ | path | 说明 |
+|---|---|---|
+| ⭐⭐⭐ | `experiments/Aurora-demo1/figures/comparison_runs/04_trajectories_with_seq_shading.png` | sequential vs shuffled 同图叠加 + sequential domain 颜色背景 |
+| ⭐⭐ | `experiments/Aurora-demo1/figures/comparison_runs/03_forgetting_delta_per_run.png` | 5 domain × 2 run 的 ΔR2−R1 配对柱 |
+| ⭐ | `experiments/Aurora-demo1/figures/sequential_seed42/06_AL_vs_requests.png` | sequential 240K req trajectory |
+| ⭐ | `experiments/Aurora-demo1/figures/sequential_seed42/03_forgetting_R1_vs_R2.png` | R1 vs R2 配对柱 |
+| ⭐ | `experiments/Aurora-demo1/figures/sequential_seed42/05_round2_recovery_dynamics.png` | R2 段 recovery 动力 |
+
+#### A.6.4 Effect-4：domain-shift forgetting + saturating learning（phase6）
+
+##### A.6.4.1 codetwice (6 段：math, code, code, cs, fin, chat)
+
+| ⭐ | path | 说明 |
+|---|---|---|
+| ⭐⭐ | `experiments/Aurora-demo1/figures/phase6_codetwice_seed42/al_segment_bins_pct.png` | live AL 6-段 trajectory，pct binning |
+| ⭐⭐ | `experiments/Aurora-demo1/figures/phase6_codetwice_seed42/frozen_eval_trajectory.png` | **Fig 16**：5-domain × 36 ckpt frozen-eval。code peak 2.564 → end 2.398 = 6.5% loss |
+| ⭐ | `figures/phase6_codetwice_seed42/al_segment_bins_reqs.png` | reqs binning supplementary |
+| ⭐ | `figures/phase6_codetwice_seed42/frozen_eval_trajectory.csv` | 数据 |
+
+##### A.6.4.2 4round_codereuse (20 段：4 × 5 domain，每轮 code 锚 round1/code)
+
+| ⭐ | path | 说明 |
+|---|---|---|
+| ⭐⭐ | `experiments/Aurora-demo1/figures/phase6_4round_codereuse_seed42/al_segment_bins_pct.png` | live AL 20-段 trajectory，pct binning |
+| ⭐⭐ | `experiments/Aurora-demo1/figures/phase6_4round_codereuse_seed42/frozen_eval_trajectory.png` | **Fig 17**：5-domain × 120 ckpt frozen-eval。code 4 轮 peak 2.507→2.724→2.795→2.835 saturating |
+| ⭐⭐ | `experiments/Aurora-demo1/figures/phase6_4round_codereuse_seed42/live_al_round_drops_4round__pct_1.png` | 5×3 cross-round drops 配对柱（pct_1）|
+| ⭐⭐ | `experiments/Aurora-demo1/figures/phase6_4round_codereuse_seed42/start_al_round_progression__start.png` | 5 domain × 3 window saturating start AL curves |
+| ⭐ | `figures/phase6_4round_codereuse_seed42/start_al_round_progression__delta.png` | R(n+1)−R(n) increment slope 图 |
+| ⭐ | `figures/phase6_4round_codereuse_seed42/live_al_round_progression.png` | 5 domain × {start, end} × 4 round dual binning |
+| ⭐ | `figures/phase6_4round_codereuse_seed42/live_al_round_drops_4round__reqs_1000.png` | reqs_1000 binning supplementary |
+| ⭐ | `figures/phase6_4round_codereuse_seed42/anchor_start_al_at_multiple_windows.png` | code anchor × 4 window debug-grade |
+| ⭐ | `figures/phase6_4round_codereuse_seed42/code_anchor_start_al_table.png` | dark-theme 表格图（advisor-facing 微信用，不入 paper）|
+| ⭐ | `figures/phase6_4round_codereuse_seed42/al_segment_bins_reqs.png` | reqs binning supplementary |
+| ⭐ | `figures/phase6_4round_codereuse_seed42/frozen_eval_trajectory.csv` | frozen-eval 数据 |
+
+##### A.6.4.3 codetwice vs 4round 对照（决定性对比）
+
+| ⭐ | path | 说明 |
+|---|---|---|
+| ⭐⭐⭐ | `experiments/Aurora-demo1/figures/phase6_anchor_isolation_comparison.png` | **Fig 15** 决定性对比图：同 prompts，唯一变量 isolation gap → drop 0.022 vs 0.388 (18× ratio)。师兄 confirm "EMNLP-grade" |
+
+#### A.6.5 不入 paper（明确排除）
+
+| path | 不入原因 |
+|---|---|
+| `figures/phase4_extreme_seed42_seed42/01..05_*.png` | Phase 4 PER_SEGMENT scan 是 separate paper（Scylla data-axis）|
+| `figures/phase4_mid_seed42_seed42/01..05_*.png` | 同上 |
+| `figures/phase5_scylla_fit/06_scylla_per_segment_fit.png` | Scylla data-axis 拟合，**师兄 2026-05-01 明确不进 forgetting paper** |
+| `figures/comparison_with_demo2v2/` | dev 分支已删除生成脚本（commit `601e2c6`），结论已不可信 |
+| `figures/sequential_trajectory.png` | sequential bench wave 还没跑（变体优先），暂未生成 |

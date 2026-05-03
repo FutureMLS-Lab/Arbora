@@ -1,9 +1,9 @@
-# Aurora-demo1 — Sequential domain shift & catastrophic forgetting
+# Aurora-demo1 — Sequential domain shift & online speculator forgetting
 
 复现 Aurora（`togethercomputer/aurora`，arXiv:2602.06932）的 online speculator
 training-serving 闭环，量化两个待研究的问题：
 
-1. **Catastrophic forgetting**：sequential domain shift 下，trainer 在某 domain 学
+1. **Domain-shift forgetting**：sequential domain shift 下，trainer 在某 domain 学
    到的能力，切走再切回时 AL 能恢复多少？
 2. **Online vs offline shuffle pretrain**：同数据量下，online sequential 训出来的
    draft 能否打过 offline shuffle pretrain 的 static draft？
@@ -42,8 +42,8 @@ training-serving 闭环，量化两个待研究的问题：
 | Phase 6 (变体) 4round snapshot bench wave | 🟡 PD→R | job **83989** / `--time=60h` / ETA ~42.5h（150 waves × ~17min/wave）。等 h2002 free 后 R |
 | Phase 6 (变体) live-AL 5×4-round dynamics 分析 | ✅ | Outline §5.4.1 (codetwice) + §5.4.3.a-f (4round) 全部 fill 完具体数字。Saturation curve / forgetting drops / anchor identity / trainer warmup caveat 全 documented |
 | Phase 6 (变体) frozen-eval 分析 codetwice → Outline §5.4.2 | ✅ | 83828 跑完 360 cells，aggregator 修 2 bug 后 salvage CSV，`analysis/frozen_eval_trajectory.py` 出 Fig 16；**code peak 2.564 → end 2.398，partial forgetting 6.5%**；详见 §5.4.2.b-f |
-| Phase 6 (变体) frozen-eval 分析 4round → Outline §5.4.3.h | ⏳ 待 | 83989 done 后跑 `analysis/forgetting_metrics_4round.py` + `frozen_eval_trajectory.py`；~10 min |
-| Phase 6 (变体) seed=43 cross-seed replicate（EMNLP-priority）| 🔄 R+PD | 84541 (codetwice R) / 84542 (4round R) / 84543 (sequential PD) / 84544 (shuffled PD)；~28h 全完 |
+| Phase 6 (变体) frozen-eval 分析 4round → Outline §5.4.3.g | ✅ | 83989 跑完 1200 cells，patched ingest auto-derive prefix → salvage CSV，`frozen_eval_trajectory.py` 出 Fig 17；**code 4 轮 peak 2.507 → 2.835 (saturating)，每轮 forget ~10% then recover net positive** |
+| Phase 6 (变体) seed=43 cross-seed replicate（EMNLP-priority）| 🔄 R+PD | 84541 (codetwice R 26+ min) / 84542 (4round R 26+ min) / 84543 (sequential PD) / 84544 (shuffled PD)；~28h 全完 |
 
 ---
 
@@ -52,7 +52,7 @@ training-serving 闭环，量化两个待研究的问题：
 复现 Aurora（`togethercomputer/aurora`，arXiv:2602.06932）的 online speculator
 training-serving 闭环，量化两个待研究的问题：
 
-1. **Catastrophic forgetting**：online sequential traffic shift 下，trainer 在某个
+1. **Domain-shift forgetting**：online sequential traffic shift 下，trainer 在某个
    domain 学到的能力，切走再切回时能恢复多少？
 2. **Online 训练 vs offline shuffle pretrain**：等量数据下，把同一批样本 shuffle
    起来离线 pretrain 的 static draft，AL 是高于还是低于 online sequential 训出来的
@@ -806,7 +806,7 @@ python experiments/Aurora-demo1/analysis/plot_phase3_results.py
 
 #### 7.3.6 已经被否的假设（避免重跑）
 
-- **lr=3e-5 ablation（B 81565 smoke）**：lower lr → 学得更慢，**不**改善稳定性。smoke 里看到的"震荡"是正常 stochastic noise，不是 catastrophic forgetting。结论：保持 `lr=1e-4`。
+- **lr=3e-5 ablation（B 81565 smoke）**：lower lr → 学得更慢，**不**改善稳定性。smoke 里看到的"震荡"是正常 stochastic noise，不是 domain-shift forgetting。结论：保持 `lr=1e-4`。
 - **trainer DP=4（8-GPU full）**：未尝试 `training.training_num_gpus_per_node=4`，调试期间风险太高。如果后续算力够再开。
 
 ---
@@ -1563,7 +1563,7 @@ bench glob **写死成 `phase6_codetwice_seed*` / `phase6_4round_codereuse_seed*
 4. **……round1 走完……**
 5. **Round2 math 段开始（关键）**：
    - 如果 AL 立刻接近 round1 的 math peak → **几乎无 forgetting**（参数仍记得）
-   - 如果 AL 大幅低于 round1 peak → **catastrophic forgetting**
+   - 如果 AL 大幅低于 round1 peak → **domain-shift forgetting**
    - round2 重训能不能完全恢复 round1 peak → **recovery rate**
 6. **跟 baseline 静态线对比**：online 末端 > baseline 线 → online 训值得花算力；< 则 offline shuffle 更好
 
@@ -1657,7 +1657,7 @@ Phase 2 smoke 阶段经历了一长串 startup bug，每次失败都修一个 ro
 
 跑完后回填。建议结构：
 
-- 主图发现的 **catastrophic forgetting 强度**（每个 domain 的 forgetting 量化）
+- 主图发现的 **domain-shift forgetting 强度**（每个 domain 的 forgetting 量化）
 - **online vs baseline ceiling** 比较结论（哪个 domain 上 online 赢 / 输）
 - **recovery rate**：round2 重训能否回到 round1 peak
 - 下一步算法改进入口（replay buffer / EWC / 多 domain shuffle online buffer 等）
@@ -1734,7 +1734,7 @@ Phase 4b 完成（job 82679 / gpuh2001 / wall 3h47min / 9788 trainer steps / exi
 **两个 finding**：
 
 1. **Sequential 拿到更高 mean R2 但 variance 高**：sequential 的 math/code/commonsense 都比 shuffled 强（最近见过的 domain 占便宜），但 finance/chat 反而更弱（早期见过的 domain 在 R1 后没被刷新）。
-2. **没有任何 catastrophic forgetting**：两组 R2-R1 Δ 全 5 domain 都正，sequential Δ +0.26、shuffled Δ +0.33。即使 sequential 经历 4 个其它 domain 才回到同 domain，**仍有 retention + 进一步学习**。这本身就是一个值得汇报的反 conventional wisdom 的结果。
+2. **没有任何 domain-shift forgetting**：两组 R2-R1 Δ 全 5 domain 都正，sequential Δ +0.26、shuffled Δ +0.33。即使 sequential 经历 4 个其它 domain 才回到同 domain，**仍有 retention + 进一步学习**。这本身就是一个值得汇报的反 conventional wisdom 的结果。
 
 关键图：`experiments/Aurora-demo1/figures/comparison_runs/01_endAL_per_segment_grouped.png`（10 段并排柱）+ `02_trajectories_overlay.png`（两条 smoothed AL 曲线叠加）+ `03_forgetting_delta_per_run.png`（5 个 domain 的 Δ 对比）+ **`04_trajectories_with_seq_shading.png`（红线 sequential / 蓝线 shuffled / sequential domain 颜色背景，同图视觉对比）**。
 
@@ -1824,7 +1824,7 @@ SpecForge/experiments/Aurora-demo1/figures/comparison_runs/03_forgetting_delta_p
 ```
 
 **配这段话**：
-> 顺手做了一个对照：同样 240K 总样本，**sequential（按 math→code→commonsense→finance→chat 两轮顺序训）vs shuffled（240K 全部打乱训）**。两组的 R2-R1 acc_len 差**全 5 个 domain 都是正的**——意思是经历过 4 个其它 domain 之后回到同一个 domain，trainer 仍然比第一次见到这个 domain 时**更好**，没有 catastrophic forgetting。sequential 平均 +0.26、shuffled 平均 +0.33。
+> 顺手做了一个对照：同样 240K 总样本，**sequential（按 math→code→commonsense→finance→chat 两轮顺序训）vs shuffled（240K 全部打乱训）**。两组的 R2-R1 acc_len 差**全 5 个 domain 都是正的**——意思是经历过 4 个其它 domain 之后回到同一个 domain，trainer 仍然比第一次见到这个 domain 时**更好**，没有 domain-shift forgetting。sequential 平均 +0.26、shuffled 平均 +0.33。
 
 **别主动发**——只在师兄追问"sequential 是不是会忘"时再贴。
 
@@ -1931,6 +1931,7 @@ scp chuyi2024@<cluster_login_ip>:/data/home/chuyi2024/rw/speculative-decoding/Sp
 | `code_anchor_start_al_table.png` (4round only) | dark-theme 表格图 | advisor-facing 微信用，**不入 paper** |
 | `phase6_anchor_isolation_comparison.png` ⭐⭐⭐ (cross-run) | 1-panel comparison line | **Fig 15 决定性对比图** (paper §5.4.3.d)：codetwice vs 4round_codereuse 同 prompts 下 anchor 的 4 个 anchor 点 + isolation drop 0.022 vs 0.388 (18× ratio)。师兄 2026-05-02 confirm "可以直接用 / EMNLP-grade" |
 | `phase6_codetwice_seed42/frozen_eval_trajectory.png` ⭐⭐ | 5-line trajectory + segment bands | **Fig 16** (paper §5.4.2)：codetwice frozen-eval AL across 36 ckpts × 6 segments × 5 evals。code peak 2.564 (seg 2) → end 2.398 (seg 5)，**净 forgetting 6.5%**——证 live-AL 上看的剧烈 drop 在 unseen prompts 上其实是 partial forgetting。math 列也呈 forgetting (6.9%)。Fin 段 +0.108 partial recovery 是 hmmm 点（待 cross-seed 验证）|
+| `phase6_4round_codereuse_seed42/frozen_eval_trajectory.png` ⭐⭐ | 5-line trajectory + 20 segment bands | **Fig 17** (paper §5.4.3.g)：4round frozen-eval AL across 120 ckpts × 20 segments × 5 evals。Code anchor 4 轮 end peaks 2.507 → 2.724 → 2.795 → 2.835（saturating，increments +0.22 / +0.07 / +0.04）。每轮 forget 0.21-0.28 (~10%) then recover net positive。Final code 2.622 (loss 7.5% from R4 peak)。|
 
 **待出**（frozen-eval 分析，bench wave 完成后）：
 
