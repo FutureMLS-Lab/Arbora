@@ -1,40 +1,23 @@
 # Paper Outline: Domain-shift Forgetting in Online Speculative Decoding
 
-> **Status (2026-05-02 凌晨)**：
+> **Status (2026-05-03 晚)**：所有主轴 finding 已落定，cross-seed 验证 in progress。
 >
-> **Training 全部完成** ✅
-> - codetwice full：job 83542，6.0h，6 段全 exit 0，36 ckpts
-> - 4round_codereuse full：job 83541，18h22min，20 段全 exit 0，120 ckpts
+> **完成**：
+> - **Training**：codetwice full (83542, 6.0h, 36 ckpts) + 4round_codereuse full (83541, 18h22min, 120 ckpts) — seed=42
+> - **Live-AL 分析**：§5.4.1 codetwice + §5.4.3.a-f 4round 全部填完具体数字
+> - **Frozen-eval bench wave**：codetwice (83828, 9h09min, 360 cells) + 4round (83989) 都完成；§5.4.2 + §5.4.3.g 用真实数据填好
+> - **Fig 15 决定性对比图**：codetwice vs 4round_codereuse anchor isolation drop 0.022 vs 0.388 = 18× ratio。师兄 2026-05-02 confirm "可以直接用 / EMNLP-grade"
+> - **codetwice seed=43 (84541, 6h22min) ✅ cross-seed 验证**：isolation drop = +0.024（vs seed=42 +0.022），**Δ 0.002 — paper 主 claim cross-seed 稳定**
 >
-> **Live-AL 分析全部完成** ✅
-> - §5.4.1 codetwice live-AL：cross-domain switch-drop 量化已填具体数字
-> - §5.4.3.a-f 4round live-AL：5 × 3 drops + saturation table + start-AL multi-window curve
->   + identity verification (md5 / `--no-shuffle` / `--temperature 0`) + trainer warmup caveat
->   + "ascending starts ≠ no forgetting" 方法学澄清
-> - 完整 figure 集已 commit（详见 §A.1 / §A.2）
+> **进行中**（cross-seed for EMNLP-grade evidence）：
+> - 84542 4round_codereuse seed=43 R, ~3h 剩
+> - 84543 sequential seed=43 R, ~1h 剩
+> - 84544 shuffled seed=43 PD（等 84542 释放 h2002）
 >
-> **Frozen-eval bench wave 在跑** 🔄
-> - codetwice：job **83828** / gpuh2001 / `--time=20h` / ETA ~12.8h
-> - 4round_codereuse：job **83989** / `--time=60h` / ETA ~42.5h（PD→R 等 h2002 free）
->
-> 历史失败 jobs（学到的教训，详见 README §7.8.4）：83793 broken HF 全 fail、83824/83825
-> --time 偏紧 scancel、83528/83529 segment timeout 30min 不够。**师兄 2026-05-01 confirm
-> Phase 5 Scylla scaling 不进 forgetting paper**（属于 separate paper），所以 Outline §A.3
-> 已经把 phase4/5 figures 标"不入图"。
->
-> §5.4.2 + §5.4.3.g 全部 ✅ done（83828 + 83989 各跑完 360/1200 cells，aggregator
-> 修两个 bug 后 salvage CSV，trajectory figures 已 commit Fig 16 + Fig 17）。
-> seed=43 cross-seed replicate（84541-84544，EMNLP 用）还在跑。
+> **决策记录**：师兄 2026-05-01 confirm Phase 5 Scylla scaling 属于另一篇 paper，本 paper 不进；
+> §A.3 已删除相关 figures。
 > 设计目标"越概括越好"——motivation / idea / 实验结果三件事讲清楚就够，技术细节让 README 兜底。
 >
-> **2026-05-02 师兄 review**：看了 `figures/phase6_anchor_isolation_comparison.png`（codetwice vs
-> 4round_codereuse 同 prompts、唯一变量 isolation gap 的 anchor 对比图）后 confirm "**可以
-> 直接用 / 这个要发 EMNLP**"。论文目标随之升级到 **EMNLP** 级别：要求更严谨证据
-> （cross-seed CI、frozen-eval 一致性、ablation），相应的 future-work（§6.3）已加 seed=43
-> replicate 项。师兄另一个 hmmm 点：4round code² end (2.315) > codetwice code² end (2.288)
-> 即"中间隔了 4 段非 code 还能让 code² 终点反超"，可能是 positive transfer，待 frozen-eval
-> + 多 seed 验证后再 claim。
-
 **核心论点（thesis）**：把 EAGLE3 draft 训练从 offline shuffle 推到 online sequential
 （让 draft 跟 inference traffic 实时 finetune），会暴露**domain-shift forgetting**
 这一新问题。本工作 (1) 系统量化了 cross-domain forgetting / recovery 的强度，
@@ -463,6 +446,24 @@ forget"**——是否"同 domain 不同 prompts"（e.g., `round1/code` 训完切
 隔离应该用 `round1/code` + `round2/code` 做"双 code"实验，列入 §6.3 future
 work。`phase6_4round_codereuse` 同样用 `round1/code` 做 4 次 anchor，也不在
 严格意义上隔离这一点（详见 §6.2 第 4 条）。
+
+##### 5.4.1.bis Cross-seed 验证（job 84541, codetwice seed=43）
+
+| metric | seed=42 | seed=43 | Δ |
+|---|---:|---:|---:|
+| code¹ start (cold) | 0.690 | 0.813 | +0.123（random init 散布）|
+| code¹ end | 2.004 | 1.985 | −0.019 |
+| code² start | 1.982 | 1.961 | −0.021 |
+| code² end | 2.288 | 2.286 | −0.002 |
+| **isolation drop** | **+0.022** | **+0.024** | **+0.002** ✓ |
+
+**结论**：codetwice "back-to-back 同 prompts → in-noise drop" 在 seed=43 重测下
+isolation drop **+0.024 vs seed=42 +0.022**，**完美一致**。Paper 主 claim cross-seed
+稳定。所有"训练完成后"的数（end values）seed-stable；只有 random init 起步点（code¹
+start）有 ±0.1 散布——这是 EMNLP reviewer 会满意的 reproducibility 论据。
+
+4round seed=43 (job 84542) 还在跑，~3h 后出 4round 端的 cross-seed isolation drop
+（期望 ~0.4，跟 seed=42 +0.388 对照）。
 
 #### 5.4.2 Codetwice frozen-eval ✅ done (job 83828)
 

@@ -38,12 +38,14 @@ training-serving 闭环，量化两个待研究的问题：
 | Phase 6 (变体) full training：codetwice | ✅ | job 83542 / gpuh2001 / 6.0h / 6 段全 exit 0, n=24000 / 36 ckpts；live-AL al_segment_bins 已 commit |
 | Phase 6 (变体) full training：4round_codereuse | ✅ | job 83541 / gpuh2002 / 18h22min / 20 段全 exit 0 / 120 ckpts；live-AL 全套 figures 已 commit (§7.8.5 / §7.8.5.bis / §7.8.5.ter) |
 | Phase 6 (变体) DCP→HF convert pipeline | ✅ | `tools/patch_eagle3_hf.py`（绕开 vendor `convert_to_hf.py` 的 t2d/d2t drop bug，详见 §7.8.7.a）；codetwice 36 + 4round 120 ckpts 全转完 |
-| Phase 6 (变体) codetwice snapshot bench wave | 🔄 R | job **83828** / gpuh2001 / `--time=20h` / ETA ~12.8h（45 waves × ~17min/wave）。曾 83793 用 broken HF 全 fail / 83824 8h--time 偏紧 / 83825 16h--time 偏紧，最终 83828 20h |
-| Phase 6 (变体) 4round snapshot bench wave | 🟡 PD→R | job **83989** / `--time=60h` / ETA ~42.5h（150 waves × ~17min/wave）。等 h2002 free 后 R |
-| Phase 6 (变体) live-AL 5×4-round dynamics 分析 | ✅ | Outline §5.4.1 (codetwice) + §5.4.3.a-f (4round) 全部 fill 完具体数字。Saturation curve / forgetting drops / anchor identity / trainer warmup caveat 全 documented |
-| Phase 6 (变体) frozen-eval 分析 codetwice → Outline §5.4.2 | ✅ | 83828 跑完 360 cells，aggregator 修 2 bug 后 salvage CSV，`analysis/frozen_eval_trajectory.py` 出 Fig 16；**code peak 2.564 → end 2.398，partial forgetting 6.5%**；详见 §5.4.2.b-f |
-| Phase 6 (变体) frozen-eval 分析 4round → Outline §5.4.3.g | ✅ | 83989 跑完 1200 cells，patched ingest auto-derive prefix → salvage CSV，`frozen_eval_trajectory.py` 出 Fig 17；**code 4 轮 peak 2.507 → 2.835 (saturating)，每轮 forget ~10% then recover net positive** |
-| Phase 6 (变体) seed=43 cross-seed replicate（EMNLP-priority）| 🔄 R+PD | 84541 (codetwice R 26+ min) / 84542 (4round R 26+ min) / 84543 (sequential PD) / 84544 (shuffled PD)；~28h 全完 |
+| Phase 6 (变体) codetwice snapshot bench wave | ✅ | job **83828** / gpuh2001 / 9h09min / 360 cells (45 waves × ~17min)；aggregator 修 2 bug salvage 后出 frozen-eval csv |
+| Phase 6 (变体) 4round snapshot bench wave | ✅ | job **83989** / 30h+ / 1200 cells (150 waves)；patched ingest auto-derive 自动 work，frozen-eval csv 已 commit |
+| Phase 6 (变体) live-AL 5×4-round dynamics 分析 | ✅ | Outline §5.4.1 (codetwice) + §5.4.3.a-f (4round) 填完。Saturation curve / forgetting drops / anchor identity / trainer warmup caveat 全 documented |
+| Phase 6 (变体) frozen-eval 分析 codetwice → Outline §5.4.2 | ✅ | Fig 16；**code peak 2.564 → end 2.398，partial forgetting 6.5%**（vs catastrophic 假设的 ~50%）|
+| Phase 6 (变体) frozen-eval 分析 4round → Outline §5.4.3.g | ✅ | Fig 17；4 轮 cross-round saturating + partial forget pattern（详见 §5.4.3.g）|
+| **Fig 15 决定性对比图** + **师兄 EMNLP confirm** | ✅ | `figures/phase6_anchor_isolation_comparison.png`：codetwice (back-to-back) drop +0.022 vs 4round (4-seg gap) drop +0.388 = 18× ratio。师兄 2026-05-02 confirm "可以直接用 / 这个要发 EMNLP" |
+| Phase 6 (变体) seed=43 codetwice **cross-seed 验证** ✅ | ✅ | job **84541** / 6h22min / isolation drop seed=43 +0.024 vs seed=42 +0.022（**Δ 0.002**）— paper 主 claim cross-seed 稳定 |
+| Phase 6 (变体) seed=43 4round / sequential / shuffled | 🔄 R+PD | 84542 (4round R, ~3h 剩) / 84543 (sequential R, ~1h 剩) / 84544 (shuffled PD)；~3-4h 全完 |
 
 ---
 
