@@ -127,7 +127,10 @@ def main() -> int:
             iter_step = parse_iter_step(iter_name)
             rep = int(rep_str)
 
-            jsonls = sorted(glob.glob(str(cell / "results_*.jsonl")))
+            jsonls = sorted(glob.glob(str(cell / "*results_*.jsonl")))
+            if not jsonls:
+                # Fallback: any jsonl in cell dir (cells only contain bench output)
+                jsonls = sorted(glob.glob(str(cell / "*.jsonl")))
             if not jsonls:
                 continue
             parsed = parse_bench_jsonl(Path(jsonls[-1]))
