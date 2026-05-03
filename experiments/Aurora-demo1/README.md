@@ -41,8 +41,9 @@ training-serving 闭环，量化两个待研究的问题：
 | Phase 6 (变体) codetwice snapshot bench wave | 🔄 R | job **83828** / gpuh2001 / `--time=20h` / ETA ~12.8h（45 waves × ~17min/wave）。曾 83793 用 broken HF 全 fail / 83824 8h--time 偏紧 / 83825 16h--time 偏紧，最终 83828 20h |
 | Phase 6 (变体) 4round snapshot bench wave | 🟡 PD→R | job **83989** / `--time=60h` / ETA ~42.5h（150 waves × ~17min/wave）。等 h2002 free 后 R |
 | Phase 6 (变体) live-AL 5×4-round dynamics 分析 | ✅ | Outline §5.4.1 (codetwice) + §5.4.3.a-f (4round) 全部 fill 完具体数字。Saturation curve / forgetting drops / anchor identity / trainer warmup caveat 全 documented |
-| Phase 6 (变体) frozen-eval 分析 codetwice → Outline §5.4.2 | ⏳ 待 | 83828 done 后写脚本（参考 `analysis/sequential_trajectory.py`）+ 出图；~30 min |
-| Phase 6 (变体) frozen-eval 分析 4round → Outline §5.4.3.h | ⏳ 待 | 83989 done 后跑 `analysis/forgetting_metrics_4round.py`；~10 min |
+| Phase 6 (变体) frozen-eval 分析 codetwice → Outline §5.4.2 | ✅ | 83828 跑完 360 cells，aggregator 修 2 bug 后 salvage CSV，`analysis/frozen_eval_trajectory.py` 出 Fig 16；**code peak 2.564 → end 2.398，partial forgetting 6.5%**；详见 §5.4.2.b-f |
+| Phase 6 (变体) frozen-eval 分析 4round → Outline §5.4.3.h | ⏳ 待 | 83989 done 后跑 `analysis/forgetting_metrics_4round.py` + `frozen_eval_trajectory.py`；~10 min |
+| Phase 6 (变体) seed=43 cross-seed replicate（EMNLP-priority）| 🔄 R+PD | 84541 (codetwice R) / 84542 (4round R) / 84543 (sequential PD) / 84544 (shuffled PD)；~28h 全完 |
 
 ---
 
@@ -1929,6 +1930,7 @@ scp chuyi2024@<cluster_login_ip>:/data/home/chuyi2024/rw/speculative-decoding/Sp
 | `anchor_start_al_at_multiple_windows.png` (4round only) | 2×2 grid debug | code anchor × 4 window (含**不可信** W=24 panel)；用来论证主图为何选 W=240，**不入 paper 主图** |
 | `code_anchor_start_al_table.png` (4round only) | dark-theme 表格图 | advisor-facing 微信用，**不入 paper** |
 | `phase6_anchor_isolation_comparison.png` ⭐⭐⭐ (cross-run) | 1-panel comparison line | **Fig 15 决定性对比图** (paper §5.4.3.d)：codetwice vs 4round_codereuse 同 prompts 下 anchor 的 4 个 anchor 点 + isolation drop 0.022 vs 0.388 (18× ratio)。师兄 2026-05-02 confirm "可以直接用 / EMNLP-grade" |
+| `phase6_codetwice_seed42/frozen_eval_trajectory.png` ⭐⭐ | 5-line trajectory + segment bands | **Fig 16** (paper §5.4.2)：codetwice frozen-eval AL across 36 ckpts × 6 segments × 5 evals。code peak 2.564 (seg 2) → end 2.398 (seg 5)，**净 forgetting 6.5%**——证 live-AL 上看的剧烈 drop 在 unseen prompts 上其实是 partial forgetting。math 列也呈 forgetting (6.9%)。Fin 段 +0.108 partial recovery 是 hmmm 点（待 cross-seed 验证）|
 
 **待出**（frozen-eval 分析，bench wave 完成后）：
 

@@ -22,7 +22,9 @@
 > Phase 5 Scylla scaling 不进 forgetting paper**（属于 separate paper），所以 Outline §A.3
 > 已经把 phase4/5 figures 标"不入图"。
 >
-> §5.4.2 (codetwice frozen-eval) 待 83828 完成，§5.4.3.h (4round frozen-eval) 待 83989 完成。
+> §5.4.2 (codetwice frozen-eval) ✅ done（83828 跑完 360 cells，aggregator 修
+> 了两个 bug 后 salvage 出 CSV，trajectory figure 已 commit Fig 16）；
+> §5.4.3.h (4round frozen-eval) 待 83989 完成（~30h 后）。
 > 设计目标"越概括越好"——motivation / idea / 实验结果三件事讲清楚就够，技术细节让 README 兜底。
 >
 > **2026-05-02 师兄 review**：看了 `figures/phase6_anchor_isolation_comparison.png`（codetwice vs
@@ -462,21 +464,109 @@ forget"**——是否"同 domain 不同 prompts"（e.g., `round1/code` 训完切
 work。`phase6_4round_codereuse` 同样用 `round1/code` 做 4 次 anchor，也不在
 严格意义上隔离这一点（详见 §6.2 第 4 条）。
 
-#### 5.4.2 Codetwice frozen-eval（pending bench wave 83793 完成）
+#### 5.4.2 Codetwice frozen-eval ✅ done (job 83828)
 
-snapshot bench wave (job 83793) 跑完后，36 个 ckpt × 5 eval domain × 2 reps
-= 360 cells 会汇总到 `results/frozen_eval_trajectory_phase6_codetwice.csv`。
-关键问题：
+snapshot bench wave (job 83828, --time=20h, 9h09min wall) on 36 ckpt × 5
+eval domain × 2 rep = 360 cells. Aggregated CSV:
+`results/frozen_eval_trajectory_phase6_codetwice.csv`. Trajectory figure:
+`figures/phase6_codetwice_seed42/frozen_eval_trajectory.png` (Fig 16，
+推荐 paper 主图)。
 
-- **冻结 eval 上看 forgetting 真实程度**：cs / fin / chat 段训完后，把 model
-  freeze 在固定的 200-400 个 code prompt 上 bench，AL 是否显著下降？live AL
-  下降可能只是 input 分布变化（live trace 的输入是 cs/fin/chat prompts，模型
-  没机会展示 code capability），冻结 eval 才能区分"输入分布换了 vs weight 真
-  的丢了 code 能力"。
-- **双 code 暴露的 protective transfer 验证**：seg 1 末尾（一段 code 训练后）
-  和 seg 2 末尾（两段 code 训练后）这两个 ckpt 对 code domain frozen-eval AL
-  的差距，决定了"再多一段 code"在 generalization 上是否真的买到东西（vs
-  仅仅 saturate 训练 prompts）。
+##### 5.4.2.a End-of-segment frozen-eval AL（5 eval × 6 segment = 30 cells, rep-averaged）
+
+| 段 | 当前在训 | math | code | cs | fin | chat |
+|---|---|---:|---:|---:|---:|---:|
+| 0 | math | **3.290** ★ | 1.682 | 1.504 | 1.477 | 1.421 |
+| 1 | code (1×) | 2.895 | 2.466 | 1.760 | 1.757 | 1.669 |
+| 2 | code (2×) | 2.805 | **2.564** ★ | 1.795 | 1.801 | 1.704 |
+| 3 | commonsense | 2.810 | 2.341 | **2.245** ★ | 2.022 | 2.023 |
+| 4 | finance | 3.052 | 2.449 | 2.261 | **2.405** ★ | 2.227 |
+| 5 | chat | 3.062 | 2.398 | 2.318 | 2.387 | **2.444** ★ |
+
+★ = 该 domain 训练完时的 peak frozen-eval AL（对该 domain 是最高水平）。
+
+##### 5.4.2.b 关键发现 1：code 在 cs/fin/chat 段确实 forget，但 partial（**not catastrophic**）
+
+|  step | code frozen-eval AL | Δ vs prev | 解读 |
+|---|---:|---:|---|
+| seg 1 末（1× code） | 2.466 | — | 第一次学 code |
+| seg 2 末（2× code） | **2.564 (peak)** | +0.098 | saturating（second pass on same prompts） |
+| seg 3 末（cs trained）| 2.341 | **−0.223** | **forgetting evidence on unseen prompts** |
+| seg 4 末（fin trained）| 2.449 | **+0.108** | **partial recovery during non-code training**（hmmm 点）|
+| seg 5 末（chat trained）| 2.398 | −0.051 | 微跌 |
+
+**净 loss from peak (seg 2) to end (seg 5) = 0.166 = 6.5% of peak**。
+
+→ paper-grade refinement of §5.4.1：
+- **Live-AL drops overestimate forgetting**：codetwice live-AL code² → cs 段
+  起点跌 ~1.15（§5.4.1，~50% of peak）但只是"输入分布换了 + 训练 prompts
+  memorization 部分丢失"，**unseen prompts 的真实 capability 只丢 6.5%**
+- **真 forgetting 存在，但是 partial（93% of peak retained after 3 non-code segs）**
+  ——比 live-AL 信号暗示的弱很多，**model 的 capability is more robust than
+  it looks from training-prompt AL**
+
+##### 5.4.2.c 关键发现 2：fin 段训练给 code 带来 +0.108 partial recovery（positive transfer hmmm）
+
+seg 4 训练的是 finance，**没碰任何 code prompt**，但 model 在 unseen code
+prompts 上 AL **从 2.341 涨到 2.449**。可能解释：
+
+1. **Sample noise** (2 reps avg, noise floor ~0.05-0.1)
+2. **Positive transfer**：fin 训练加的 general capability 反过来帮 code（结构化
+   output、数字推理 etc. 跟 code 共享）
+3. **Memorization 余韵**：cs 段 forgetting 还没完全衰减，fin 段继续 train 时
+   code-related 表征慢慢稳定
+
+需要 cross-seed (§6.3 EMNLP-priority) 验证 +0.108 不是单 seed 噪声。
+
+##### 5.4.2.d 副发现：math 也呈 forgetting，且**比 code forget 更多**
+
+| 段 | math frozen-eval AL | Δ vs peak |
+|---|---:|---:|
+| 0（math 训完 peak）| **3.290** ★ | — |
+| 1（code 1×）| 2.895 | **−0.395** |
+| 2（code 2×）| 2.805 | **−0.485** ★ |
+| 3（cs）| 2.810 | −0.480 |
+| 4（fin）| 3.052 | −0.238（partial recovery） |
+| 5（chat）| 3.062 | −0.228 |
+
+math 净 loss from peak = **0.228 = 6.9% of peak** —— 比 code 的 6.5% 略大。
+原因可能是：
+
+- math 训完后再没碰过（4 个干扰段 vs code 的 3 个）
+- code 有"double exposure"（seg 1 + seg 2）store 更多 capability，更 robust 到
+  forget
+
+→ 间接支持 **§4.4.1 codetwice "double code exposure 给 protective transfer"
+hypothesis**：相同时间隔离下，多曝过一次的 code (6.5% loss) 比只曝一次的
+math (6.9% loss) 略 robust（虽然差距小）。Paper 里可以提，但**别 overclaim**
+（差 0.4 percentage point 是单 seed 噪声范围）。
+
+##### 5.4.2.e Cross-domain mid-training capability snapshot
+
+frozen-eval matrix 的另一个 take：在每个时刻 model **同时** evaluate 在 5 个
+domain 上，可以看 cross-domain dynamics 是否互相干扰：
+
+- **chat / fin 起点低（1.42 / 1.48）**——random init 后的 model 对 chat / fin
+  prompts 几乎没能力
+- **chat / fin/cs end values 接近 (2.32 / 2.39 / 2.44)**——5 段训练后
+  trainer 状态对所有 domain 都收敛到差不多水平（2.3-2.5），**consistent with
+  §5.4.3.b 4round saturation 观察**
+
+→ 说明 codetwice 6 段（144K reqs）训练后，model 处于"all-domain saturated"
+状态——再加 segments 只能 marginally 改进。这是 paper Discussion §6.1 的"online
+training is feasible"claim 的另一支撑。
+
+##### 5.4.2.f 跟 live-AL 数字的并排对比（§5.4.1 vs §5.4.2 互验）
+
+| metric | code peak | code end | net loss |
+|---|---:|---:|---:|
+| **§5.4.1 Live AL** (codetwice training prompts，§5.4.1 表) | 2.288 (seg 2 末) | — | live-AL drops 0.05-1.15 in cross-domain switches |
+| **§5.4.2 Frozen-eval** (codetwice unseen prompts) | 2.564 (seg 2 末) | 2.398 (seg 5 末) | **0.166 (6.5%)** ✓ |
+
+互验结论：
+- **方向一致**——live-AL 跌幅大的方向，frozen-eval 也跌
+- **frozen-eval 跌幅显著小**——live-AL 上 12% drop (codetwice cs→code², actually code²→cs)，frozen-eval 只 6.5% 净 loss
+- **解读**：**memorization vs generalization gap**——live-AL 反映"对 training-prompts 的 memorization 衰减"，frozen-eval 反映"general capability 的 robust 程度"。前者更剧烈，后者更稳。这是 paper Discussion 应该展开的方法论 finding
 
 #### 5.4.3 4round_codereuse（live-AL 已出，frozen-eval 待 4round bench wave）
 
@@ -795,6 +885,7 @@ prompts）的 in-segment AL 切换跌幅 (−0.02 ± 0.04) 在统计噪声内；
 | Fig 13 | §5.4.3.c | `figures/phase6_4round_codereuse_seed42/start_al_round_progression__start.png` | 5 domain × 3 window size × 4 round 的 start AL saturating curve（每 panel 5 条 line）|
 | Fig 14 | §5.4.3.c | `figures/phase6_4round_codereuse_seed42/start_al_round_progression__delta.png` | 同上但 y = R(n+1) − R(n) 增量；显示 saturation slope 形态 |
 | **Fig 15** ⭐⭐⭐ | **§5.4.3.d** | `figures/phase6_anchor_isolation_comparison.png` | **决定性对比图**：codetwice (back-to-back) vs 4round_codereuse (4-seg gap) 的 code anchor 4 个 anchor 点（code¹ start/end + code² start/end）。同 prompts byte-identical，唯一变量是 isolation gap → drop 0.022 vs 0.388 (18× ratio) 是 forgetting 因 time-isolation 的硬证据。师兄 confirm "可以直接用 / EMNLP-grade" |
+| **Fig 16** ⭐⭐ | **§5.4.2** | `figures/phase6_codetwice_seed42/frozen_eval_trajectory.png` | codetwice frozen-eval AL 5-domain trajectory across 36 ckpts × 6 segments。**code 列 peak 2.564 (seg 2) → end 2.398 (seg 5) 净 loss 6.5%**——证 live-AL drops overestimate forgetting，weight-level 真实 loss 是 partial。math 列对比 forget 6.9%。|
 
 ### A.2 Supplementary（论文附录用）
 
@@ -927,5 +1018,13 @@ prompts）的 in-segment AL 切换跌幅 (−0.02 ± 0.04) 在统计噪声内；
 - `2f5e1f6`：Outline §3.2.bis bench wave purpose + §4.4.4 job table
 - `deadbfd`：Outline §5.4.3 4round live-AL findings + README §7.8.5.ter 3-script family
 - `cacbf38` / `d27d3fc`：`compare_codetwice_vs_4round_anchor.py` + 修标注重叠（决定性对比图脚本，paper Fig 15）
+
+**Frozen-eval analysis pipeline**（2026-05-03，§5.4.2 fill）：
+
+- `b102670`：`ingest_event_log.py` 加 `--run-prefix` auto-derive（前 hardcode `sequential_*` filter，phase6 dir 全跳过 → 360 cells `WARN: no rows aggregated`）
+- `124147e`：`ingest_event_log.py` 修 glob `results_*.jsonl` → `*results_*.jsonl`（bench 实际写 `<name>_results_<ts>.jsonl`，filename 中部含 `results_` 不前缀，老 glob 0-match）
+- `eb3924d`：`analysis/frozen_eval_trajectory.py` 新建（generic 5-domain × N-ckpt × N-seg trajectory 图）
+- `ecd506f`：fix ckpt→segment 分配从 t_unix 改成 ckpt-index based（patch_eagle3_hf 改 iter dir mtime → t_unix 全失效）
+- `fc2587d`：codetwice frozen-eval trajectory figure + csv（Fig 16）
 
 完整 commit 链可 `git log --oneline -- experiments/Aurora-demo1/`。
