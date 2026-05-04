@@ -13,13 +13,14 @@
 
 # §0 — Quick start （Claude / Codex / Cursor 必读）
 
-## §0.1 当前项目状态  *[PROJECT-SPECIFIC, 2026-05-04]*
+## §0.1 当前项目状态  *[PROJECT-SPECIFIC, 2026-05-05]*
 
 - **论文**：Domain-shift Forgetting in Online Speculative Decoding，**EMNLP submission**（投稿目标 2026-05-02 确认）
 - **主实验目录**：`experiments/Aurora-demo1/`
 - **主图（headline）**：`experiments/Aurora-demo1/figures/phase6_anchor_isolation_comparison.png` — codetwice (drop +0.022) vs 4round (drop +0.388) = **18× isolation drop ratio**，cross-seed 16.5×
-- **完成度**：seed=42 全套 ✅；seed=43 cross-seed replicate **3/4** ✅（codetwice / 4round / sequential）；shuffled seed=43 **正在重跑**（job 84833，gpuh2001，~10h 预计）
-- **当前主要工作**：写论文 / 整理 figure 索引 / 等 shuffled seed=43 完了补图 / debug 分析脚本
+- **完成度**：Phase 6 wrap-up 完成。seed=42 全套 ✅；seed=43 cross-seed replicate **4/4** ✅（codetwice / 4round / sequential / shuffled），cross-seed validation table 已落 Outline。
+- **当前阶段**：论文收尾 + **即将 fork 新 branch** 跑额外实验（Llama-3.1-8B target swap + replay traffic-shape 消融）。本 branch (`claude/phase6-experiment-handoff-vhQTe`) 进入只读维护模式：仅修文档 / figure 微调 / bug fix backport，不再跑新实验。
+- **Reproducibility hardening**：Phase 6 末期发现 frozen-eval ckpt→segment 的 even-split 启发式在 boundary ckpt 上 mis-label ~17%（trainer step rate 跨 domain 不均匀）。已替换为 timeline-based mapping（`acc_len_per_step.tsv` step→time + `traffic_timeline.csv` segment 窗口），commit `e3c6c99`。**通用教训**：任何把 trainer state 映射到 segment 的分析脚本，都用 step→time→segment，不要用 even-split。
 - **不要做**：动训练 pipeline 核心逻辑（`specforge/core/`、`scripts/train_eagle3.py`、`_run_aurora_core.sh`）——已冻结，cross-seed reproducibility 靠它们没改。**收尾期不接受"顺便重构"**。
 
 > 本项目 "Aurora" 一词在仓库各处出现时一律指 `togethercomputer/aurora`（online speculator training framework，arXiv:2602.06932）——即本仓库 `experiments/Aurora-demo1/vendor/aurora/` 的 vendor。
@@ -28,12 +29,11 @@
 
 | 文档 | 用途 | 何时读 |
 |---|---|---|
-| `experiments/Aurora-demo1/Outline.md` | paper 大纲 + 量化结果 + 完整 figure 索引 | 关于 paper 论点 / 数字 / 图位置——**真相之源** |
-| `experiments/Aurora-demo1/README.md` | phase 跟踪表 + 常用命令 + bug 沉淀（~520 行）| 涉及 Aurora-demo1 跑过什么 / 怎么跑 / 踩过什么坑 |
+| `experiments/Aurora-demo1/Outline.md` | paper 大纲 + 量化结果 + 完整 figure 索引（~600 行）| 关于 paper 论点 / 数字 / 图位置——**真相之源** |
+| `experiments/Aurora-demo1/README.md` | phase 跟踪表 + 常用命令 + bug 沉淀（~550 行）| 涉及 Aurora-demo1 跑过什么 / 怎么跑 / 踩过什么坑 |
 | 本文件 §1–§14 | 集群基础设施 + SpecForge 命令 + agent 纪律 | SLURM / sbatch / NCCL / 离线模式 / agent 元规则 |
 | `experiments/draft-demo2/README.md` | 6×5 cross-domain matrix（forgetting paper §5.1 prerequisite） | vocab-coverage / mix_no_math ablation / Outline Fig 1-2 |
 | `README.md`（仓库根） | 仓库级 paper / reproduction 总览：thesis、headline figures、quickstart、SpecForge prereq 背景 | 需要先快速理解仓库全貌、论文定位或复现入口时优先读 |
-| `CODEX_REVIEW_PROMPT.md`（仓库根） | 喂 codex 跑代码 review 时的 prompt | 仅在 user 明确要 codex review 时更新 |
 
 > Outline.md / Aurora-demo1 README.md 数字若不一致——**以 Outline.md 为准**。
 
@@ -114,7 +114,7 @@ ssh gpupcy2 "bash /data/home/chuyi2024/rw/speculative-decoding/gpustat.sh"
 ssh gpupcy2 "cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge && git add experiments/<exp>/figures/<run_tag>/ && git commit -m 'figs(<run_tag>): ...' && git push"
 ```
 
-跑长命令（>2 分钟）时给 Bash 工具显式传 `timeout`（最大 600000 ms），或者用 `nohup ... &` + `tail -f` 模式。
+跑长命令（>2 分钟）时给 Bash 工具显式传 `timeout`（最大 600000 ms），或者用 `nohup ... &` + `tail -f` 模式（详见 §0.5.2 SSH 长命令纪律）。
 
 ### §0.5.1 提交 sbatch 前必查可用资源  *[REUSABLE 模板，节点名 PROJECT-SPECIFIC]*
 
@@ -138,6 +138,26 @@ ssh gpupcy2 "bash /data/home/chuyi2024/rw/speculative-decoding/gpustat.sh"
 **Bench wave 类轻量 job**（`--gres=gpu:8 --cpus-per-task=72 --mem=1200G` 已是常用值，commit `e86255c`）—— 这个组合本身就是为 co-tenant 场景设计的，64-72c / 1000-1200G RAM 不会被挤掉。
 
 **Claude 不主动 sbatch（档 7）**——但若 user 临时授权，必须先把上面的查询跑过、把 `--cpus-per-task` / `--mem` 数字明确报给 user 确认后才提交。**不确定时一律问**。
+
+### §0.5.2 SSH 长命令纪律（>2 min 必须 nohup）  *[REUSABLE]*
+
+集群 sshd 设了 `ClientAlive` timeout，几分钟无 IO 就把 SSH 连接掐掉。任何**预计跑 >2 min** 的命令都不能直接挂在前台 SSH 上跑——SSH 一断进程跟着挂。已知踩过两次的场景：`tools/parse_sglang_log.py` 解 2.4 GB 日志、`pre-commit run --all-files` 第一次跑（拉 ~7 个 hook env）。
+
+**正解**：包成 nohup + 后台 + 落盘日志，再用一条**新的 SSH** 轮询状态：
+
+```bash
+# 起任务（输出落到 /tmp，PID 也记下）
+ssh gpupcy2 "cd <repo> && nohup <long-cmd> > /tmp/<tag>.log 2>&1 & echo \$! > /tmp/<tag>.pid && disown"
+
+# 另起一条 SSH 轮询（不要复用同一条）
+ssh gpupcy2 "ps -p \$(cat /tmp/<tag>.pid) -o pid,etime,cmd 2>/dev/null && tail -20 /tmp/<tag>.log"
+```
+
+**不要**用 `ssh gpupcy2 "long-cmd; tail ..."` 这种把长任务和 tail 串在同一条 SSH 上——长任务一旦超过 ClientAlive，整条 SSH 连同 tail 都被掐。
+
+### §0.5.3 Cursor 终端里 Claude CLI 的粘贴怪癖  *[REUSABLE]*
+
+Cursor 里跑 Claude CLI 时，**`Ctrl+V` 不会粘贴文本**——Claude 把 `Ctrl+V` 绑到 `chat:imagePaste`，剪贴板里只有文本时它就静默吞掉，看起来像"粘贴失败"但实际是 keybinding 错配。**Workaround**：用 **`Ctrl+Shift+V`**（Cursor 终端层的 paste，绕过 Claude keybinding），或者直接把文件**拖进窗口**。新 session 进来粘贴 prompt / SSH 命令前先记一下，避免反复怀疑剪贴板。
 
 ## §0.6 GPU 节点离线模式（关键约束）  *[REUSABLE]*
 
@@ -213,6 +233,24 @@ cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
 
 详细 NCCL / 离线 / 端口规则见 Part A §3。
 
+### §0.7.4 Pre-commit hook 一次性安装（服务器 specforge env 内）  *[REUSABLE]*
+
+仓库根 `.pre-commit-config.yaml` 跑的 hook：`black-jupyter` / `isort` / `autoflake` / `ruff` / `trailing-whitespace` / `check-shebang-scripts-are-executable` 等。CI 跑 `pre-commit run --all-files --show-diff-on-failure`，本地不对齐就 PR 红。
+
+服务器 specforge env 已经有 `pre-commit==4.5.1`（直接用，**不要重装**）。**首次** `pre-commit run --all-files` 会下 ~7 个 hook 自己的 venv 到 `~/.cache/pre-commit/`，**~5 min**——必须按 §0.5.2 包 nohup 跑（前台 SSH 大概率超时）。装完后续每次几秒。
+
+```bash
+# 首次（在 specforge env 里，nohup 后台跑）
+ssh gpupcy2 'cd <repo> && conda activate specforge && \
+  nohup pre-commit run --all-files > /tmp/precommit_init.log 2>&1 & disown'
+# 几分钟后另起 SSH 看结果
+ssh gpupcy2 "tail -40 /tmp/precommit_init.log"
+```
+
+**任何 PR push 前，在服务器 specforge env 里 `pre-commit run --all-files --show-diff-on-failure` 跑一遍**，本地匹配 CI，避免推上去才发现红。
+
+**Shebang scripts 必须 +x（Windows ↔ Linux 大坑）**：任何带 shebang 的脚本（`#!/usr/bin/env python3` / `#!/bin/bash`）commit 前必须 `chmod +x`，否则 hook `check-shebang-scripts-are-executable` 直接红。Windows 本地 NTFS 没有 +x 位，所以**新增脚本永远在服务器 (Linux) 上 `chmod +x` 后再 commit**；万一忘了，本地 `git add --chmod=+x <path>` 是 backup。real instance：commit `8c16d5e`（chmod +x 一批 Phase 6 analysis script）。
+
 ## §0.8 Commit message 约定  *[REUSABLE]*
 
 格式：`<type>(<scope>): <subject>`——subject 用祈使现在时，整行 ≤ 72 chars。
@@ -234,6 +272,7 @@ cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
 
 - `feat(phase6): cross-seed seed=43 isolation drop figure (16.5× ratio)`
 - `fix(_run_aurora_core): default segment timeout 1800s → 14400s for full PER_SEG=24K`
+- `fix(perms): chmod +x phase6 analysis scripts for shebang-executable hook` （commit `8c16d5e`，详见 §0.7.4 shebang +x 大坑）
 - `update(Outline): shuffled seed=43 re-submit note (job 84544 cache-flush race)`
 - `docs(AGENTS): consolidate CLAUDE.md into §0`
 - `refactor(forgetting_metrics_4round): occurrence-based round indexing`

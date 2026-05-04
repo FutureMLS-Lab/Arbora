@@ -1,13 +1,13 @@
 # Paper Outline: Domain-shift Forgetting in Online Speculative Decoding
 
 > **Status (2026-05-05)**：seed=42 主轴 + seed=43 cross-seed replicate **4/4 全部完成**
-> （codetwice / 4round / sequential / shuffled）。Paper headline figure (Fig 15)
-> cross-seed ratio 18× (seed=42) / 16.5× (seed=43) 一致；Phase 3 sequential
-> R2−R1 跨 seed Δ = 0.000、shuffled R2−R1 跨 seed Δ = +0.010——主 claim 高度
-> reproducible。所有 AL 数值统一用 trainer 约定（floor=0，不含 bonus token；
-> frozen-eval 原始 SGLang 值已减 1 转成 trainer 约定）。EMNLP 投稿目标已确认
-> （2026-05-02）。Run-level 状态、失败重提细节见 `README.md`；本文件只载
-> paper-grade 内容。
+> （codetwice / 4round / sequential / shuffled）→ **paper wrap-up phase**。Paper
+> headline figure (Fig 15) cross-seed ratio 18× (seed=42) / 16.5× (seed=43) 一致；
+> Phase 3 sequential R2−R1 跨 seed Δ = 0.000、shuffled R2−R1 跨 seed Δ ≈ 0.000
+> ——主 claim 高度 reproducible。所有 AL 数值统一用 trainer 约定（floor=0，不含
+> bonus token；frozen-eval 原始 SGLang 值已减 1 转成 trainer 约定）。EMNLP
+> 投稿目标已确认（2026-05-02）。Run-level 状态、失败重提细节见 `README.md`；
+> 本文件只载 paper-grade 内容。
 
 **核心论点（thesis）**：把 EAGLE3 draft 训练从 offline shuffle 推到 online sequential，
 让 draft 跟 inference traffic 实时 finetune，会暴露 **domain-shift forgetting** 这一
@@ -207,9 +207,9 @@ AL 突降（forgetting）+ 段内迅速回升（learning）+ R2 普遍超 R1 同
 
 | metric | seed=42 | seed=43 | Δ |
 |---|---:|---:|---:|
-| Mean R1 end AL | 1.910 | 1.903 | −0.007 |
-| Mean R2 end AL | 2.240 | 2.243 | +0.003 |
-| **Mean R2 − R1** | **+0.330** | **+0.340** | **+0.010** ✓ |
+| Mean R1 end AL | 1.912 | 1.910 | −0.002 |
+| Mean R2 end AL | 2.244 | 2.243 | −0.001 |
+| **Mean R2 − R1** | **+0.332** | **+0.332** | **0.000** ✓ |
 
 Per-domain ΔR2−R1 跨 seed 差 ≤ 0.01（cs/fin/chat 三 domain 几乎完全一致）：
 math 0.664/0.659（Δ −0.005），code 0.381/0.387（+0.006），cs 0.251/0.249（−0.002），
@@ -281,7 +281,8 @@ GPU walltime。
 - code 段切到 cs 段后 code AL 跌 0.183 (peak 1.547 → seg 3 1.364) → **frozen-eval
   上 forgetting 真存在**
 - fin 段训练（不碰 code prompts）期间 code AL 反弹 +0.068 → **positive transfer**
-  hint（待 cross-seed 验证是 transfer 还是单 seed 噪声）
+  hint（仅 codetwice seed=42 frozen-eval 数据；该数量级与单 seed 噪声同量级，
+  paper 中作为 hint 而非 strong claim 报告）
 - math 列：peak 2.217 → end 2.062，净 forgetting 0.155 = **7.0%**（math 5 段没碰仍
   retain 93%）
 - code 比 math forget 比例更高（9.6% vs 7.0%）→ 即使 code 双段连续训练（codetwice
@@ -534,9 +535,10 @@ R1/R2/R3/R4 start AL 数字 + delta 列，比上面的 ASCII 块更精确可引�
 
 - **Live-AL** 的"切换瞬间跌幅"在跨域 (drop 0.4-2.5) 跟同域 back-to-back (drop −0.02
   in noise) 上 **量级差 ≥20×**（§5.3.1 + §5.5）
-- **Frozen-eval** 上 cs/fin/chat 训练期间 code AL **真的下降** 0.22 (§5.3.2)
-- 但 forgetting 是 **partial 不是 catastrophic**: codetwice code retain **89%**
-  (peak 1.564 → end 1.398)，math retain **90%**
+- **Frozen-eval** 上 cs/fin/chat 训练期间 code AL **真的下降** 0.18 (peak 1.547 →
+  seg-3 trough 1.364, §5.3.2)
+- 但 forgetting 是 **partial 不是 catastrophic**: codetwice code retain **90%**
+  (peak 1.547 → end 1.398)，math retain **93%**
 
 ### RQ2 Answer：domain-shift forgetting 的量化测度
 
@@ -558,8 +560,9 @@ R1/R2/R3/R4 start AL 数字 + delta 列，比上面的 ASCII 块更精确可引�
   segs drop 0.4 → **缩 isolation gap 是直接有效的缓解** (§5.5)
 - **同 prompt 多轮重曝**：4 轮重曝累积 +1.28 AL on code anchor，但 marginal gain
   减半 → **saturate at ~3-5 round**（§5.4.3）
-- **Positive transfer hint** (待 cross-seed 验证)：4round 中 fin 段训练给 code AL
-  +0.108 partial recovery → 非自身 domain 训练**可能**部分弥补 forgetting
+- **Positive transfer hint** (单 seed frozen-eval, 与单 seed 噪声同量级)：codetwice
+  fin 段训练给 code AL +0.068 partial recovery → 非自身 domain 训练**可能**部分
+  弥补 forgetting，paper 中作 hint 报告
 
 ---
 
