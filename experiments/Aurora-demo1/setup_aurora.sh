@@ -128,10 +128,61 @@ AutoModelForCausalLM.from_pretrained('Qwen/Qwen3-4B', dtype='bfloat16')
 " || echo "WARN: HF prefetch failed; verify network or rerun on a networked node"
 fi
 
-# --- 7. Sanity: required example files exist ---
+# --- 6.5 Phase 7: Pre-warm Llama-3.1-8B + create vendor example dir ---
+# Phase 7 adds Llama-3.1-8B as a second target. Vendor doesn't ship a llama
+# example, so we create one by copying qwen3-4b's + patching config.yaml +
+# substituting draft_config.json. Idempotent: skips if already done.
+LLAMA_CACHE_DIR="$HOME/.cache/huggingface/hub/models--unsloth--Meta-Llama-3.1-8B-Instruct"
+if [[ -d "$LLAMA_CACHE_DIR/snapshots" ]] && [[ -n "$(find "$LLAMA_CACHE_DIR/snapshots" -name 'model-00004-of-00004.safetensors' -size +100M 2>/dev/null)" ]]; then
+    LLAMA_CACHE_SIZE=$(du -sh "$LLAMA_CACHE_DIR" 2>/dev/null | cut -f1)
+    echo "Llama-3.1-8B (unsloth mirror) already cached at $LLAMA_CACHE_DIR ($LLAMA_CACHE_SIZE); skipping prefetch."
+else
+    echo "Pre-warming Llama-3.1-8B unsloth mirror (single-worker mode for hf-mirror stability)..."
+    HF_ENDPOINT=https://hf-mirror.com hf download unsloth/Meta-Llama-3.1-8B-Instruct --max-workers 1 \
+        || echo "WARN: Llama prefetch failed; rerun manually before Phase 7 sbatch"
+fi
+
+LLAMA_EXAMPLE_DIR="$VENDOR_DIR/examples/llama3.1-8b-external-with-draft"
+if [[ -d "$LLAMA_EXAMPLE_DIR" ]] && [[ -f "$LLAMA_EXAMPLE_DIR/draft_config.json" ]] \
+        && grep -q 'unsloth/Meta-Llama-3.1-8B-Instruct' "$LLAMA_EXAMPLE_DIR/config.yaml" 2>/dev/null; then
+    echo "Llama vendor example already patched at $LLAMA_EXAMPLE_DIR; skipping."
+else
+    echo "Creating Llama vendor example by copying qwen3-4b-external-with-draft + patching..."
+    QWEN_EXAMPLE="$VENDOR_DIR/examples/qwen3-4b-external-with-draft"
+    [[ -d "$QWEN_EXAMPLE" ]] || { echo "FATAL: $QWEN_EXAMPLE missing — vendor not initialized"; exit 1; }
+    cp -r "$QWEN_EXAMPLE" "$LLAMA_EXAMPLE_DIR"
+    # Patch config.yaml
+    sed -i \
+        -e 's|target_model_path: Qwen/Qwen3-4B|target_model_path: unsloth/Meta-Llama-3.1-8B-Instruct|' \
+        -e 's|chat_template: qwen|chat_template: llama3|' \
+        -e 's|qwen3-4b-external-with-draft|llama3.1-8b-external-with-draft|g' \
+        "$LLAMA_EXAMPLE_DIR/config.yaml"
+    # Patch run.sh internals (paths reference example dir name)
+    sed -i 's|qwen3-4b-external-with-draft|llama3.1-8b-external-with-draft|g' \
+        "$LLAMA_EXAMPLE_DIR/run.sh"
+    # Replace draft_config.json with Llama EAGLE3 architecture + bump max_position
+    cp "$REPO_ROOT/configs/llama3-8B-eagle3.json" "$LLAMA_EXAMPLE_DIR/draft_config.json"
+    python -c "
+import json, sys
+p = '$LLAMA_EXAMPLE_DIR/draft_config.json'
+d = json.load(open(p))
+d['max_position_embeddings'] = 8192   # bump from 2048; Llama-3.1 conversations may exceed
+d['eos_token_id'] = [128001, 128009]  # Llama-3.1 has eot_id=128009 in addition to base eos
+json.dump(d, open(p, 'w'), indent=2)
+print('  patched draft_config.json: max_position_embeddings=8192, eos_token_id=[128001,128009]')
+"
+    # Drop any vendor-shipped run_patched_*.sh from the copy (they're per-job artifacts)
+    rm -f "$LLAMA_EXAMPLE_DIR"/run_patched_*.sh
+    echo "Llama vendor example created at $LLAMA_EXAMPLE_DIR"
+fi
+
+# --- 7. Sanity: required example files exist (both targets) ---
 WITH_DRAFT_DIR="$VENDOR_DIR/examples/qwen3-4b-external-with-draft"
 for f in run.sh config.yaml draft_config.json; do
     [[ -f "$WITH_DRAFT_DIR/$f" ]] || { echo "FATAL: $WITH_DRAFT_DIR/$f missing"; exit 1; }
+done
+for f in run.sh config.yaml draft_config.json; do
+    [[ -f "$LLAMA_EXAMPLE_DIR/$f" ]] || { echo "FATAL: $LLAMA_EXAMPLE_DIR/$f missing"; exit 1; }
 done
 
 echo
@@ -140,6 +191,7 @@ echo "Aurora setup complete"
 echo "  vendor:      $VENDOR_DIR ($AURORA_COMMIT)"
 echo "  forked sgl:  $SGLANG_DIR ($SGLANG_COMMIT)"
 echo "  env:         $ENV_NAME (python=$PY_VER)"
-echo "  example:     $WITH_DRAFT_DIR"
+echo "  qwen example: $WITH_DRAFT_DIR"
+echo "  llama example: $LLAMA_EXAMPLE_DIR"
 echo "Next: bash $EXP_DIR/preflight.sh"
 echo "=============================================="

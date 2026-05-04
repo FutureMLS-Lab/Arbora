@@ -117,6 +117,50 @@ _pick_node_ip() {
     hostname -I 2>/dev/null | awk '{print $1}'
 }
 
+# Resolve target-specific config vars based on $TARGET env var.
+# Backward-compat: TARGET=qwen3-4b (default) reproduces Phase 6 byte-identical behavior.
+# Phase 7 adds llama3.1-8b. Adding a new target = add a case here + provide
+# vendor/aurora/examples/<name>-external-with-draft/ + HF snapshot.
+_resolve_target_config() {
+    case "${TARGET:-qwen3-4b}" in
+        qwen3-4b)
+            TARGET_EXAMPLE_DIR_NAME="qwen3-4b-external-with-draft"
+            TARGET_HF_SNAPSHOT_REL="models--Qwen--Qwen3-4B/snapshots/1cfa9a7208912126459214e8b04321603b3df60c"
+            TARGET_REQUIRED_FILES=(
+                config.json
+                tokenizer.json
+                tokenizer_config.json
+                model.safetensors.index.json
+                model-00001-of-00003.safetensors
+                model-00002-of-00003.safetensors
+                model-00003-of-00003.safetensors
+            )
+            TARGET_EXPECTED_HEADS="20 4"
+            ;;
+        llama3.1-8b)
+            TARGET_EXAMPLE_DIR_NAME="llama3.1-8b-external-with-draft"
+            TARGET_HF_SNAPSHOT_REL="models--unsloth--Meta-Llama-3.1-8B-Instruct/snapshots/a2856192dd7c25b842431f39c179a6c2c2f627d1"
+            TARGET_REQUIRED_FILES=(
+                config.json
+                tokenizer.json
+                tokenizer_config.json
+                model.safetensors.index.json
+                model-00001-of-00004.safetensors
+                model-00002-of-00004.safetensors
+                model-00003-of-00004.safetensors
+                model-00004-of-00004.safetensors
+            )
+            TARGET_EXPECTED_HEADS="32 8"
+            ;;
+        *)
+            echo "FATAL: unknown TARGET=$TARGET (supported: qwen3-4b, llama3.1-8b)" >&2
+            return 1
+            ;;
+    esac
+    export TARGET="${TARGET:-qwen3-4b}"
+    export TARGET_EXAMPLE_DIR_NAME TARGET_HF_SNAPSHOT_REL TARGET_EXPECTED_HEADS
+}
+
 _patch_aurora_runsh() {
     # Aurora's run.sh hardcodes 4 bash variables that we MUST be able to override
     # from outside, otherwise:
@@ -131,10 +175,10 @@ _patch_aurora_runsh() {
     #
     # Patches all four to use the `${VAR:-default}` form so env exports win.
     local src="$1" dst="$2"
-    sed -e 's|^OUTPUT_DIR="\$ROOT_DIR/outputs/qwen3-4b-external-with-draft"|OUTPUT_DIR="${OUTPUT_DIR:-$ROOT_DIR/outputs/qwen3-4b-external-with-draft}"|' \
+    sed -e 's|^OUTPUT_DIR="\$ROOT_DIR/outputs/\([^"]*\)"|OUTPUT_DIR="${OUTPUT_DIR:-$ROOT_DIR/outputs/\1}"|' \
         -e 's|^LOG_DIR="\$ROOT_DIR/running_logs"|LOG_DIR="${LOG_DIR:-$ROOT_DIR/running_logs}"|' \
-        -e 's|^LOG_FILE="\$LOG_DIR/qwen3_4b_external_with_draft_\${TIMESTAMP}.log"|LOG_FILE="${LOG_FILE:-$LOG_DIR/qwen3_4b_external_with_draft_${TIMESTAMP}.log}"|' \
-        -e 's|^SGLANG_LOG="\$LOG_DIR/qwen3_4b_sglang_with_draft_\${TIMESTAMP}.log"|SGLANG_LOG="${SGLANG_LOG:-$LOG_DIR/qwen3_4b_sglang_with_draft_${TIMESTAMP}.log}"|' \
+        -e 's|^LOG_FILE="\$LOG_DIR/\([^"]*\)_\${TIMESTAMP}.log"|LOG_FILE="${LOG_FILE:-$LOG_DIR/\1_${TIMESTAMP}.log}"|' \
+        -e 's|^SGLANG_LOG="\$LOG_DIR/\([^"]*\)_\${TIMESTAMP}.log"|SGLANG_LOG="${SGLANG_LOG:-$LOG_DIR/\1_${TIMESTAMP}.log}"|' \
         -e 's/--log-requests-level 0/--log-requests-level 2/' \
         -e 's|ray start --head --num-gpus "$TOTAL_GPUS" --port "$RAY_PORT" --disable-usage-stats|ray start --head --num-gpus "$TOTAL_GPUS" --port "$RAY_PORT" --min-worker-port "$RAY_WORKER_MIN_PORT" --max-worker-port "$RAY_WORKER_MAX_PORT" --disable-usage-stats|' \
         "$src" > "$dst"
@@ -218,9 +262,12 @@ PY
 run_aurora_core() {
     local repo_root="$1"
 
+    # Resolve target-specific config (TARGET env var; default qwen3-4b for Phase 6 byte-compat)
+    _resolve_target_config || return 1
+
     local exp_dir="$repo_root/experiments/Aurora-demo1"
     local vendor="$exp_dir/vendor/aurora"
-    local example="$vendor/examples/qwen3-4b-external-with-draft"
+    local example="$vendor/examples/$TARGET_EXAMPLE_DIR_NAME"
     local segments_dir="${AURORA_SEGMENTS_DIR:-$repo_root/cache/dataset/aurora_segments}"
 
     local run_tag="${RUN_NAME}_seed${SEED}"
@@ -328,21 +375,12 @@ run_aurora_core() {
     export HF_DATASETS_OFFLINE=1
     export HF_HUB_OFFLINE=1
     export TRANSFORMERS_OFFLINE=1
-    local qwen_snapshot="$HF_HUB_CACHE/models--Qwen--Qwen3-4B/snapshots/1cfa9a7208912126459214e8b04321603b3df60c"
-    local qwen_required=(
-        config.json
-        tokenizer.json
-        tokenizer_config.json
-        model.safetensors.index.json
-        model-00001-of-00003.safetensors
-        model-00002-of-00003.safetensors
-        model-00003-of-00003.safetensors
-    )
-    local qwen_missing=0
-    for rel in "${qwen_required[@]}"; do
-        [[ -e "$qwen_snapshot/$rel" ]] || { echo "FATAL: local Qwen3-4B snapshot missing $rel under $qwen_snapshot" >&2; qwen_missing=1; }
+    local target_snapshot="$HF_HUB_CACHE/$TARGET_HF_SNAPSHOT_REL"
+    local target_missing=0
+    for rel in "${TARGET_REQUIRED_FILES[@]}"; do
+        [[ -e "$target_snapshot/$rel" ]] || { echo "FATAL: local $TARGET snapshot missing $rel under $target_snapshot" >&2; target_missing=1; }
     done
-    [[ $qwen_missing -eq 0 ]] || exit 1
+    [[ $target_missing -eq 0 ]] || exit 1
     local host
     host=$(hostname)
     if [[ "$host" != gpu* ]]; then
@@ -456,7 +494,7 @@ run_aurora_core() {
     # then waits for the trainer to materialize the random-init draft from
     # draft_config.json. Trajectory will start from AL≈1.0.
     unset DRAFT_MODEL
-    export TARGET_MODEL="$qwen_snapshot"
+    export TARGET_MODEL="$target_snapshot"
     export AURORA_LOG_LEVEL=DEBUG
     export AURORA_CALLBACK_MAX_WAIT="${AURORA_CALLBACK_MAX_WAIT:-1800}"
     export AURORA_SGLANG_MAX_WAIT="${AURORA_SGLANG_MAX_WAIT:-900}"
@@ -510,7 +548,7 @@ run_aurora_core() {
     local overrides=(
         "output_dir=$out_dir"
         "cache_dir=$repo_root/cache"
-        "model.target_model_path=$qwen_snapshot"
+        "model.target_model_path=$target_snapshot"
         "model_download_dir=$HF_HUB_CACHE"
         "dataset.train_data_path=$bootstrap_seed"     # 5-domain shuffled, balanced bootstrap
         "training.seed=$SEED"
