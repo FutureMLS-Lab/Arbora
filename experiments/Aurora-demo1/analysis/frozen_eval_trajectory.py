@@ -91,10 +91,27 @@ def main() -> int:
     ap.add_argument("--frozen-csv", type=Path, required=True)
     ap.add_argument("--timeline-csv", type=Path, required=True)
     ap.add_argument("--out-prefix", type=Path, required=True)
+    ap.add_argument("--subtract-bonus", type=float, default=1.0,
+                    help="Subtract this from raw AL_mean values to convert SGLang's "
+                         "accept_length (floor=1, includes the always-accepted target "
+                         "verify token = 'bonus token') to trainer-log convention "
+                         "(floor=0, no bonus). Default 1.0 — matches the trainer-log AL "
+                         "used by all other figures (al_segment_bins, live_al_round_drops, "
+                         "anchor_isolation_comparison). Pass 0.0 to keep raw SGLang values.")
     args = ap.parse_args()
 
     frozen = load_frozen(args.frozen_csv)
     segs = load_timeline(args.timeline_csv)
+
+    # Convention conversion: SGLang's accept_length includes the always-accepted
+    # bonus target token (floor=1), trainer's simulated_acc_len does not (floor=0).
+    # We standardise everything to trainer convention so all paper figures share
+    # the same axis. README §10.bis documents both conventions.
+    if args.subtract_bonus != 0.0:
+        for r in frozen:
+            r["AL_mean"] = r["AL_mean"] - args.subtract_bonus
+        print(f"[frozen_eval_trajectory] Subtracted bonus={args.subtract_bonus} from "
+              f"raw SGLang AL → trainer-convention floor=0", file=sys.stderr)
 
     # Average AL_mean over reps per (iter, eval)
     per_ckpt_eval: dict[tuple[int, str], list[float]] = defaultdict(list)
@@ -228,7 +245,7 @@ def main() -> int:
                 fontsize=10, fontweight="bold", alpha=0.85)
 
     ax.set_xlabel("trainer iter step  (~PER_SEGMENT/SAVE_INTERVAL ckpts per training segment)")
-    ax.set_ylabel("frozen-eval AL  (mean over 2 reps, per held-out 200-400 prompt set)")
+    ax.set_ylabel("frozen-eval AL  (trainer convention, floor=0; mean over 2 reps; held-out 200-400 prompt set)")
     title_run = args.frozen_csv.stem.replace("frozen_eval_trajectory_", "")
     ax.set_title(f"Frozen-eval AL trajectory across snapshot bench wave: {title_run}\n"
                  "(5 eval domains × N ckpts; bold = code anchor; background = training segment domain)",
