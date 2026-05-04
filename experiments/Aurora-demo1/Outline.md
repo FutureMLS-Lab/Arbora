@@ -145,6 +145,8 @@ shuffle 的 static draft"——RQ1 的 baseline 对照 + 验证 forgetting 存�
 
 **Results**：
 
+> **Source**: `figures/comparison_runs/comparison_summary.txt` ← `analysis/compare_runs.py --runs sequential_seed42 shuffled_seed42`
+
 | Run | Wall | R1 mean | R2 mean | Δ |
 |---|---:|---:|---:|---:|
 | sequential_seed42 | 9.58h | 2.13 | 2.40 | +0.26 |
@@ -183,6 +185,8 @@ AL 突降（forgetting）+ 段内迅速回升（learning）+ R2 普遍超 R1 同
 
 #### 5.2.1 Cross-seed 验证 (sequential, seed=43, job 84543, 10h10min)
 
+> **Source**: `figures/sequential_seed43/summary.txt` + sequential_seed42 同源（重新跑 `analysis/plot_phase3_results.py results/sequential_seed42` 可生成对应 summary.txt）
+
 | metric | seed=42 | seed=43 | Δ |
 |---|---:|---:|---:|
 | Mean R1 end AL | 2.131 | 2.131 | 0.000 |
@@ -215,6 +219,8 @@ GPU walltime。
 
 5 个段间切换的"切换跌幅"（每段开头 1% mean AL vs 上段末尾 1%）：
 
+> **Source**: `results/phase6_codetwice_seed42/al_segment_bins.csv` ← `analysis/al_segment_bins.py --bin-pct 1`（每段头/尾 1% 取均值后做差）
+
 | 切换 | 上段末 (AL) | 新段首 (AL) | Δ | 量级 |
 |---|---:|---:|---:|---|
 | math → code¹ | 3.158 | 0.690 | **−2.47** | 跨域，~60× SE |
@@ -235,6 +241,8 @@ GPU walltime。
 #### 5.3.2 Frozen-eval（unseen prompts，trainer 约定 floor=0）
 
 每个 ckpt 在 5 个 unseen domain 上测 AL，rep-averaged：
+
+> **Source**: `results/frozen_eval_trajectory_phase6_codetwice.csv` ← `analysis/frozen_eval_trajectory.py`（snapshot bench wave → ingest_event_log → trajectory CSV，默认 `--subtract-bonus 1.0` 转 trainer 约定 floor=0）
 
 | 段 | 在训 | math | code | cs | fin | chat |
 |---|---|---:|---:|---:|---:|---:|
@@ -263,6 +271,8 @@ GPU walltime。
 ![Fig 16: codetwice frozen-eval trajectory](figures/phase6_codetwice_seed42/frozen_eval_trajectory.png)
 
 #### 5.3.3 Cross-seed 验证 (codetwice, seed=43, job 84541)
+
+> **Source**: `results/phase6_codetwice_seed{42,43}/al_segment_bins.csv` ← `analysis/al_segment_bins.py`（pct_1 binning，code¹/code² seg 头尾各取 1%）
 
 | metric | seed=42 | seed=43 | Δ |
 |---|---:|---:|---:|
@@ -295,6 +305,8 @@ prompt 路径）。每段 24K reqs，~18h GPU walltime。
 每个 domain 在每个 cross-round transition (R1→R2, R2→R3, R3→R4) 跌幅
 （pct_1 binning，每段头/尾 1% = 240 reqs）：
 
+> **Source**: `figures/phase6_4round_codereuse_seed42/live_al_round_drops_4round__pct_1.csv` ← `analysis/live_al_round_drops_4round.py --csv results/phase6_4round_codereuse_seed42/al_segment_bins.csv`（也是 paper Table 2）
+
 | domain | ΔR1→R2 | ΔR2→R3 | ΔR3→R4 |
 |---|---:|---:|---:|
 | math | +0.66 | +0.40 | +0.43 |
@@ -317,6 +329,8 @@ prompt 路径）。每段 24K reqs，~18h GPU walltime。
 
 #### 5.4.2 End-of-round saturation (live AL)
 
+> **Source**: `results/phase6_4round_codereuse_seed42/al_segment_bins.csv` ← `analysis/al_segment_bins.py`（每个 round 末段 = chat seg，取 last 1% bin AL；R4-R1 / R4-R3 inline 计算）
+
 | domain | end R1 | end R2 | end R3 | end R4 | R4-R1 | R4-R3 |
 |---|---:|---:|---:|---:|---:|---:|
 | math | 3.16 | 3.42 | 3.58 | 3.61 | +0.45 | +0.03 |
@@ -337,6 +351,8 @@ AL 随轮次变化轨迹。
 #### 5.4.3 Start-of-round saturating curve（RQ2 multi-round dynamics）
 
 code anchor 4 次 cold-start AL（pct_1 = 240 reqs avg）:
+
+> **Source**: `figures/phase6_4round_codereuse_seed42/start_al_round_progression__start.csv` ← `analysis/start_al_round_progression_4round.py`（code 行 R1/R2/R3/R4 start 列；预渲染表见 Fig 19，Δ 见 Fig 14）
 
 ```
 R1 start: 0.81  ┐
@@ -367,6 +383,8 @@ R1/R2/R3/R4 start AL 数字 + delta 列，比上面的 ASCII 块更精确可引�
 
 每个 round 末（segs 4/9/14/19）的 frozen-eval AL：
 
+> **Source**: `results/frozen_eval_trajectory_phase6_4round_codereuse.csv` ← `analysis/frozen_eval_trajectory.py`（也是 paper Table 4；filter `iter_name` 在 segs 4/9/14/19）
+
 | 轮末 | math | code | cs | fin | chat |
 |---|---:|---:|---:|---:|---:|
 | R1 末 (seg 4 chat) | 2.062 | 1.348 | 1.291 | 1.381 | 1.461 |
@@ -388,6 +406,8 @@ R1/R2/R3/R4 start AL 数字 + delta 列，比上面的 ASCII 块更精确可引�
 
 **Live-AL re-entry drops (pct_1 binning)** — 5 × 3 cells，跟 seed=42 表对照：
 
+> **Source**: `figures/phase6_4round_codereuse_seed{42,43}/live_al_round_drops_4round__pct_1.csv` ← `analysis/live_al_round_drops_4round.py`（两个 seed 各跑一次，paper Table 2 cross-seed 部分）
+
 | domain | ΔR1→R2 (s42 / s43) | ΔR2→R3 (s42 / s43) | ΔR3→R4 (s42 / s43) |
 |---|---:|---:|---:|
 | math | +0.66 / +0.62 | +0.40 / +0.43 | +0.43 / +0.42 |
@@ -400,6 +420,8 @@ R1/R2/R3/R4 start AL 数字 + delta 列，比上面的 ASCII 块更精确可引�
 特别 code anchor 三轮跌幅 (0.37-0.41) 跨 seed 几乎完全一致。
 
 **Code anchor start-AL saturation curve** (跨 seed 对照):
+
+> **Source**: `figures/phase6_4round_codereuse_seed{42,43}/start_al_round_progression__start.csv` ← `analysis/start_al_round_progression_4round.py`（取 code 行 R1/R2/R3/R4 start 列）
 
 | | R1 start | R2 start | R3 start | R4 start |
 |---|---:|---:|---:|---:|
@@ -438,6 +460,8 @@ R1/R2/R3/R4 start AL 数字 + delta 列，比上面的 ASCII 块更精确可引�
 
 **Results**：
 
+> **Source**: `analysis/compare_codetwice_vs_4round_anchor.py --codetwice results/phase6_codetwice_seed42 --4round results/phase6_4round_codereuse_seed42`（吃两个 run 的 `al_segment_bins.csv`，stdout 4×4 表 + 写 Fig 15 PNG）
+
 |  | codetwice (back-to-back) | 4round (4-seg gap) | 比值 |
 |---|---:|---:|---:|
 | code¹ end | 2.004 | 1.996 | — (control 干净) |
@@ -459,6 +483,8 @@ R1/R2/R3/R4 start AL 数字 + delta 列，比上面的 ASCII 块更精确可引�
 ![Fig 15: anchor isolation comparison (seed=42)](figures/phase6_anchor_isolation_comparison.png)
 
 **Cross-seed (seed=43) 验证**：
+
+> **Source**: `analysis/compare_codetwice_vs_4round_anchor.py` × 2 (seed=42 + seed=43)，每个 seed 的 codetwice + 4round `al_segment_bins.csv` 配对计算
 
 | | seed=42 | seed=43 | Δ |
 |---|---:|---:|---:|
