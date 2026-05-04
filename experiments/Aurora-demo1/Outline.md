@@ -1,12 +1,13 @@
 # Paper Outline: Domain-shift Forgetting in Online Speculative Decoding
 
-> **Status (2026-05-04)**：seed=42 主轴全部完成；seed=43 cross-seed replicate 已完成
-> codetwice / 4round / sequential 三组，shuffled 第四组运行中。Paper headline figure
-> (Fig 15) cross-seed ratio 18× (seed=42) / 16.5× (seed=43) 一致，主 claim robust。
-> Phase 3 sequential R2−R1 跨 seed Δ = 0.000，**完美 reproducible**。所有 AL 数值
-> 统一用 trainer 约定（floor=0，不含 bonus token；frozen-eval 原始 SGLang 值已减 1
-> 转成 trainer 约定）。EMNLP 投稿目标已确认（2026-05-02）。Run-level 状态、失败
-> 重提细节见 `README.md`；本文件只载 paper-grade 内容。
+> **Status (2026-05-05)**：seed=42 主轴 + seed=43 cross-seed replicate **4/4 全部完成**
+> （codetwice / 4round / sequential / shuffled）。Paper headline figure (Fig 15)
+> cross-seed ratio 18× (seed=42) / 16.5× (seed=43) 一致；Phase 3 sequential
+> R2−R1 跨 seed Δ = 0.000、shuffled R2−R1 跨 seed Δ = +0.010——主 claim 高度
+> reproducible。所有 AL 数值统一用 trainer 约定（floor=0，不含 bonus token；
+> frozen-eval 原始 SGLang 值已减 1 转成 trainer 约定）。EMNLP 投稿目标已确认
+> （2026-05-02）。Run-level 状态、失败重提细节见 `README.md`；本文件只载
+> paper-grade 内容。
 
 **核心论点（thesis）**：把 EAGLE3 draft 训练从 offline shuffle 推到 online sequential，
 让 draft 跟 inference traffic 实时 finetune，会暴露 **domain-shift forgetting** 这一
@@ -200,8 +201,28 @@ AL 突降（forgetting）+ 段内迅速回升（learning）+ R2 普遍超 R1 同
 
 ![Fig 3-bis: sequential seed=43 live AL trajectory](figures/sequential_seed43/06_AL_vs_requests.png)
 
-> Cross-seed shuffled (job 84833) 仍在运行，结果回填后补 Fig 6/7-bis。运行状态、
-> 首次提交失败的 SGLang race 详情、修复策略见 `README.md` §5。
+#### 5.2.2 Cross-seed 验证 (shuffled, seed=43, job 84833, 10h23min)
+
+> **Source**: `figures/comparison_runs/comparison_summary.txt` ← `analysis/compare_runs.py --runs sequential_seed42 shuffled_seed42 sequential_seed43 shuffled_seed43`（4-run 模式，paper Table 1 cross-seed shuffled 对照）
+
+| metric | seed=42 | seed=43 | Δ |
+|---|---:|---:|---:|
+| Mean R1 end AL | 1.910 | 1.903 | −0.007 |
+| Mean R2 end AL | 2.240 | 2.243 | +0.003 |
+| **Mean R2 − R1** | **+0.330** | **+0.340** | **+0.010** ✓ |
+
+Per-domain ΔR2−R1 跨 seed 差 ≤ 0.01（cs/fin/chat 三 domain 几乎完全一致）：
+math 0.664/0.659（Δ −0.005），code 0.381/0.387（+0.006），cs 0.251/0.249（−0.002），
+fin 0.205/0.205（0），chat 0.159/0.160（+0.001）。**Shuffled 主结论 cross-seed
+reproducible，与 §5.2.1 sequential cross-seed 同等稳健**。
+
+Fig 6/7（sequential vs shuffled overlay + ΔR2−R1 配对柱）已用 4-run 数据重新生成
+（`figures/comparison_runs/04_trajectories_with_seq_shading.png` +
+`03_forgetting_delta_per_run.png`），现在每张图都含 4 条 trajectory（seq×{42,43}
++ shuf×{42,43}），直接看 cross-seed reproducibility。
+
+> seed=43 shuffled 的首次提交（job 84544）在 seg 6 因 SGLang vendor cache-flush
+> race 失败；重新提交（job 84833）成功。具体错误 + 修复策略见 `README.md` §5.2.1。
 
 ---
 
@@ -575,8 +596,8 @@ R1/R2/R3/R4 start AL 数字 + delta 列，比上面的 ASCII 块更精确可引�
 | 18-bis | §5.4.5 | `figures/phase6_4round_codereuse_seed43/live_al_round_progression.png` | dual-binning round progression cross-seed |
 | 19 | §5.4.3 | `figures/phase6_4round_codereuse_seed42/code_anchor_start_al_table.png` | code anchor start AL × 4 window 预渲染 table image |
 
-> 待补：shuffled seed=43 (job 84833) 完成后，补 seq-vs-shuffled cross-seed 对照
-> （Fig 6/7 cross-seed 兄弟版）。
+> Fig 6/7 已升级为 4-run（seq+shuf × seed=42+43），同图 4 条 trajectory 直接呈
+> seq-vs-shuf 对比 + cross-seed reproducibility。详见 §5.2.2。
 
 **Tables (paper 必入)**：
 
