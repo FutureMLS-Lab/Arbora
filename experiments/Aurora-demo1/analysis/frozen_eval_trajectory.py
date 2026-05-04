@@ -137,10 +137,18 @@ def main() -> int:
     # mtime to the convert-script run time (i.e. AFTER all training segments
     # ended). All ckpts then map to "no segment" → empty summary table.
     #
-    # Instead, assign by ckpt-index modulo n_segs, since save_interval and
-    # PER_SEGMENT are deterministic per run → ckpts uniformly distributed
-    # across segments. (codetwice: 36 ckpts / 6 segs = 6 ckpts per segment;
-    # 4round_codereuse: 120 / 20 = 6 likewise.)
+    # Heuristic: assign by ckpt-index even-split, since save_interval (trainer
+    # steps) is deterministic and PER_SEGMENT (requests) is constant. Empirically
+    # verified for codetwice (36 ckpts / 6 segs = 6 each) and 4round (120 / 20 = 6
+    # each). NOTE: this is NOT robust — trainer step rate is non-uniform across
+    # domains (math reasoning produces more tokens/req → more trainer steps than
+    # chat). For our specific runs the rate happened to balance out, but a future
+    # run with different domain mix could violate this and mis-label ckpts.
+    #
+    # TODO (paper-reproducibility hardening): replace heuristic with proper
+    # step→time→segment lookup using acc_len_per_step.tsv (trainer log dump
+    # already produced by _run_aurora_core.sh cleanup). Parse iter_<N> step
+    # number, look up timestamp, intersect with timeline.csv segment windows.
     n_iters = len(iters)
     n_segs = len(segs)
     if n_iters == 0 or n_segs == 0:
@@ -154,6 +162,11 @@ def main() -> int:
         seg_of_iter[it] = seg_i
     print(f"  ckpt→segment mapping: {n_iters} ckpts / {n_segs} segs "
           f"= {ckpts_per_seg:.1f} ckpts/seg", file=sys.stderr)
+    if n_iters % n_segs != 0:
+        print(f"  WARNING: ckpt count not evenly divisible by segment count — "
+              f"even-split heuristic is approximate. Spot-check ckpt→segment "
+              f"labels against trainer log before publishing results.",
+              file=sys.stderr)
 
     # --- write per-ckpt × per-eval CSV ---
     out_csv = args.out_prefix.with_suffix(".csv")

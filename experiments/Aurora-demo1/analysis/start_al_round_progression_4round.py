@@ -169,6 +169,7 @@ def plot_starts(data: dict[str, dict[int, list[tuple[float, int]]]],
                 windows: list[int], per_seg: int, out_path: Path) -> None:
     fig, axes = plt.subplots(1, len(windows), figsize=(5 * len(windows), 5),
                              sharey=True)
+    axes = np.atleast_1d(axes)  # plt.subplots returns single Axes when len(windows)==1
     rounds = list(range(1, N_ROUNDS + 1))
     for ax, W in zip(axes, windows):
         for domain in DOMAIN_ORDER:
@@ -198,6 +199,7 @@ def plot_deltas(data: dict[str, dict[int, list[tuple[float, int]]]],
                 windows: list[int], per_seg: int, out_path: Path) -> None:
     fig, axes = plt.subplots(1, len(windows), figsize=(5 * len(windows), 5),
                              sharey=True)
+    axes = np.atleast_1d(axes)  # plt.subplots returns single Axes when len(windows)==1
     transitions_x = list(range(1, len(TRANSITIONS) + 1))
     for ax, W in zip(axes, windows):
         for domain in DOMAIN_ORDER:
