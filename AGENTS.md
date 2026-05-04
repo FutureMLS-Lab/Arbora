@@ -54,6 +54,15 @@
 结果：    服务器 SSH 跑 viz → git add figures/ + summary.txt → git commit → git push  ─────►  本地 git pull → 看图
 ```
 
+**⚠️ 同步循环必须闭环，Claude 自己关**：每次 push 后必须**立刻**走另一端 pull——
+- 本地 push 之后 → **Claude SSH 服务器 `git pull --ff-only`**（不要等 user 提醒）。
+  唯一例外：服务器有 in-flight job 且本次 push 改动了运行中的脚本 / Python 模块——这种
+  情况下先报告给 user 让 ta 决定 pull 时机；纯 docs / requirements / figures commit 不在此列，直接 pull。
+- 服务器 push figures 之后 → 直接告知 user 本地 `git pull`（或者顺手 pull 让 user 见到结果）。
+
+不闭环 = 一边以为同步了，另一边其实没有 → 后面读老版本数字、跑老版本脚本、figure 路径错乱。
+**事故驱动规则**：2026-05-04 多次 user 提醒"服务器还在 N commit behind"，从此 commit-push-pull 当一个原子动作做。
+
 `results/*.csv` / `checkpoints/` / `logs/` / `vendor/` 在 `.gitignore` 里——**永远不进 git**。同步靠 `figures/<run>/*.png` + `figures/<run>/summary.txt`（viz 脚本自己写出来含数字表，所以图 + summary 一起就够）。
 
 **本地 vs 服务器目录差异**：
@@ -79,7 +88,7 @@
 | 7 | 跑训练 / bench / `sbatch` / `scancel` / 起后台进程 / 起 `python train_*.py` | 任何会消耗 GPU 时长的事 | ❌ **绝对不做，user 自己来**（即便是 user 临时授权一次，也要先做 §0.5.1 资源检查并把 `--cpus-per-task` / `--mem` 数字明确报给 user 确认）|
 | 8 | 删文件（`rm` / `git rm` / 服务器或本地）| 任何破坏性操作 | ⚠️ **先问 user** |
 
-**Push 策略**：档 2 和档 6 都是 commit-then-push。**绝不只 commit 不 push**——本地 commit 服务器拉不到等于没改，服务器 commit 本地拉不到看不到图。例外：user 明说"先看看不要 push"。
+**Push 策略**：档 2 和档 6 都是 commit-then-push-then-other-side-pull（**3 步原子**）。**绝不只 commit 不 push**，**也绝不只 push 不 pull 另一端**——本地 commit 服务器拉不到等于没改，服务器 commit 本地拉不到看不到图。pull 由 Claude 主动闭环，不等 user 催（详见 §0.3 末尾）。例外：user 明说"先看看不要 push"，或者本次 push 改动可能影响 in-flight 运行 process。
 
 ## §0.5 SSH 操作手册  *[REUSABLE，命令实例 PROJECT-SPECIFIC]*
 
