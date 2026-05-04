@@ -159,6 +159,37 @@ ssh gpupcy2 "ps -p \$(cat /tmp/<tag>.pid) -o pid,etime,cmd 2>/dev/null && tail -
 
 Cursor 里跑 Claude CLI 时，**`Ctrl+V` 不会粘贴文本**——Claude 把 `Ctrl+V` 绑到 `chat:imagePaste`，剪贴板里只有文本时它就静默吞掉，看起来像"粘贴失败"但实际是 keybinding 错配。**Workaround**：用 **`Ctrl+Shift+V`**（Cursor 终端层的 paste，绕过 Claude keybinding），或者直接把文件**拖进窗口**。新 session 进来粘贴 prompt / SSH 命令前先记一下，避免反复怀疑剪贴板。
 
+### §0.5.4 Fix-and-Replace 协议（修 bug 时不丢节点）  *[REUSABLE]*
+
+发现一个正在跑的 sbatch job 因为代码 bug 必须重启时，**严禁**先 `scancel` 再 `sbatch`——SLURM partition 里 GPU 节点是抢占资源，先 cancel 会让出 ticket，下一个 user 的 PD 队列立刻顶上，等修完 push 完想 sbatch 时只能等几小时甚至几天才能再排到节点。
+
+**正确顺序（先排队 → 再 cancel）**：
+
+1. **诊断**：SSH read-only 确认 bug pattern（grep log / 复现假设 / 看 `traffic_timeline_live.csv` 卡在哪个 phase）
+2. **修复**：本地 Windows edit 改源文件 → bash -n 语法 / pytest 等本地能验的全验
+3. **同步代码**：本地 `git commit` + `git push` → SSH server `git pull --ff-only`
+4. **新 sbatch 进队**：
+   ```bash
+   ssh gpupcy2 "sbatch --export=ALL,RUN_NAME=phase7_<base>_v2_$(date +%s) experiments/Aurora-demo1/run_phase7_<...>.sh full 42"
+   # 拿到 new_jobid，记下
+   ```
+   - **必须**改 `RUN_NAME`（用 `_v2_<unix_ts>` 后缀）—— 旧 run 的 `results/<run_tag>/` 还在那，core script 的 idempotence guard 会 FATAL（除非加 `FORCE=1`，但 FORCE 会归档掉旧数据，万一旧 run 还有可读片段就丢了）
+   - 也可用 `RESUME_FROM_TIMELINE=1` + 旧 RUN_NAME，**前提是 bug 不影响 traffic_timeline.csv 已记录的 segments**（比如改的是 trainer-side，traffic 是干净的）；如果 bug 在 send_requests / 数据 prep / segment jsonl 内容上，必须新 RUN_NAME
+5. **等 new sbatch 拿到 ticket**：`squeue -j <new_jobid>` 看到 state≠PENDING（已 RUNNING 或至少 CONFIGURING）后再继续。
+6. **`scancel` 旧 job**：
+   ```bash
+   ssh gpupcy2 "scancel <old_jobid>"
+   ```
+   现在新 job 已经持有节点的 reservation，旧 job 让出的 GPU 直接被新 job 接管（同节点情况），或新 job 在另一个 idle 节点跑（不同节点）——都不会让外部 user 抢走。
+7. **更新 polling 状态**：把 `monitor_phase7.py --job-ids <new_jobid>` / `auto_resubmit.sh` log 里的 jobid 切到 new；删掉旧 jobid 的 watchdog。
+
+**Carve-out（什么时候不能套这个流程）**：
+- **数据/segment jsonl 本身坏了** → 必须先 `python tools/build_traffic_segments.py` 重建 segments，再 sbatch new；不能 step 4 抢先排
+- **vendor patch 没生效** → setup_aurora.sh 修 + 跑一遍幂等 patch hook 后，再 sbatch new
+- **修的是 _run_aurora_core.sh 里 startup 阶段（sglang launch, scratch_draft 写 init）** → new sbatch 必然 fresh start（traffic_timeline 还没生成），所以不存在 RESUME 选项；新 RUN_NAME 走 fresh
+
+**为什么这个协议值得固化**：每丢一次节点 = 排队几小时到几天，相当于丢一天 walltime。Phase 7 Llama 长 run（4round ~31h）对节点连续可用性敏感，不能因为一次 bug 修复浪费一天。
+
 ## §0.6 GPU 节点离线模式（关键约束）  *[REUSABLE]*
 
 GPU 节点（`gpuh2001`/`gpuh2002`）**没有外网**，登录节点（`gpupcy2`/`login002`）有。所以：
