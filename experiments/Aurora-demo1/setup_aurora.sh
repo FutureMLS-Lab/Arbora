@@ -193,8 +193,10 @@ p = '$LLAMA_EXAMPLE_DIR/draft_config.json'
 d = json.load(open(p))
 d['max_position_embeddings'] = 8192   # bump from 2048; Llama-3.1 conversations may exceed
 d['eos_token_id'] = [128001, 128009]  # Llama-3.1 has eot_id=128009 in addition to base eos
+d['torch_dtype'] = 'bfloat16'         # Llama-3.1-8B target loads bf16; fp16 here causes
+                                      # qkv_proj dtype mismatch during EAGLE3 cuda graph capture
 json.dump(d, open(p, 'w'), indent=2)
-print('  patched draft_config.json: max_position_embeddings=8192, eos_token_id=[128001,128009]')
+print('  patched draft_config.json: max_position_embeddings=8192, eos_token_id=[128001,128009], torch_dtype=bfloat16')
 "
     # Drop any vendor-shipped run_patched_*.sh from the copy (they're per-job artifacts)
     rm -f "$LLAMA_EXAMPLE_DIR"/run_patched_*.sh
