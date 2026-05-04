@@ -328,6 +328,12 @@ prompt 路径）。每段 24K reqs，~18h GPU walltime。
 → **R3→R4 marginal gain < 0.10**，明显 saturating。anchor (code) 跟 non-anchor
 saturation 速度同量级 → prompt-set diversity 对 saturation 速度影响有限。
 
+**Fig 18** — 5 domain × 4 round × {start, end} dual binning，把 §5.4.1 跌幅 + §5.4.2
+end saturation 在同一图里展示——每 domain 4 个 round 的 segment-start 和 segment-end
+AL 随轮次变化轨迹。
+
+![Fig 18: 4round live AL round progression (s42)](figures/phase6_4round_codereuse_seed42/live_al_round_progression.png)
+
 #### 5.4.3 Start-of-round saturating curve（RQ2 multi-round dynamics）
 
 code anchor 4 次 cold-start AL（pct_1 = 240 reqs avg）:
@@ -351,6 +357,11 @@ R4 start: 2.09  ┘ +0.18  (saturating)
 **Fig 14** — 同上 delta = R(n+1) − R(n)，可视化 increments halving。
 
 ![Fig 14: start AL increments halving](figures/phase6_4round_codereuse_seed42/start_al_round_progression__delta.png)
+
+**Fig 19** — code anchor 4 个 window 的 cold-start AL 预渲染表（pre-rendered table image）：
+R1/R2/R3/R4 start AL 数字 + delta 列，比上面的 ASCII 块更精确可引用。
+
+![Fig 19: code anchor start AL table (s42)](figures/phase6_4round_codereuse_seed42/code_anchor_start_al_table.png)
 
 #### 5.4.4 Frozen-eval（120 ckpts × 5 evals × 2 reps，trainer 约定 floor=0）
 
@@ -408,6 +419,14 @@ R4 start: 2.09  ┘ +0.18  (saturating)
 **Fig 13-bis** — 4round seed=43 start AL × round progression。
 
 ![Fig 13-bis: 4round seed=43 start AL progression](figures/phase6_4round_codereuse_seed43/start_al_round_progression__start.png)
+
+**Fig 14-bis** — 4round seed=43 start AL increments halving (delta)。
+
+![Fig 14-bis: 4round seed=43 delta increments](figures/phase6_4round_codereuse_seed43/start_al_round_progression__delta.png)
+
+**Fig 18-bis** — 4round seed=43 dual-binning round progression（与 Fig 18 同一坐标系）。
+
+![Fig 18-bis: 4round seed=43 round progression dual binning](figures/phase6_4round_codereuse_seed43/live_al_round_progression.png)
 
 ---
 
@@ -519,10 +538,14 @@ R4 start: 2.09  ┘ +0.18  (saturating)
 | 13 | §5.4.3 | `figures/phase6_4round_codereuse_seed42/start_al_round_progression__start.png` | start AL × 3 window × 5 domain |
 | 13-bis | §5.4.5 | `figures/phase6_4round_codereuse_seed43/start_al_round_progression__start.png` | 4round seed=43 start AL progression |
 | 14 | §5.4.3 | `figures/phase6_4round_codereuse_seed42/start_al_round_progression__delta.png` | delta increments per transition |
+| 14-bis | §5.4.5 | `figures/phase6_4round_codereuse_seed43/start_al_round_progression__delta.png` | seed=43 delta increments cross-seed 对照 |
 | **15** | **§5.5** | **`figures/phase6_anchor_isolation_comparison.png`** | **决定性对比图：codetwice vs 4round, 18× isolation drop ratio** |
 | 15-bis | §5.5 | `figures/phase6_anchor_isolation_comparison_seed43.png` | seed=43 cross-seed (16.5× ratio) |
 | 16 | §5.3.2 | `figures/phase6_codetwice_seed42/frozen_eval_trajectory.png` | frozen-eval 5×36 trajectory (codetwice) |
 | 17 | §5.4.4 | `figures/phase6_4round_codereuse_seed42/frozen_eval_trajectory.png` | frozen-eval 5×120 trajectory (4round) |
+| 18 | §5.4.2 | `figures/phase6_4round_codereuse_seed42/live_al_round_progression.png` | 5 domain × 4 round × {start, end} dual binning (s42) |
+| 18-bis | §5.4.5 | `figures/phase6_4round_codereuse_seed43/live_al_round_progression.png` | dual-binning round progression cross-seed |
+| 19 | §5.4.3 | `figures/phase6_4round_codereuse_seed42/code_anchor_start_al_table.png` | code anchor start AL × 4 window 预渲染 table image |
 
 > 待补：shuffled seed=43 (job 84833) 完成后，补 seq-vs-shuffled cross-seed 对照
 > （Fig 6/7 cross-seed 兄弟版）。
