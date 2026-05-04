@@ -246,25 +246,27 @@ GPU walltime。
 
 | 段 | 在训 | math | code | cs | fin | chat |
 |---|---|---:|---:|---:|---:|---:|
-| 0 | math | **2.290** ★ | 0.682 | 0.504 | 0.477 | 0.421 |
-| 1 | code¹ | 1.895 | 1.466 | 0.760 | 0.757 | 0.669 |
-| 2 | code² | 1.805 | **1.564** ★ | 0.795 | 0.801 | 0.704 |
-| 3 | cs | 1.810 | 1.341 | **1.245** ★ | 1.022 | 1.023 |
-| 4 | fin | 2.052 | 1.449 | 1.261 | **1.405** ★ | 1.227 |
+| 0 | math | **2.217** ★ | 0.661 | 0.492 | 0.465 | 0.406 |
+| 1 | code¹ | 1.925 | 1.432 | 0.750 | 0.737 | 0.656 |
+| 2 | code² | 1.816 | **1.547** ★ | 0.791 | 0.792 | 0.705 |
+| 3 | cs | 1.817 | 1.364 | **1.233** ★ | 1.011 | 1.024 |
+| 4 | fin | 2.062 | 1.432 | 1.250 | **1.385** ★ | 1.207 |
 | 5 | chat | 2.062 | 1.398 | 1.318 | 1.387 | **1.444** ★ |
 
 ★ = 该 domain 训完时 frozen-eval AL peak。
 
-- **code 列**：peak (seg 2) 1.564 → end (seg 5) 1.398，**净 forgetting 0.166 = 11%
-  of peak**（**not catastrophic**，retain 89%）
-- code 段切到 cs 段后 code AL 跌 0.223 (peak 1.564 → seg 3 1.341) → **frozen-eval
+- **code 列**：peak (seg 2) 1.547 → end (seg 5) 1.398，**净 forgetting 0.149 = 9.6%
+  of peak**（**not catastrophic**，retain 90%）
+- code 段切到 cs 段后 code AL 跌 0.183 (peak 1.547 → seg 3 1.364) → **frozen-eval
   上 forgetting 真存在**
-- fin 段训练（不碰 code prompts）期间 code AL 反弹 +0.108 → **positive transfer**
+- fin 段训练（不碰 code prompts）期间 code AL 反弹 +0.068 → **positive transfer**
   hint（待 cross-seed 验证是 transfer 还是单 seed 噪声）
-- math 列：peak 2.290 → end 2.062，净 forgetting 0.228 = **10%**（math 5 段没碰仍
-  retain 90%）
-- math 比 code forget 更多（绝对 + 比例）→ 间接支持 double exposure 给 code 提供
-  轻微保护，但差距小（1 percentage point）单 seed 不能 strong claim
+- math 列：peak 2.217 → end 2.062，净 forgetting 0.155 = **7.0%**（math 5 段没碰仍
+  retain 93%）
+- code 比 math forget 比例更高（9.6% vs 7.0%）→ 即使 code 双段连续训练（codetwice
+  back-to-back），后续 3 段 isolation 仍造成更大相对衰减；间接说明 saturated draft
+  对 isolation 更敏感。绝对 forgetting 量近（0.149 vs 0.155）；单 seed 数据不支持
+  strong claim 哪个 domain 更脆弱
 
 **Fig 16** — codetwice frozen-eval：5 domain × 36 ckpt 折线 + 6 段 domain 色背景。
 
@@ -387,16 +389,16 @@ R1/R2/R3/R4 start AL 数字 + delta 列，比上面的 ASCII 块更精确可引�
 
 | 轮末 | math | code | cs | fin | chat |
 |---|---:|---:|---:|---:|---:|
-| R1 末 (seg 4 chat) | 2.062 | 1.348 | 1.291 | 1.381 | 1.461 |
-| R2 末 (seg 9 chat) | 2.414 | 1.488 | 1.415 | 1.471 | 1.538 |
-| R3 末 (seg 14 chat) | 2.571 | 1.589 | 1.452 | 1.526 | 1.587 |
+| R1 末 (seg 4 chat) | 2.070 | 1.337 | 1.280 | 1.363 | 1.438 |
+| R2 末 (seg 9 chat) | 2.401 | 1.494 | 1.408 | 1.460 | 1.530 |
+| R3 末 (seg 14 chat) | 2.574 | 1.582 | 1.447 | 1.525 | 1.581 |
 | R4 末 (seg 19 chat) | 2.641 | 1.622 | 1.500 | 1.548 | 1.594 |
 
-- **code 跨 4 轮净涨 +0.274**（1.348 → 1.622），但 code 末段都不在 R 末（code 在
+- **code 跨 4 轮净涨 +0.285**（1.337 → 1.622），但 code 末段都不在 R 末（code 在
   R1/R2/R3/R4 的 segs 1/6/11/16），看 code-segment 末更准
-- code 段末 frozen-eval：seg 1 = 1.466 → seg 6 = 1.724 → seg 11 = 1.795 → seg 16
-  = 1.835，**4 轮累积 +0.369**，**increments halving** (R1→R2 +0.258, R2→R3 +0.071,
-  R3→R4 +0.040) → frozen-eval 上同款 saturating curve
+- code 段末 frozen-eval：seg 1 = 1.480 → seg 6 = 1.715 → seg 11 = 1.803 → seg 16
+  = 1.839，**4 轮累积 +0.359**，**increments halving** (R1→R2 +0.235, R2→R3 +0.088,
+  R3→R4 +0.036) → frozen-eval 上同款 saturating curve
 
 **Fig 17** — 4round frozen-eval：5 domain × 120 ckpt 完整 trajectory。
 
@@ -522,12 +524,12 @@ R1/R2/R3/R4 start AL 数字 + delta 列，比上面的 ASCII 块更精确可引�
   - 4 segments isolation: 0.39 → **比值 18× cross-seed 稳定**
 - **Cross-round saturating curve** (4 轮 anchor，live + frozen 同款 pattern):
   - live: start AL 0.81 → 1.61 → 1.91 → 2.09，increments halving
-  - frozen-eval: code-end 1.466 → 1.724 → 1.795 → 1.835，increments halving
+  - frozen-eval: code-end 1.480 → 1.715 → 1.803 → 1.839，increments halving
   - **预测 plateau ~2.3 (live) / ~1.85 (frozen)**，第 5-6 轮接近 saturate
-- **Frozen-eval forgetting magnitude**: 6-12% net loss after 3-5 段非 self domain
-  训练，**not catastrophic**（retain 88-90%）
+- **Frozen-eval forgetting magnitude**: 7-10% net loss after 3-5 段非 self domain
+  训练，**not catastrophic**（retain 90-93%）
 - **Live AL 误差**：live 测的是训练 prompts 上的 memorization 衰减，比 frozen-eval
-  上的真实 capability 衰减幅度大 ~3-5×（live cross-domain drop ~50% vs frozen 11%）
+  上的真实 capability 衰减幅度大 ~5-7×（live cross-domain drop ~50% vs frozen 7-10%）
 
 ### RQ3 Answer：缓解策略
 
