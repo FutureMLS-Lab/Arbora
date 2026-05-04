@@ -43,22 +43,30 @@ training-serving 闭环，量化两个待研究的问题：
 | Phase 6 (变体) live-AL 5×4-round dynamics 分析 | ✅ | Outline §5.4.1 (codetwice) + §5.4.3.a-f (4round) 填完。Saturation curve / forgetting drops / anchor identity / trainer warmup caveat 全 documented |
 | Phase 6 (变体) frozen-eval 分析 codetwice → Outline §5.4.2 | ✅ | Fig 16；**code peak 2.564 → end 2.398，partial forgetting 6.5%**（vs catastrophic 假设的 ~50%）|
 | Phase 6 (变体) frozen-eval 分析 4round → Outline §5.4.3.g | ✅ | Fig 17；4 轮 cross-round saturating + partial forget pattern（详见 §5.4.3.g）|
-| **Fig 15 决定性对比图** + **师兄 EMNLP confirm** | ✅ | `figures/phase6_anchor_isolation_comparison.png`：codetwice (back-to-back) drop +0.022 vs 4round (4-seg gap) drop +0.388 = 18× ratio。师兄 2026-05-02 confirm "可以直接用 / 这个要发 EMNLP" |
-| Phase 6 (变体) seed=43 codetwice **cross-seed 验证** ✅ | ✅ | job **84541** / 6h22min / isolation drop seed=43 +0.024 vs seed=42 +0.022（**Δ 0.002**）— paper 主 claim cross-seed 稳定 |
-| Phase 6 (变体) seed=43 4round / sequential / shuffled | 🔄 R+PD | 84542 (4round R, ~3h 剩) / 84543 (sequential R, ~1h 剩) / 84544 (shuffled PD)；~3-4h 全完 |
+| **Fig 15 决定性对比图** + 师兄 EMNLP confirm | ✅ | `figures/phase6_anchor_isolation_comparison.png`：codetwice drop +0.022 vs 4round drop +0.388 = 18× ratio |
+| **Cross-seed (seed=43) 验证 ✅** | ✅ | codetwice (84541) + 4round (84542) + sequential (84543) 三个完成。**isolation drop**: codetwice +0.024 (vs +0.022)，4round +0.396 (vs +0.388)，**ratio 16.5× (vs 18×)**——主 claim cross-seed robust |
+| seed=43 shuffled (84544) | 🔄 R | ~10h 总，剩几小时 |
+
+**详细数字 / figure 位置 / per-experiment finding 全部移到 `Outline.md` §5**（按
+chronological 顺序整理）。本表只跟踪 SLURM job 状态。
 
 ---
 
 ## 1. Research questions
 
 复现 Aurora（`togethercomputer/aurora`，arXiv:2602.06932）的 online speculator
-training-serving 闭环，量化两个待研究的问题：
+training-serving 闭环，研究 3 个问题（详见 `Outline.md` §2）：
 
-1. **Domain-shift forgetting**：online sequential traffic shift 下，trainer 在某个
-   domain 学到的能力，切走再切回时能恢复多少？
-2. **Online 训练 vs offline shuffle pretrain**：等量数据下，把同一批样本 shuffle
-   起来离线 pretrain 的 static draft，AL 是高于还是低于 online sequential 训出来的
-   draft？
+1. **存在性**：sequential domain shift 下 draft 在跨域切换时是否真有 forgetting？
+   仅看训练日志的 acc_len 不够，必须 frozen-eval（unseen prompts）证。
+2. **量化**：在 domain D 学到的 acceptance rate，切走再切回时丢多少？re-exposure
+   能恢复多少？多轮（N=2,3,4）重曝时 dynamics 怎么演化？建立可复用的测度
+   (live-AL re-entry drop / frozen-eval cross-domain matrix / saturating start AL)。
+3. **缓解**：通过 traffic-shape 设计（back-to-back 双暴露 / 多轮 code 锚定）能不
+   能减轻 forgetting？什么样的暴露策略给最佳的 acceptance rate trajectory？
+
+**所有 AL 数值统一 trainer 约定 floor=0**（不含 bonus token；frozen-eval 原始
+SGLang 值已自动减 1，详见 §10.bis）。
 
 ---
 
