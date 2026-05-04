@@ -268,16 +268,19 @@ def end_of_segment_AL(acc_lens, seg_idx, segs, step_ts=None,
     return np.array(ends)
 
 
-def find_backup_dir():
+def find_backup_dir(arg=None):
+    if arg:
+        return Path(arg)
     base = Path("experiments/Aurora-demo1/results")
     backups = sorted(base.glob("sequential_seed42_FINAL_*"))
     if not backups:
-        sys.exit(f"FATAL: no backup directory found under {base}")
+        sys.exit(f"FATAL: no backup directory found under {base}; "
+                 f"pass results dir as argv[1]")
     return backups[-1]
 
 
 def main():
-    bdir = find_backup_dir()
+    bdir = find_backup_dir(sys.argv[1] if len(sys.argv) > 1 else None)
     print(f"Backup: {bdir}")
 
     acc_lens, step_ts = parse_acc_len_tsv(bdir / "acc_len_per_step.tsv")
