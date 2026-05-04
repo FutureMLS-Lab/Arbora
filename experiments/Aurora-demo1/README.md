@@ -13,11 +13,9 @@ submission（投稿目标 2026-05-02 确认）。
 2. 读 `Outline.md`（paper 结构 + 量化结果）
 3. 看下面"当前进度"表 → 找需要的命令小节
 
-代码 review 走 [CODEX_REVIEW_PROMPT.md](../../CODEX_REVIEW_PROMPT.md)（仓库根）。
-
 ---
 
-## 当前进度（2026-05-04）
+## 当前进度（2026-05-05）
 
 | Phase | 状态 | 备注 |
 |---|---|---|
@@ -42,7 +40,7 @@ submission（投稿目标 2026-05-02 确认）。
 | 6 (变体) live-AL + frozen-eval 分析 | ✅ | Outline §5.3-§5.4 全部填完 |
 | **Fig 15 决定性对比图** | ✅ | `figures/phase6_anchor_isolation_comparison.png`：codetwice +0.022 vs 4round +0.388 = **18× ratio** |
 | Cross-seed seed=43 (codetwice + 4round + sequential) | ✅ | jobs 84541 / 84542 / 84543。ratio **16.5×** (vs seed=42 18×)；主 claim cross-seed robust |
-| Cross-seed seed=43 shuffled | 🚀 RUNNING | 首次 (84544) seg 6 因 SGLang `scheduler_update_weights_mixin.py:72` cache-flush race 中断；重提 job **84833**（gpuh2001，~10h ETA）|
+| Cross-seed seed=43 shuffled | ✅ COMPLETED | 首次 (84544) seg 6 因 SGLang cache-flush race 中断；重提 **84833**（gpuh2001，10h23m，10/10 segments exit=0，race 未复发） |
 
 详细数字、figure 路径、per-experiment finding 全部在 `Outline.md` §5。本表只跟踪
 SLURM job 状态。
@@ -250,8 +248,8 @@ sbatch experiments/Aurora-demo1/snapshot_bench_phase6_4round_codereuse.sh
 ```
 
 资源/时长：72 cores / 1200G / `--gres=gpu:8`。Wave avg ~17 min（限于 400-prompt
-cell）。codetwice：360 cells / 45 waves / ~12.8h → `--time=20:00:00`。
-4round：1200 cells / 150 waves / ~42.5h → `--time=60:00:00`。
+cell）。实测：codetwice 360 cells / 45 waves = **9h09m** (job 83828) → `--time=20:00:00`
+仍预留宽裕；4round 1200 cells / 150 waves = **30h+** (job 83989) → `--time=60:00:00`。
 
 监控（启动后 ~5min 看 first wave 是否健康）：
 
@@ -416,28 +414,22 @@ exit 0。任何 acc_len 行真的没产生（trainer crash 早期）才 0-match�
 | 9 | summary.txt path bug | 多 run summary 互相覆盖 | 写到 `figures/<run>/`（commit `ad12974`） |
 | 10 | Bench wave `--time` 估算偏小 | 老注释 "3 min/wave" 基于旧 EVAL_N，实测 ~17 min/wave | codetwice=20h / 4round=60h（详见 §3.5） |
 | 11 | DP=2 vendor convert_to_hf no-prune mode 双 bug | 见 §4.2 | `tools/patch_eagle3_hf.py` |
-| 12 | seed=43 shuffled (84544) seg 6 cache-flush race | SGLang `scheduler_update_weights_mixin.py:72` `AssertionError: Cache flush failed after updating weights`，`update_weights` 与 in-flight request 的 `cache_flush` 竞争 | seed=42 同代码通过 → race condition；重提 job 84833（修复策略见 §5.2.1） |
+| 12 | seed=43 shuffled (84544) seg 6 cache-flush race | SGLang `scheduler_update_weights_mixin.py:72` `AssertionError: Cache flush failed after updating weights`，`update_weights` 与 in-flight request 的 `cache_flush` 竞争 | race 在 retry (84833) 未复发，10/10 segments exit=0；route-1 fork patch 文档化为 fallback（见 §5.2.1） |
+| 13 | Frozen-eval ckpt→seg 映射 even-split heuristic 错 17% | 早期 `frozen_eval_trajectory.py` 按 ckpt index 等分推 segment，trainer step rate 跨 domain 不均 → segment 边界附近 ~17% ckpt 错归 | timeline-based 映射：用 `traffic_timeline.csv` 的 `(start_unix, end_unix)` 与 ckpt mtime 二分定位（commit `e3c6c99`） |
+| 14 | Pre-commit + shebang executable bit | 20 个带 shebang 的脚本未 `chmod +x` → CI hook `check-shebang-scripts-are-executable` 在大 PR 阶段集体报错 | `chmod +x` 全部（commit `8c16d5e`）；lesson：大 PR push 前先 `pre-commit run --all-files`，避免 CI 阶段才发现 |
 
-### 5.2.1 SGLang weight-update cache-flush race — 修复策略
+### 5.2.1 SGLang weight-update cache-flush race — 处理状态
 
-Job 84544 的失败模式：seg 6 trainer 推送新权重，SGLang scheduler 调用
+Job 84544 失败模式：seg 6 trainer 推送新权重，SGLang scheduler 调用
 `scheduler_update_weights_mixin.update_weights` → `cache_flush`，但 KV cache 仍持有
-in-flight request（`#running-req: 1`），`cache_flush` 检查条件 fail 触发
-`AssertionError`。seed=42 同 commit 同时序通过——race condition 时序窗口窄。
+in-flight request（`#running-req: 1`），触发 `AssertionError`。84833 重提（同 commit、
+不同 jobid → 不同 port_seed / 时序窗口）通过，race 未复发——窗口窄、非确定性。
 
-**修复路线**（job 84833 若再次失败按优先级落地）：
+**当前策略**：监测，不主动 patch。复现率经验上低（4/4 cross-seed 中 1 次首发失败、retry 即过）。
 
-1. **Root-cause patch** (优先)：在 `vendor/aurora/_sglang/.../scheduler_update_weights_mixin.py`
-   的 `update_weights` 路径加入 in-flight request drain——更新权重前 await 所有
-   `running-req` 完成或显式 abort，再执行 `cache_flush`。落地为 `vendor/aurora/_sglang`
-   fork 的 patch（不动上游 sglang main）。
-2. **Trainer-side 同步**：在 Aurora trainer callback 端，weight push 前发送
-   `pause-serving` 信号，等 SGLang ack 后再推；scheduler 端不需改，靠 protocol 协调。
-3. **保守 retry**：cache_flush AssertionError 单次不致命，给 scheduler 加一次
-   bounded retry（间隔 100ms），失败次数累计才 abort segment。
-
-**不接受 "single-seed only" 作为最终方案**——cross-seed 完整覆盖是 paper 复现性
-baseline 要求。Outline §5.2.1 cross-seed table 必须 4/4 都跑出来。
+**Deferred — 若再次复发**（按优先级 fallback；当前不实施）：route-1 root-cause patch
+（fork `vendor/aurora/_sglang` 在 `update_weights` 前 drain in-flight request）；
+route-2 trainer-side `pause-serving` 协议；route-3 scheduler 端 bounded retry。
 
 ### 5.3 已经被否的假设（避免重跑）
 
@@ -542,6 +534,3 @@ trainer 约定。**所有 paper figures 统一 trainer 约定 floor=0**。
 
 新 Phase 进度（job 信息、bug 沉淀、命令、findings）一律记录在本 README 内（按
 既有 §3-§6 章节就近归位），不开新的 `PHASE*_RUN_NOTES.md`，除非用户明确要求拆分。
-
-代码 issue → [CODEX_REVIEW_PROMPT.md](../../CODEX_REVIEW_PROMPT.md)（仓库根）。仅在
-用户手动要求做 codex review 时才更新该 prompt，常规进度同步不动它。

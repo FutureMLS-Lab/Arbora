@@ -6,9 +6,9 @@
 
 | | |
 |---|---|
-| Venue | EMNLP submission (wrap-up stage, 2026-05-04) |
-| Working branch | `claude/phase6-experiment-handoff-vhQTe` (GitHub `ryanw0608/SpecForge-1`) |
-| Cross-seed replicate | seed=42 complete; seed=43 **3/4 runs done** (codetwice / 4round / sequential). The final shuffled seed=43 run is re-executing after a SGLang weight-update cache-flush race in the prior attempt; the headline 18× / 16.5× isolation ratio (Fig 15) is already cross-seed verified independently of that run. |
+| Venue | EMNLP submission (wrap-up stage, 2026-05-05) |
+| Working branch | `claude/phase6-experiment-handoff-vhQTe` (GitHub `ryanw0608/SpecForge-1`); CI lint passing as of commit `8c16d5e`. |
+| Cross-seed replicate | seed=42 complete; seed=43 **4/4 runs done** (codetwice / 4round / sequential / shuffled). Headline 18× / 16.5× isolation ratio (Fig 15) is cross-seed verified. |
 | Frozen training pipeline | `specforge/core/`, `scripts/train_eagle3.py`, `experiments/Aurora-demo1/_run_aurora_core.sh` are frozen for cross-seed reproducibility. |
 
 ## Headline figures
@@ -48,7 +48,6 @@ The full figure index (Figs 1–17 plus seed=43 cross-seed siblings and per-expe
 │   └── flex-v2/                 # idem, FlexAttention arm
 ├── jobs/                        # cluster utility sbatch scripts (flash-attn build, etc.)
 ├── AGENTS.md                    # operational manual (cluster, env, agent rules)
-├── CODEX_REVIEW_PROMPT.md       # prompt for Codex code-review passes
 ├── requirements.txt             # SpecForge env pin
 └── pyproject.toml               # SpecForge package
 ```
@@ -97,7 +96,7 @@ Two upstream-style result lines feed into the paper's central claim but are not 
 
 ## Hardware / cluster notes
 
-All experiments ran on the `hmt03` SLURM cluster (login node `login002`, GPU nodes `gpuh2001`/`gpuh2002`, 8× NVIDIA H200 141GB HBM3e, partition `h200`). GPU nodes have **no external network**; all model/dataset downloads happen on the login node, and sbatch scripts set `HF_HUB_OFFLINE=1` / `HF_DATASETS_OFFLINE=1` / `TRANSFORMERS_OFFLINE=1`. See `AGENTS.md` Part A (§1–§3) for the SLURM headers, NCCL settings, and offline-mode protocol used in every run.
+All experiments ran on the `hmt03` SLURM cluster (login node `login002`, reachable via the SSH alias `gpupcy2`; GPU nodes `gpuh2001`/`gpuh2002`, 8× NVIDIA H200 141GB HBM3e, partition `h200`). GPU nodes have **no external network**; all model/dataset downloads happen on the login node, and sbatch scripts set `HF_HUB_OFFLINE=1` / `HF_DATASETS_OFFLINE=1` / `TRANSFORMERS_OFFLINE=1`. See `AGENTS.md` Part A (§1–§3) for the SLURM headers, NCCL settings, and offline-mode protocol used in every run.
 
 Open-source reviewers reproducing on a different cluster will need to replace the sbatch headers (`#SBATCH --account=hmt03`, partition, node, GPU layout) and the offline-cache priming step. The underlying training pipeline — SpecForge package + `togethercomputer/aurora` online speculator + the vendored SGLang fork pinned by `setup_aurora.sh` — has no `hmt03`-specific dependency and runs on any 8×80GB+ GPU node.
 
@@ -119,4 +118,3 @@ Open-source reviewers reproducing on a different cluster will need to replace th
 - Operational manual (cluster, env, double-git workflow, agent rules): `AGENTS.md`
 - Aurora-demo1 phase log + command history (per-run sbatch + analysis recipes): `experiments/Aurora-demo1/README.md`
 - §5.1 prerequisite matrix + vocab-coverage write-up: `experiments/draft-demo2/README.md`
-- Codex code-review prompt: `CODEX_REVIEW_PROMPT.md`
