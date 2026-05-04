@@ -9,7 +9,7 @@ training-serving 闭环，量化两个待研究的问题：
    draft 能否打过 offline shuffle pretrain 的 static draft？
 
 **新 session 入口**：从下面的"当前进度"表看哪个 Phase 是 🚀 RUNNING / ⏳ pending，
-然后到 "§7 立即下一步" 那节找对应命令。代码 issue → [CODEX_REVIEW_PROMPT.md](CODEX_REVIEW_PROMPT.md)
+然后到 "§7 立即下一步" 那节找对应命令。代码 issue → [CODEX_REVIEW_PROMPT.md](../../CODEX_REVIEW_PROMPT.md)（仓库根）
 让 codex 跑一轮 review 再决定要不要改。
 
 **汇报指南** → §14（"用哪张图、配哪段话、怎么看主图自检"，2026-04-30 更新到 Scylla data-axis 验证 + sequential vs shuffled forgetting 对比为止）。
@@ -200,7 +200,6 @@ merged_train_data.jsonl` —— Aurora 自家的混合数据。我们必须 `exp
 ```
 experiments/Aurora-demo1/
 ├── README.md                      # 本文件（项目入口 + 实验设计 + 分阶段命令）
-├── CODEX_REVIEW_PROMPT.md         # 代码 review prompt（用户手动要 codex review 时才更新）
 ├── setup_aurora.sh                # Phase 0 vendor + env setup
 ├── preflight.sh                   # Phase 0 sanity（5 domain pool + 5 eval）
 ├── train_baseline.sh              # Phase 0.5：takes round1 | round1_2 arg
@@ -1790,7 +1789,7 @@ Phase 1-bis 结论（8-epoch re-bench，job 81366）：
 **§10 已知风险** 列了 1 个仍未确认的问题（**snapshot dump 子目录命名格式**：iter_N /
 step_N / ckpt_N？）。smoke run 第一次成功后能直接看到答案，不阻塞实验启动。
 
-**代码 review** 见 [CODEX_REVIEW_PROMPT.md](CODEX_REVIEW_PROMPT.md)。仅在用户手动要求
+**代码 review** 见 [CODEX_REVIEW_PROMPT.md](../../CODEX_REVIEW_PROMPT.md)（仓库根）。仅在用户手动要求
 做 codex review 时才更新该 prompt 文件，常规进度同步不动它。
 
 > **关于本文件的维护约定**：所有新 Phase 的进度（job 信息、bug 沉淀、命令、findings）
