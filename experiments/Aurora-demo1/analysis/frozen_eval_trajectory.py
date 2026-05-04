@@ -35,8 +35,10 @@ from __future__ import annotations
 
 import argparse
 import csv
+import re
 import sys
 from collections import defaultdict
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -137,36 +139,95 @@ def main() -> int:
     # mtime to the convert-script run time (i.e. AFTER all training segments
     # ended). All ckpts then map to "no segment" → empty summary table.
     #
-    # Heuristic: assign by ckpt-index even-split, since save_interval (trainer
-    # steps) is deterministic and PER_SEGMENT (requests) is constant. Empirically
-    # verified for codetwice (36 ckpts / 6 segs = 6 each) and 4round (120 / 20 = 6
-    # each). NOTE: this is NOT robust — trainer step rate is non-uniform across
-    # domains (math reasoning produces more tokens/req → more trainer steps than
-    # chat). For our specific runs the rate happened to balance out, but a future
-    # run with different domain mix could violate this and mis-label ckpts.
-    #
-    # TODO (paper-reproducibility hardening): replace heuristic with proper
-    # step→time→segment lookup using acc_len_per_step.tsv (trainer log dump
-    # already produced by _run_aurora_core.sh cleanup). Parse iter_<N> step
-    # number, look up timestamp, intersect with timeline.csv segment windows.
+    # Use trainer log step→timestamp lookup (acc_len_per_step.tsv emitted by
+    # _run_aurora_core.sh cleanup), then intersect with traffic_timeline.csv
+    # segment windows. The earlier even-split heuristic (ckpts_per_seg = n_iters
+    # / n_segs) was incorrect: spot-check on 2026-05-05 showed 17% mis-label
+    # rate at segment boundaries on both phase6_codetwice_seed42 (6/36 ckpts)
+    # and phase6_4round_codereuse_seed42 (20/120 ckpts) — last ckpt of each
+    # segment was attributed one segment too early. Timeline-based mapping
+    # fixes this by reading the actual training-step timestamps.
     n_iters = len(iters)
     n_segs = len(segs)
     if n_iters == 0 or n_segs == 0:
         print("FATAL: empty iters or segs", file=sys.stderr)
         return 1
-    ckpts_per_seg = n_iters / n_segs   # may not be integer, use float division below
+
+    # Try to load trainer-log step→unix-timestamp mapping from
+    # results/<run>/acc_len_per_step.tsv (sibling of traffic_timeline.csv).
+    tsv_path = args.timeline_csv.parent / "acc_len_per_step.tsv"
+    step_to_unix: dict[int, float] = {}
+    if tsv_path.exists():
+        ts_pat = re.compile(r"\[(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}),(\d{3})\]")
+        step_pat = re.compile(r"Training: (\d+)step")
+        with tsv_path.open() as f:
+            for line in f:
+                sm = step_pat.search(line)
+                tm = ts_pat.search(line)
+                if sm and tm:
+                    step = int(sm.group(1))
+                    if step in step_to_unix:
+                        continue  # keep first occurrence per step (DP duplicates)
+                    dt = datetime.strptime(
+                        f"{tm.group(1)} {tm.group(2)}", "%Y-%m-%d %H:%M:%S"
+                    )
+                    step_to_unix[step] = dt.timestamp()
+
     seg_of_iter: dict[int, int] = {}
-    for ckpt_idx, it in enumerate(iters):
-        seg_i = min(int(ckpt_idx // ckpts_per_seg) if ckpts_per_seg >= 1
-                    else int(ckpt_idx * n_segs / n_iters), n_segs - 1)
-        seg_of_iter[it] = seg_i
-    print(f"  ckpt→segment mapping: {n_iters} ckpts / {n_segs} segs "
-          f"= {ckpts_per_seg:.1f} ckpts/seg", file=sys.stderr)
-    if n_iters % n_segs != 0:
-        print(f"  WARNING: ckpt count not evenly divisible by segment count — "
-              f"even-split heuristic is approximate. Spot-check ckpt→segment "
-              f"labels against trainer log before publishing results.",
-              file=sys.stderr)
+    fallback_count = 0
+    if step_to_unix:
+        for it in iters:
+            ts = step_to_unix.get(it)
+            if ts is None:
+                # Step missing from trainer log → fall back to even-split for this ckpt
+                fallback_count += 1
+                ckpt_idx = iters.index(it)
+                ckpts_per_seg = n_iters / n_segs
+                seg_of_iter[it] = min(
+                    int(ckpt_idx // ckpts_per_seg) if ckpts_per_seg >= 1
+                    else int(ckpt_idx * n_segs / n_iters),
+                    n_segs - 1,
+                )
+                continue
+            # Find segment window containing this timestamp
+            label = None
+            for s in segs:
+                if s["start_unix"] <= ts <= s["end_unix"]:
+                    label = s["seg_idx"]
+                    break
+            if label is None:
+                # In an inter-segment gap (rare; cleanup between segments)
+                # → snap to preceding segment
+                for s in segs:
+                    if ts < s["start_unix"]:
+                        label = max(0, s["seg_idx"] - 1)
+                        break
+                else:
+                    label = segs[-1]["seg_idx"]
+            seg_of_iter[it] = label
+        print(
+            f"  ckpt→segment mapping: timeline-based via {tsv_path.name} "
+            f"({n_iters - fallback_count}/{n_iters} ckpts mapped by step→time→segment"
+            + (f"; {fallback_count} fell back to even-split)"
+               if fallback_count else ")"),
+            file=sys.stderr,
+        )
+    else:
+        # No trainer log available → even-split fallback (legacy behavior, may mis-label)
+        ckpts_per_seg = n_iters / n_segs
+        for ckpt_idx, it in enumerate(iters):
+            seg_of_iter[it] = min(
+                int(ckpt_idx // ckpts_per_seg) if ckpts_per_seg >= 1
+                else int(ckpt_idx * n_segs / n_iters),
+                n_segs - 1,
+            )
+        print(
+            f"  WARNING: {tsv_path} missing — falling back to even-split "
+            f"({n_iters} ckpts / {n_segs} segs = {ckpts_per_seg:.1f} ckpts/seg). "
+            f"This may mis-label boundary ckpts; re-run cleanup to emit "
+            f"acc_len_per_step.tsv for accurate mapping.",
+            file=sys.stderr,
+        )
 
     # --- write per-ckpt × per-eval CSV ---
     out_csv = args.out_prefix.with_suffix(".csv")
