@@ -1,10 +1,11 @@
 # Paper Outline: Domain-shift Forgetting in Online Speculative Decoding
 
-> **Status (2026-05-03)**：所有 seed=42 训练 + 4 类 traffic-shape 实验 + cross-seed
-> seed=43 验证 done。Paper headline figure (Fig 15) cross-seed ratio 18× (seed=42)
-> / 16.5× (seed=43) 一致，主 claim robust。**所有 AL 数值统一用 trainer 约定**
-> （floor=0，不含 bonus token；frozen-eval 原始 SGLang 值已减 1 转成 trainer 约定）。
-> 师兄 2026-05-02 confirm 走 EMNLP。
+> **Status (2026-05-04)**：所有 seed=42 训练 + 4 类 traffic-shape 实验 done；seed=43
+> cross-seed replicate **3/4 完成**（codetwice / 4round / sequential ✅，shuffled R）。
+> Paper headline figure (Fig 15) cross-seed ratio 18× (seed=42) / 16.5× (seed=43)
+> 一致，主 claim robust。Phase 3 sequential R2−R1 跨 seed Δ = 0.000（**完美 reproducible**）。
+> **所有 AL 数值统一用 trainer 约定**（floor=0，不含 bonus token；frozen-eval 原始
+> SGLang 值已减 1 转成 trainer 约定）。师兄 2026-05-02 confirm 走 EMNLP。
 
 **核心论点（thesis）**：把 EAGLE3 draft 训练从 offline shuffle 推到 online sequential，
 让 draft 跟 inference traffic 实时 finetune，会暴露 **domain-shift forgetting** 这一
@@ -162,6 +163,17 @@ shuffle 的 static draft"——RQ1 的 baseline 对照 + 验证 forgetting 存�
 （R2 普遍超 R1）；同等数据量下 **online sequential 整体不输 offline shuffle**（甚至
 +0.20 AL）。需要更严格实验拆 forgetting / recovery / 段内学习。
 
+**Cross-seed 验证 (seed=43, job 84543, 10h10min)**：
+
+| metric | seed=42 | seed=43 | Δ |
+|---|---:|---:|---:|
+| Mean R1 end AL | 2.131 | 2.131 | 0.000 |
+| Mean R2 end AL | 2.400 | 2.393 | −0.007 |
+| **Mean R2 − R1** | **+0.262** | **+0.262** | **0.000** ✓ |
+
+5/5 domain 都 RETAINED+IMPROVED，per-domain Δ 跨 seed 差 ≤ 0.04（math R1
+3.088/3.073，R2 3.505/3.504）→ Phase 3 sequential 主结论 cross-seed **完美一致**。
+
 ---
 
 ### 5.3 Phase 6 codetwice — back-to-back same-prompt code
@@ -313,13 +325,29 @@ R4 start: 2.09  ┘ +0.18  (saturating)
 - **Fig 17 (`phase6_4round_codereuse_seed42/frozen_eval_trajectory.png`)**: 5 domain
   × 120 ckpt 完整 trajectory
 
-#### 5.4.5 Cross-seed 验证 (seed=43)
+#### 5.4.5 Cross-seed 验证 (seed=43, job 84542, 19h02min)
 
-| metric | seed=42 | seed=43 | Δ |
+**Live-AL re-entry drops (pct_1 binning)** — 5 × 3 cells，跟 seed=42 表对照：
+
+| domain | ΔR1→R2 (s42 / s43) | ΔR2→R3 (s42 / s43) | ΔR3→R4 (s42 / s43) |
 |---|---:|---:|---:|
-| **isolation drop (code R1→R2)** | **+0.388** | **+0.396** | **+0.008** ✓ |
+| math | +0.66 / +0.62 | +0.40 / +0.43 | +0.43 / +0.42 |
+| **code (anchor)** | **+0.39 / +0.40** | **+0.41 / +0.38** | **+0.37 / +0.36** |
+| commonsense | +0.32 / +0.33 | +0.33 / +0.33 | +0.28 / +0.29 |
+| finance | +0.16 / +0.16 | +0.18 / +0.15 | +0.22 / +0.19 |
+| chat | +0.05 / +0.06 | +0.09 / +0.09 | +0.06 / +0.08 |
 
-→ 4round 端 isolation drop cross-seed 一致。
+→ 15/15 cells 跨 seed Δ ≤ 0.04，**4round live-AL drops cross-seed robust**。
+特别 code anchor 三轮跌幅 (0.37-0.41) 跨 seed 几乎完全一致。
+
+**Code anchor start-AL saturation curve** (跨 seed 对照):
+
+| | R1 start | R2 start | R3 start | R4 start |
+|---|---:|---:|---:|---:|
+| seed=42 | 0.81 | 1.61 | 1.91 | 2.09 |
+| seed=43 | 0.82 | 1.60 | 1.93 | 2.09 |
+
+→ 4 轮 saturating curve 完全 reproducible。
 
 ---
 
@@ -427,13 +455,18 @@ R4 start: 2.09  ┘ +0.18  (saturating)
 | 16 | §5.3.2 | `figures/phase6_codetwice_seed42/frozen_eval_trajectory.png` | frozen-eval 5×36 trajectory (codetwice) |
 | 17 | §5.4.4 | `figures/phase6_4round_codereuse_seed42/frozen_eval_trajectory.png` | frozen-eval 5×120 trajectory (4round) |
 
-**Cross-seed seed=43 figures**（in `figures/phase6_codetwice_seed43/` +
-`figures/phase6_4round_codereuse_seed43/`）:
+**Cross-seed seed=43 figures**（在各自 `figures/<run_tag>_seed43/` 目录下）:
 
 | Path | 用途 |
 |---|---|
-| `phase6_codetwice_seed43/al_segment_bins_pct.png` | seed=43 codetwice 6 段 trajectory（cross-seed §5.3.3）|
-| `phase6_4round_codereuse_seed43/al_segment_bins_pct.png` | seed=43 4round 20 段 trajectory（cross-seed §5.4.5）|
+| `phase6_codetwice_seed43/al_segment_bins_{pct,reqs}.png` | codetwice 6 段 trajectory（§5.3.3）|
+| `phase6_anchor_isolation_comparison_seed43.png` | **Fig 15 cross-seed**：codetwice vs 4round isolation drop seed=43 (16.5× ratio vs seed=42 18×)（§5.5）|
+| `phase6_4round_codereuse_seed43/al_segment_bins_{pct,reqs}.png` | 4round 20 段 trajectory（§5.4.5）|
+| `phase6_4round_codereuse_seed43/live_al_round_drops_4round__{pct_1,reqs_1000}.{csv,png}` | 4round 5×3 drops（§5.4.5）|
+| `phase6_4round_codereuse_seed43/live_al_round_progression.png` | 5 domain × {start, end} × 4 round dual binning |
+| `phase6_4round_codereuse_seed43/anchor_start_al_at_multiple_windows.png` | code anchor × 4 window debug |
+| `phase6_4round_codereuse_seed43/start_al_round_progression__{start,delta}.{csv,png}` | 5 domain × 3 window saturating curve |
+| `sequential_seed43/{01-06}*.png` + `summary.txt` | sequential Phase 3 完整 6 figure suite + summary（§5.2 cross-seed table）|
 
 **Tables (paper 必入)**：
 
