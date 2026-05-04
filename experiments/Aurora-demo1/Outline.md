@@ -460,7 +460,7 @@ R1/R2/R3/R4 start AL 数字 + delta 列，比上面的 ASCII 块更精确可引�
 
 **Results**：
 
-> **Source**: `analysis/compare_codetwice_vs_4round_anchor.py --codetwice results/phase6_codetwice_seed42 --4round results/phase6_4round_codereuse_seed42`（吃两个 run 的 `al_segment_bins.csv`，stdout 4×4 表 + 写 Fig 15 PNG）
+> **Source**: `analysis/compare_codetwice_vs_4round_anchor.py --codetwice-csv results/phase6_codetwice_seed42/al_segment_bins.csv --fourround-csv results/phase6_4round_codereuse_seed42/al_segment_bins.csv`（直接传两个 run 的 `al_segment_bins.csv`，stdout 4×4 表 + 写 Fig 15 PNG）
 
 |  | codetwice (back-to-back) | 4round (4-seg gap) | 比值 |
 |---|---:|---:|---:|

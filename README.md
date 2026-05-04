@@ -58,8 +58,8 @@ The full figure index (Figs 1–17 plus seed=43 cross-seed siblings and per-expe
 The full reproduction recipe (sbatch headers, segment configurations, seed sweeps) lives in `experiments/Aurora-demo1/README.md`. The short version:
 
 ```bash
-# 1. Clone and switch to the working branch
-git clone https://github.com/ryanw0608/SpecForge-1.git domain-shift-forgetting
+# 1. Clone this repository and switch to the working branch
+git clone https://github.com/ryanw0608/domain-shift-forgetting.git domain-shift-forgetting
 cd domain-shift-forgetting
 git checkout claude/phase6-experiment-handoff-vhQTe
 

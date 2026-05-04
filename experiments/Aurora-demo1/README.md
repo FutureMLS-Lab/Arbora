@@ -287,15 +287,15 @@ python experiments/Aurora-demo1/analysis/start_al_round_progression_4round.py \
 
 # (4) Fig 15 决定性对比图
 python experiments/Aurora-demo1/analysis/compare_codetwice_vs_4round_anchor.py \
-    --codetwice experiments/Aurora-demo1/results/phase6_codetwice_seed42 \
-    --4round    experiments/Aurora-demo1/results/phase6_4round_codereuse_seed42 \
+    --codetwice-csv experiments/Aurora-demo1/results/phase6_codetwice_seed42/al_segment_bins.csv \
+    --fourround-csv experiments/Aurora-demo1/results/phase6_4round_codereuse_seed42/al_segment_bins.csv \
     --out experiments/Aurora-demo1/figures/phase6_anchor_isolation_comparison.png
 
 # (5) frozen-eval trajectory（bench wave 完成后）
 python experiments/Aurora-demo1/analysis/frozen_eval_trajectory.py \
     --frozen-csv experiments/Aurora-demo1/results/frozen_eval_trajectory_phase6_4round_codereuse.csv \
     --timeline-csv $RUN/traffic_timeline.csv \
-    --out experiments/Aurora-demo1/figures/$(basename $RUN)/frozen_eval_trajectory.png
+    --out-prefix experiments/Aurora-demo1/figures/$(basename $RUN)/frozen_eval_trajectory
 
 # (6) 4round forgetting metrics（occurrence-based round indexing）
 python experiments/Aurora-demo1/analysis/forgetting_metrics_4round.py \

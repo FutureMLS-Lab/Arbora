@@ -32,7 +32,7 @@
 | `experiments/Aurora-demo1/README.md` | phase 跟踪表 + 常用命令 + bug 沉淀（~520 行）| 涉及 Aurora-demo1 跑过什么 / 怎么跑 / 踩过什么坑 |
 | 本文件 §1–§14 | 集群基础设施 + SpecForge 命令 + agent 纪律 | SLURM / sbatch / NCCL / 离线模式 / agent 元规则 |
 | `experiments/draft-demo2/README.md` | 6×5 cross-domain matrix（forgetting paper §5.1 prerequisite） | vocab-coverage / mix_no_math ablation / Outline Fig 1-2 |
-| `README.md`（仓库根） | SpecForge 上游 phase 1-3 历史（flash-v1/v2、flex-v2、draft-demo1） | 仅作 reference，paper 不直接引用 |
+| `README.md`（仓库根） | 仓库级 paper / reproduction 总览：thesis、headline figures、quickstart、SpecForge prereq 背景 | 需要先快速理解仓库全貌、论文定位或复现入口时优先读 |
 | `CODEX_REVIEW_PROMPT.md`（仓库根） | 喂 codex 跑代码 review 时的 prompt | 仅在 user 明确要 codex review 时更新 |
 
 > Outline.md / Aurora-demo1 README.md 数字若不一致——**以 Outline.md 为准**。
