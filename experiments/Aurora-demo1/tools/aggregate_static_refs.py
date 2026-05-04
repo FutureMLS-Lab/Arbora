@@ -42,7 +42,9 @@ def main() -> int:
     args = ap.parse_args()
 
     rows = []
-    cells = sorted(p for p in args.results_dir.iterdir() if p.is_dir() and "__" in p.name)
+    cells = sorted(
+        p for p in args.results_dir.iterdir() if p.is_dir() and "__" in p.name
+    )
     for cell in cells:
         try:
             ckpt, eval_name = cell.name.split("__", 1)
@@ -57,14 +59,16 @@ def main() -> int:
             print(f"WARN: failed to parse {jsonls[-1]}", file=sys.stderr)
             continue
         mean_al, std_al, n = parsed
-        rows.append({
-            "ckpt": ckpt,
-            "eval": eval_name,
-            "AL_mean": round(mean_al, 4),
-            "AL_std": round(std_al, 4),
-            "n_samples": n,
-            "source_jsonl": jsonls[-1],
-        })
+        rows.append(
+            {
+                "ckpt": ckpt,
+                "eval": eval_name,
+                "AL_mean": round(mean_al, 4),
+                "AL_std": round(std_al, 4),
+                "n_samples": n,
+                "source_jsonl": jsonls[-1],
+            }
+        )
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     if not rows:
@@ -77,7 +81,9 @@ def main() -> int:
 
     print(f"Wrote {len(rows)} rows -> {args.out}")
     for r in rows:
-        print(f"  {r['ckpt']:12s}  {r['eval']:12s}  AL={r['AL_mean']:.3f}±{r['AL_std']:.3f}  (n={r['n_samples']})")
+        print(
+            f"  {r['ckpt']:12s}  {r['eval']:12s}  AL={r['AL_mean']:.3f}±{r['AL_std']:.3f}  (n={r['n_samples']})"
+        )
     return 0
 
 

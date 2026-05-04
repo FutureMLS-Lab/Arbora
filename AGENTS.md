@@ -1,11 +1,256 @@
 # AGENTS.md — 集群实验工程与 AI Agent 操作通用手册
 
-本文件分四部分：
+本文件是本仓库面向 AI agent（Claude Code / Codex / Cursor）的 **canonical 文档**。
+**新 session 进来必读 §0**；其它各部分按需查。
 
-- **Part A（§1–§3）**：hmt03 集群上**任何**深度学习项目都通用的基础设施模板（SLURM、conda、CUDA、网络、NCCL、目录约定）。新项目直接复用，不必重写。
-- **Part B（§4–§12）**：以 **SpecForge** (`experiments/draft-demo1/`、`experiments/draft-demo2/`) 为**已落地的具体实例**填充的训练 / bench / 评估命令、事故表和文件速查。所有路径、节点名、参数都是本仓库脚本验证过的真实值。**接入新项目（如 Aurora）时，本部分的命令需要按新项目重写；但目录组织、wave 分发、preflight+smoke 等模式可以照搬**。
-- **Part C（§13）**：AI Agent（Claude Code / Codex / Cursor 等）在本仓库执行多步任务时的元规则。**完全跨项目通用**，新项目接入时一字不改。
-- **Part D（§14）**：新项目接入流程模板 + Aurora 的 onboarding stub。要做的下一步实验在这里追加。
+- **§0**（**Quick start**）：项目边界、双向 git 工作流、Claude 权限分级、SSH 操作手册、当前项目状态、关键文档索引。新 session 起步只看这一节就够开始干活。`§0.1 / §0.2` 是 project-specific（每次接入新项目要更新）；`§0.3–§0.7` 是 cross-project 通用模板（新项目直接复用）。
+- **Part A（§1–§3）**：hmt03 集群基础设施模板（SLURM 头部、conda、CUDA、NCCL、目录约定）。**完全跨项目通用**，新项目直接复用。
+- **Part B（§4–§12）**：以 **SpecForge / Aurora-demo1** 为已落地实例的训练 / bench / 评估 / α_k 命令、事故表、文件速查。**项目特有**——接入新项目时这部分要重写，但目录组织、wave 分发、preflight+smoke 等**模式**可以照搬。Aurora-demo1 自身的 phase 表 + 命令在 `experiments/Aurora-demo1/README.md`，本文件 Part B 主要落 SpecForge draft-demo1/demo2 的命令模板。
+- **Part C（§13）**：AI Agent 操作纪律（长内容走工具参数、子代理收口、retry 换策略等）。**完全跨项目通用，一字不改**。
+- **Part D（§14）**：新项目接入流程模板。
+
+---
+
+# §0 — Quick start （Claude / Codex / Cursor 必读）
+
+## §0.1 当前项目状态  *[PROJECT-SPECIFIC, 2026-05-04]*
+
+- **论文**：Domain-shift Forgetting in Online Speculative Decoding，**EMNLP submission**（投稿目标 2026-05-02 确认）
+- **主实验目录**：`experiments/Aurora-demo1/`
+- **主图（headline）**：`experiments/Aurora-demo1/figures/phase6_anchor_isolation_comparison.png` — codetwice (drop +0.022) vs 4round (drop +0.388) = **18× isolation drop ratio**，cross-seed 16.5×
+- **完成度**：seed=42 全套 ✅；seed=43 cross-seed replicate **3/4** ✅（codetwice / 4round / sequential）；shuffled seed=43 **正在重跑**（job 84833，gpuh2001，~10h 预计）
+- **当前主要工作**：写论文 / 整理 figure 索引 / 等 shuffled seed=43 完了补图 / debug 分析脚本
+- **不要做**：动训练 pipeline 核心逻辑（`specforge/core/`、`scripts/train_eagle3.py`、`_run_aurora_core.sh`）——已冻结，cross-seed reproducibility 靠它们没改。**收尾期不接受"顺便重构"**。
+
+> 本项目 "Aurora" 一词在仓库各处出现时一律指 `togethercomputer/aurora`（online speculator training framework，arXiv:2602.06932）——即本仓库 `experiments/Aurora-demo1/vendor/aurora/` 的 vendor。
+
+## §0.2 关键文档索引  *[PROJECT-SPECIFIC]*
+
+| 文档 | 用途 | 何时读 |
+|---|---|---|
+| `experiments/Aurora-demo1/Outline.md` | paper 大纲 + 量化结果 + 完整 figure 索引 | 关于 paper 论点 / 数字 / 图位置——**真相之源** |
+| `experiments/Aurora-demo1/README.md` | phase 跟踪表 + 常用命令 + bug 沉淀（~520 行）| 涉及 Aurora-demo1 跑过什么 / 怎么跑 / 踩过什么坑 |
+| 本文件 §1–§14 | 集群基础设施 + SpecForge 命令 + agent 纪律 | SLURM / sbatch / NCCL / 离线模式 / agent 元规则 |
+| `experiments/draft-demo2/README.md` | 6×5 cross-domain matrix（forgetting paper §5.1 prerequisite） | vocab-coverage / mix_no_math ablation / Outline Fig 1-2 |
+| `README.md`（仓库根） | 仓库级 paper / reproduction 总览：thesis、headline figures、quickstart、SpecForge prereq 背景 | 需要先快速理解仓库全貌、论文定位或复现入口时优先读 |
+| `CODEX_REVIEW_PROMPT.md`（仓库根） | 喂 codex 跑代码 review 时的 prompt | 仅在 user 明确要 codex review 时更新 |
+
+> Outline.md / Aurora-demo1 README.md 数字若不一致——**以 Outline.md 为准**。
+
+## §0.3 工作流：远程执行 + 本地编辑（双向 git 同步）  *[REUSABLE]*
+
+这是一个**远程执行的研究项目**：本地工作区**不跑任何东西**。
+
+| 端 | 作用 |
+|---|---|
+| **本地（Windows）** | 编辑代码 / 读 markdown / 和 Claude 讨论 / 本地 commit |
+| **远程服务器**（SSH alias `gpupcy2` = `login002`，仓库根 `/data/home/chuyi2024/rw/speculative-decoding/SpecForge`） | 跑训练 / bench / 分析 / 出图，所有依赖、数据、ckpt、log、`vendor/` 都只在这里 |
+| **GitHub branch**（`claude/phase6-experiment-handoff-vhQTe`） | 双向通道：代码本地→服务器，结果服务器→本地 |
+
+**两条同步通道**（双向 git，没有 rsync / scp / 别的）：
+
+```
+代码：    本地编辑 → git commit → git push  ─────►  服务器 git pull → 在那边跑
+结果：    服务器 SSH 跑 viz → git add figures/ + summary.txt → git commit → git push  ─────►  本地 git pull → 看图
+```
+
+**⚠️ 同步循环必须闭环，Claude 自己关**：每次 push 后必须**立刻**走另一端 pull——
+- 本地 push 之后 → **Claude SSH 服务器 `git pull --ff-only`**（不要等 user 提醒）。
+  唯一例外：服务器有 in-flight job 且本次 push 改动了运行中的脚本 / Python 模块——这种
+  情况下先报告给 user 让 ta 决定 pull 时机；纯 docs / requirements / figures commit 不在此列，直接 pull。
+- 服务器 push figures 之后 → 直接告知 user 本地 `git pull`（或者顺手 pull 让 user 见到结果）。
+
+不闭环 = 一边以为同步了，另一边其实没有 → 后面读老版本数字、跑老版本脚本、figure 路径错乱。
+**事故驱动规则**：2026-05-04 多次 user 提醒"服务器还在 N commit behind"，从此 commit-push-pull 当一个原子动作做。
+
+`results/*.csv` / `checkpoints/` / `logs/` / `vendor/` 在 `.gitignore` 里——**永远不进 git**。同步靠 `figures/<run>/*.png` + `figures/<run>/summary.txt`（viz 脚本自己写出来含数字表，所以图 + summary 一起就够）。
+
+**本地 vs 服务器目录差异**：
+
+| 目录 | 本地 | 服务器 |
+|---|---|---|
+| `specforge/` / `scripts/` / `benchmarks/` / `experiments/<exp>/*.{sh,py}` | ✅ 完整 | ✅ 完整 |
+| `experiments/<exp>/figures/` | ✅ tracked | ✅ tracked （结果同步通道）|
+| `experiments/<exp>/{results,checkpoints,logs}/` | ❌ 空 | ✅ gitignored，server-only |
+| `experiments/Aurora-demo1/vendor/aurora/` | ❌ 空 | ✅ `setup_aurora.sh` 在登录节点 clone，pin `AURORA_COMMIT`（当前 `cd7d0de`）。**plain git clone，不是 submodule**——升级 vendor 重跑 setup |
+| `cache/` | ❌ 空 | ✅ HF cache + datasets jsonl + bench_data |
+
+## §0.4 Claude 权限分级  *[REUSABLE]*
+
+| 档 | 类型 | 例子 | 是否需问 |
+|---|---|---|---|
+| 1 | 本地：read / Edit / Write | 改 .py / .md / .sh | **不问，直接做** |
+| 2 | 本地：`git add` / `commit` / **`push`** | 提交本地编辑 | **不问，直接做** |
+| 3 | SSH 只读 | `squeue`、`sacct`、`tail`、`cat`、`ls`、`grep`、`git log/status` | **不问，直接做** |
+| 4 | SSH 跑分析 / 可视化脚本 | `python analysis/*.py`、`scripts/visualize_results.py`、`tools/parse_sglang_log.py`、`tools/ingest_event_log.py` | **不问，直接做** |
+| 5 | SSH 跑只读 .py 工具 | `tools/track_sequential_job.py`、`tools/monitor_aurora_run.py`、`tools/doctor_aurora_demo1.py`（只 print rm 建议不真删） | **不问，直接做** |
+| 6 | SSH 服务器侧 `git add figures/* && git commit && git push` | 提交跑出来的图 | **不问，直接做** |
+| 7 | 跑训练 / bench / `sbatch` / `scancel` / 起后台进程 / 起 `python train_*.py` | 任何会消耗 GPU 时长的事 | ❌ **绝对不做，user 自己来**（即便是 user 临时授权一次，也要先做 §0.5.1 资源检查并把 `--cpus-per-task` / `--mem` 数字明确报给 user 确认）|
+| 8 | 删文件（`rm` / `git rm` / 服务器或本地）| 任何破坏性操作 | ⚠️ **先问 user** |
+
+**Push 策略**：档 2 和档 6 都是 commit-then-push-then-other-side-pull（**3 步原子**）。**绝不只 commit 不 push**，**也绝不只 push 不 pull 另一端**——本地 commit 服务器拉不到等于没改，服务器 commit 本地拉不到看不到图。pull 由 Claude 主动闭环，不等 user 催（详见 §0.3 末尾）。例外：user 明说"先看看不要 push"，或者本次 push 改动可能影响 in-flight 运行 process。
+
+## §0.5 SSH 操作手册  *[REUSABLE，命令实例 PROJECT-SPECIFIC]*
+
+```bash
+# 一进门看 job 状态
+ssh gpupcy2 "squeue -u chuyi2024 -o '%.12i %.30j %.8T %.10M %.10L %.6D %R'"
+ssh gpupcy2 "sacct -u chuyi2024 -X --starttime=now-36hours --format=JobID,JobName%30,State,Elapsed,ExitCode,NodeList | tail -30"
+
+# 一进门看 git 同步状态
+ssh gpupcy2 "cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge && git status -sb && git log --oneline -3"
+
+# 看某个 run 的进度（traffic_timeline_live.csv 是 segment-by-segment 进度）
+ssh gpupcy2 "cat /data/home/chuyi2024/rw/speculative-decoding/SpecForge/experiments/Aurora-demo1/results/<run_tag>/traffic_timeline_live.csv"
+ssh gpupcy2 "tail -60 /data/home/chuyi2024/rw/speculative-decoding/SpecForge/experiments/Aurora-demo1/logs/aurora_<run_tag>_<jobid>.log"
+
+# 跑分析脚本（specforge env，Claude 手跑必须显式 conda activate）
+ssh gpupcy2 'cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge && source /data/home/chuyi2024/miniconda3/etc/profile.d/conda.sh && conda activate specforge && python experiments/Aurora-demo1/analysis/<script>.py <args>'
+
+# 提交 sbatch 前必查节点资源（详见 §0.5.1）
+ssh gpupcy2 "bash /data/home/chuyi2024/rw/speculative-decoding/gpustat.sh"
+
+# 提交服务器侧跑出来的 figure（注意 results/ 是 gitignored，只 add figures/）
+ssh gpupcy2 "cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge && git add experiments/<exp>/figures/<run_tag>/ && git commit -m 'figs(<run_tag>): ...' && git push"
+```
+
+跑长命令（>2 分钟）时给 Bash 工具显式传 `timeout`（最大 600000 ms），或者用 `nohup ... &` + `tail -f` 模式。
+
+### §0.5.1 提交 sbatch 前必查可用资源  *[REUSABLE 模板，节点名 PROJECT-SPECIFIC]*
+
+GPU 节点（`gpuh2001` / `gpuh2002`）有时被其他 user co-tenant：他们的 job 不占 GPU 但占 CPU / RAM。**直接抄默认 `--cpus-per-task=192 --mem=1900G` 会被 SLURM 拒绝**（资源不足→无限 PD），或者抢走 co-tenant 资源造成事故。
+
+**Pre-sbatch 检查流程（任何 sbatch 前都跑）**：
+
+```bash
+ssh gpupcy2 "bash /data/home/chuyi2024/rw/speculative-decoding/gpustat.sh"
+```
+
+输出含每个节点的 `占用/总计 CPU` 和正在跑的 job 列表。看目标节点（默认 `gpuh2001` / `gpuh2002`）的 CPU 行：
+
+| gpustat 显示 | 含义 | 推荐参数 |
+|---|---|---|
+| `192/192`（满）| 节点 CPU 已全部分配，但 GPU 可能仍空 | 等节点空再投，**不要抢**——SLURM 会无限 PD |
+| `0/192`（全空） | 节点完全空闲 | `--cpus-per-task=192 --mem=1900G` |
+| `120/192`（co-tenant 占了 120c）| 剩 72c | `--cpus-per-task=72 --mem=1200G`（留 700G 给 co-tenant 的 job 不被挤）|
+| `<X>/192`（任意 X > 0）| 一般规则：用 `192-X` core，RAM 按比例（不超过 `1900 × (192-X)/192` 再向下取整到 100G）| 不确定就**问 user**，不要瞎猜 |
+
+**Bench wave 类轻量 job**（`--gres=gpu:8 --cpus-per-task=72 --mem=1200G` 已是常用值，commit `e86255c`）—— 这个组合本身就是为 co-tenant 场景设计的，64-72c / 1000-1200G RAM 不会被挤掉。
+
+**Claude 不主动 sbatch（档 7）**——但若 user 临时授权，必须先把上面的查询跑过、把 `--cpus-per-task` / `--mem` 数字明确报给 user 确认后才提交。**不确定时一律问**。
+
+## §0.6 GPU 节点离线模式（关键约束）  *[REUSABLE]*
+
+GPU 节点（`gpuh2001`/`gpuh2002`）**没有外网**，登录节点（`gpupcy2`/`login002`）有。所以：
+
+- HF / pip / `git clone` 必须在**登录节点**做（`HF_ENDPOINT=https://hf-mirror.com`）
+- sbatch 脚本头里**必须**有 `HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 TRANSFORMERS_OFFLINE=1`
+- 提交 sbatch 前模型 / 数据 cache 必须已经预热到 `~/.cache/huggingface` 或 `./cache/`
+- Claude SSH 默认进的是登录节点；**不要主动 srun 进 GPU 节点**——除非 user 让，且只读
+
+详细 cluster 规则见下方 Part A（§1–§3）。
+
+## §0.7 环境配置  *[REUSABLE 模板，包名 PROJECT-SPECIFIC]*
+
+本仓库**两个独立 conda env**，用错会 `ModuleNotFoundError`。每个 env 一项目一份，避免依赖污染：
+
+| env | 用途 | 创建方式 | 锚定文件 |
+|---|---|---|---|
+| **`specforge`** | SpecForge 主库 / `benchmarks/bench_eagle3.py` / 所有 analysis & 出图脚本 / cluster 上 git / sbatch / squeue / sacct | 手动 pip install（见下方流程）| `pyproject.toml` + `requirements.txt` (pin 锁) |
+| **`aurora`** | Aurora 训练 (`run_aurora_*.sh` 内部 activate) / `vendor/aurora/tools/convert_to_hf.py` 跑 DCP→HF convert | `bash experiments/Aurora-demo1/setup_aurora.sh`（一键登录节点跑） | `experiments/Aurora-demo1/vendor/aurora/{environment.yml, pyproject.toml}`（vendor 上游 pin） |
+
+**判断规则**：脚本入口 import `aurora.*` 或 `_sglang` → `aurora` env；其它 → `specforge` env。
+
+### §0.7.1 SpecForge env 一次性安装（登录节点，需要外网）
+
+```bash
+# 1. 创 env
+conda create -n specforge python=3.11 -y
+conda activate specforge
+
+# 2. PyTorch（NVIDIA CUDA 12.8 wheel）
+pip install torch==2.9.1 torchvision==0.24.1 torchaudio==2.9.1 --index-url https://download.pytorch.org/whl/cu128
+
+# 3. 主依赖（所有 pin 在 requirements.txt）
+pip install -r requirements.txt
+
+# 4. SpecForge 本仓库（不带 deps，避免和 requirements.txt 冲突）
+pip install -v . --no-deps
+
+# 5. 校验
+python scripts/check_deps.py
+
+# 6. （可选）flash-attn — 需 GPU 节点编译，登录节点没 GPU，必须 sbatch
+sbatch jobs/build_flash_attn.sh
+```
+
+### §0.7.2 Aurora env 一次性安装（登录节点）
+
+```bash
+# setup_aurora.sh 自动做：
+#   (a) git clone https://github.com/togethercomputer/aurora.git → vendor/aurora（pin AURORA_COMMIT）
+#   (b) git clone https://github.com/sgl-project/sglang.git → vendor/aurora/_sglang（fork）
+#   (c) conda env create -n aurora -f vendor/aurora/environment.yml（python=3.12 + uv）
+#   (d) uv pip install -e vendor/aurora（dependencies 从 vendor 的 pyproject.toml 取）
+#   (e) HF cache 复用 specforge 已下好的 Qwen3-4B
+bash experiments/Aurora-demo1/setup_aurora.sh
+```
+
+`aurora` env 里 `pip list` 会看到 `aurora==0.0.1` editable install 指向 `vendor/aurora/`——**不要直接 `pip install -r` 任何东西到 aurora env**，所有改动经 `setup_aurora.sh` 走，跨机器才能复现。
+
+### §0.7.3 GPU 节点（无外网）激活模板
+
+```bash
+eval "$(/data/home/chuyi2024/miniconda3/bin/conda shell.bash hook)"
+conda activate specforge       # 或 aurora
+export CUDA_HOME=/usr/local/cuda-12.8
+export PATH=$CUDA_HOME/bin:$PATH
+export HF_HUB_OFFLINE=1
+export HF_DATASETS_OFFLINE=1
+export TRANSFORMERS_OFFLINE=1
+cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
+```
+
+详细 NCCL / 离线 / 端口规则见 Part A §3。
+
+## §0.8 Commit message 约定  *[REUSABLE]*
+
+格式：`<type>(<scope>): <subject>`——subject 用祈使现在时，整行 ≤ 72 chars。
+
+| type | 用途 |
+|---|---|
+| `feat` | 新功能 / 新内容（新实验、新分析脚本、新 figure 套件、新 traffic shape）|
+| `fix` | bug 修复（脚本错误 / 配置错值 / 数据 leak）|
+| `update` | 一般更新 / 补充改动（结果数字 refresh / 状态备注 / 新 cross-seed 数据点 / pin 升级）|
+| `refactor` | 重构不改行为（代码移动 / 重命名 / 提取函数 / 合并 helper）|
+| `docs` | 纯文档（README / Outline / AGENTS.md / 注释）|
+| `style` | 排版 / 格式（不改逻辑：black / ruff fix / 缩进 / 空行）|
+| `test` | 测试相关（新 test / 修 test / 扩 fixture）|
+| `remove` | 删除内容（废弃文件 / 死代码 / 旧 figure / 过时章节）|
+
+`<scope>` 用 module / experiment / file 名（小写，下划线或连字符）；可省。**body**（commit 第一行下空一行后续行）写"为什么这么改"和测试结果，不重复"改了什么"——diff 已经说了。
+
+例（取自本仓库实际 commit）：
+
+- `feat(phase6): cross-seed seed=43 isolation drop figure (16.5× ratio)`
+- `fix(_run_aurora_core): default segment timeout 1800s → 14400s for full PER_SEG=24K`
+- `update(Outline): shuffled seed=43 re-submit note (job 84544 cache-flush race)`
+- `docs(AGENTS): consolidate CLAUDE.md into §0`
+- `refactor(forgetting_metrics_4round): occurrence-based round indexing`
+- `style(analysis): black + ruff on phase6 plotting scripts`
+- `test(parse_sglang_log): add fixture for shuffled-mode log header`
+- `remove(figures/phase4): obsolete extreme-PER_SEG figs (Scylla split out to other paper)`
+
+**额外**：figure-only commit 走 `feat(figs:<run_tag>): ...` 或 `update(figs:<run_tag>): ...`，scope 用 `figs:<run_tag>` 让 git log 一眼看出是 server-side 出图 commit。
+
+## §0.9 与 §13（agent 纪律）的关系  *[REUSABLE]*
+
+§13（Part C）是本仓库**跨项目 canonical 的 agent 纪律**章节，**禁止 paraphrase**到 §0。但有两条要在 §0 强调（因为它们和工作流挂钩）：
+
+- 写完即 commit + **push**（§0.4 档 2/6 把 §13.7 加强成"绝不只 commit 不 push"）
+- ≥ 100 行内容走 `Write` / `Edit` 工具参数提交，不在对话正文流式（§13.1）
+
+其它 6 条（6–8 文件读完要么动手要么派子代理 / retry 换策略 / etc.）见 §13。
 
 ---
 
@@ -25,7 +270,7 @@
 | CPU / Mem | `--cpus-per-task=192`，`--mem=1900G` |
 | Conda 安装位置 | `/data/home/chuyi2024/miniconda3`（项目无关，env 名各项目自定）|
 | CUDA | `/usr/local/cuda-12.8` |
-| 项目根目录约定 | `/data/home/<user>/rw/<sub>/<project>`（SpecForge: `.../speculative-decoding/SpecForge`；Aurora: 见 §14.2 待填）|
+| 项目根目录约定 | `/data/home/<user>/rw/<sub>/<project>`（本项目: `.../speculative-decoding/SpecForge`）|
 
 > **关键差异**：**所有 GPU 节点（`gpuh2001` / `gpuh2002`）都无出网**，访问不到 `hf-mirror.com` 或任何外部 HF 资源；compute 节点上的脚本**必须**全部强制 HF 离线。只有登录节点能联网；模型 / 数据集 / pip 依赖必须先在登录节点上预热好（HF cache / conda env），GPU 节点才能命中。
 
@@ -434,43 +679,26 @@ python experiments/<exp>/analysis/vocab_coverage_matrix.py --alpha-dir results/a
 | 14 | 是否依赖 HF Hub | _填_ | 依赖则需先在登录节点预热 cache，gpuh2002 离线模式才能命中 |
 | 15 | 单 run 经验时长 | _填_ | 用于 `--time` 估算与 sbatch 时长设置 |
 
-### 14.2 Aurora（待接入，stub）
-
-- repo: <https://github.com/microsoft/aurora>
-- 用途：Foundation model for Earth System Forecasting（天气 / 气候建模）
-- 状态：**未接入**——本节是占位 + 接入预案，下一步动手时填实
-
-接入时与 SpecForge 的预期差异（用于提前规划）：
-
-| 维度 | SpecForge | Aurora（预期）|
-|---|---|---|
-| 模型类型 | LLM speculative decoding（draft + target）| Earth System foundation model（端到端预测）|
-| 数据格式 | jsonl 对话（`conversations` schema）| 大概率 NetCDF / Zarr / HDF5（多变量时空网格）|
-| 数据 IO | 文本 tokenize，CPU bound 后变 GPU bound | 多变量大文件 reader，**I/O bound**，可能要 prefetch / async loader 优化 |
-| 评估指标 | accept length / α_k / speedup | RMSE / ACC / CRPS / 时空一致性 / 极端事件命中 |
-| HF 依赖 | 强（target = Qwen3-4B 走 HF cache）| 可能弱或无（Aurora 自己发 checkpoint，不一定走 HF） |
-| 推理时延敏感性 | 高（speculative 加速本身就是目的）| 低（离线推理为主，关注精度与稳定性）|
-| 训练目标 | next-token + soft cross-entropy（teacher distillation）| 大概率 next-step 多变量回归（MSE / huber / weighted CRPS）|
-| 数据集大小级别 | jsonl 50K~120K 行（GB 级）| ERA5 等可达 TB 级，存储与读取策略要重新设计 |
-
-接入时**直接复用**（不需要重写）：
+### 14.2 接入新项目时**直接复用**的部分
 
 - Part A 全部（§1–§3：SLURM 模板 / conda 模板 / NCCL / 离线模式）
 - Part C 全部（§13：AI agent 操作纪律）
+- §0.3–§0.7（双向 git 工作流 / 权限分级 / SSH 手册 / GPU 离线模式 / 环境配置 / commit 规范）
 - "preflight + smoke" 两阶段验证范式（§9 / §11.7）
 - "wave 8 卡分发" 模板（§6）
 - "ckpt 命名按目录排序取最新，不硬编码 step" 原则（§4 / §11.5）
 - SLURM 僵尸 job 修复套路（§10）
 
-接入时**必须重写**（按 Aurora 实际情况）：
+### 14.3 接入新项目时**必须重写**的部分
 
-- §4 目录树（按 Aurora repo 实际结构 + 实验产出物结构）
-- §5 训练命令（按 Aurora 训练入口 + 它的 dataloader / optimizer / scheduler 选项）
-- §6 / §7 评估命令（Aurora 没有 bench_eagle3 / α_k 概念，按它的 forecast & verify 接口写）
-- §10 事故表（去掉 SpecForge 特有：`prompt-only loss=0`、`vocab mapping`、`accept_length≈1`；加 Aurora 特有：可能的 NetCDF 读卡顿、grid resolution mismatch、归一化失配等）
-- §12 关键文件速查（重新指向 Aurora 自己的训练 / 评估 / 数据准备脚本）
+- §0.1（当前项目状态）+ §0.2（关键文档索引）
+- §4 目录树（按新项目 repo 结构 + 实验产出物结构）
+- §5 训练命令（按新项目训练入口 + 必填参数）
+- §6 / §7 评估命令（按新项目 evaluation harness）
+- §10 事故表（清空旧条目，跑出来再回填）
+- §12 关键文件速查（重新指向新项目自己的脚本）
 
-### 14.3 推荐落地步骤（Aurora 或任何新项目）
+### 14.4 推荐落地步骤（任何新项目）
 
 1. **复制 AGENTS.md 到新项目 repo 根**，把 `# AGENTS.md ...` 标题留作通用名，不要换成项目专名（这样跨项目可以 diff 同步 Part A/C）。
 2. **填 §14.1 onboarding 清单**：登录节点上文字落地，未填完不动手。
@@ -479,14 +707,3 @@ python experiments/<exp>/analysis/vocab_coverage_matrix.py --alpha-dir results/a
 5. **全量开跑后 30 分钟内人工检查**：grep loss / metric 看是否非零、是否在合理量级。任何异常立刻 cancel，不要让坏 run 烧 GPU 时长。
 6. **回填 §10 事故表**：每次踩坑写一行进事故表（症状 + 根因 + 修法），避免下次重复踩。
 7. **每次大变更 commit + push**：参照 §13.7（写完即提交）。
-
-### 14.4 Aurora 接入时优先要确认的 3 个问题
-
-下次开 Aurora session 时，先查清楚下面三件事，再动手写脚本：
-
-1. **Aurora 的 checkpoint 是否走 HF Hub？** 若走，登录节点先 `huggingface-cli download` 预热到 `~/.cache/huggingface`；若不走，确认下载脚本在 gpuh2002 上是否可达（多半要在 gpuh2001 / 登录节点先拉好）。
-2. **训练数据有多大、什么格式？** ERA5 全量是 TB 级别，要先确认是用预切片小集合 demo 还是全量；如果是 NetCDF，确认 `xarray` / `netCDF4` / `zarr` 是否在 conda env 里、能否多 worker 读。
-3. **Aurora 自带的 evaluation harness 长什么样？** 看 repo 里是否有官方 evaluation 脚本（类似 SpecForge 的 `bench_eagle3.py`），优先用官方再 wrap，不要自己造轮子。
-
-确认完这三个后，§14.1 清单的 15 项基本能填齐，可以正式动手。
-

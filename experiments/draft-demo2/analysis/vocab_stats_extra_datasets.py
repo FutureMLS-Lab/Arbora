@@ -14,7 +14,6 @@ from pathlib import Path
 
 from transformers import AutoTokenizer
 
-
 DEFAULT_KEYWORDS = ("sharegpt", "aurora", "sample", "sampled")
 
 
@@ -69,13 +68,11 @@ def main():
     root = Path(args.dataset_dir)
     kws = tuple(k.lower() for k in args.keywords)
     files = sorted(
-        p for p in root.glob("*.jsonl")
-        if any(k in p.name.lower() for k in kws)
+        p for p in root.glob("*.jsonl") if any(k in p.name.lower() for k in kws)
     )
     if not files:
         raise SystemExit(
-            f"[ERR] no matching jsonl found under {root}; "
-            f"keywords={','.join(kws)}"
+            f"[ERR] no matching jsonl found under {root}; " f"keywords={','.join(kws)}"
         )
 
     tok = AutoTokenizer.from_pretrained(args.tokenizer, use_fast=True)
@@ -97,9 +94,7 @@ def main():
         total = sum(cnt.values())
         top32 = sum(v for _, v in cnt.most_common(32000))
         cov = top32 / total if total else 0.0
-        print(
-            f"{fp.name}\t{n_rows}\t{n_texts}\t{len(cnt)}\t{total}\t{cov:.4%}"
-        )
+        print(f"{fp.name}\t{n_rows}\t{n_texts}\t{len(cnt)}\t{total}\t{cov:.4%}")
 
 
 if __name__ == "__main__":

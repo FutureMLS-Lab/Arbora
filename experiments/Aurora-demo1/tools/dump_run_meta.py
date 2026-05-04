@@ -18,7 +18,9 @@ from pathlib import Path
 
 def cmd(args: list[str], cwd: Path | None = None) -> str:
     try:
-        return subprocess.check_output(args, cwd=cwd, text=True, stderr=subprocess.DEVNULL).strip()
+        return subprocess.check_output(
+            args, cwd=cwd, text=True, stderr=subprocess.DEVNULL
+        ).strip()
     except Exception:
         return ""
 
@@ -40,13 +42,26 @@ def main() -> int:
     ap.add_argument("--eval-jsonl", type=Path, required=True)
     ap.add_argument("--aurora-vendor", type=Path, required=True)
     ap.add_argument("--specforge-root", type=Path, required=True)
-    ap.add_argument("--spec-config", type=int, nargs=4, required=True,
-                    help="(BS, num_steps, topk, num_draft_tokens)")
-    ap.add_argument("--sglang-log", type=Path, default=None,
-                    help="Path to SGLang per-request log (level=2). parse_sglang_log "
-                         "reads this for the live AL trace.")
-    ap.add_argument("--extra", action="append", default=[],
-                    help="Free-form 'key=value' entries appended to meta JSON. May repeat.")
+    ap.add_argument(
+        "--spec-config",
+        type=int,
+        nargs=4,
+        required=True,
+        help="(BS, num_steps, topk, num_draft_tokens)",
+    )
+    ap.add_argument(
+        "--sglang-log",
+        type=Path,
+        default=None,
+        help="Path to SGLang per-request log (level=2). parse_sglang_log "
+        "reads this for the live AL trace.",
+    )
+    ap.add_argument(
+        "--extra",
+        action="append",
+        default=[],
+        help="Free-form 'key=value' entries appended to meta JSON. May repeat.",
+    )
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
 
@@ -61,13 +76,21 @@ def main() -> int:
         "slurm_job_id": os.environ.get("SLURM_JOB_ID", ""),
         "slurm_nodelist": os.environ.get("SLURM_JOB_NODELIST", ""),
         "init_draft_path": str(args.init_draft),
-        "init_draft_resolved": str(args.init_draft.resolve()) if args.init_draft.exists() else "",
+        "init_draft_resolved": (
+            str(args.init_draft.resolve()) if args.init_draft.exists() else ""
+        ),
         "traffic_jsonl": str(args.traffic_jsonl),
         "eval_jsonl": str(args.eval_jsonl),
-        "git_commit_specforge": cmd(["git", "rev-parse", "HEAD"], cwd=args.specforge_root),
-        "git_branch_specforge": cmd(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=args.specforge_root),
+        "git_commit_specforge": cmd(
+            ["git", "rev-parse", "HEAD"], cwd=args.specforge_root
+        ),
+        "git_branch_specforge": cmd(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=args.specforge_root
+        ),
         "git_commit_aurora": cmd(["git", "rev-parse", "HEAD"], cwd=args.aurora_vendor),
-        "git_branch_aurora": cmd(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=args.aurora_vendor),
+        "git_branch_aurora": cmd(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=args.aurora_vendor
+        ),
         "python_version": sys.version,
         "torch_version": pip_version("torch"),
         "sglang_version": pip_version("sglang"),
@@ -85,7 +108,9 @@ def main() -> int:
     }
 
     # Dump merged Aurora YAML if we can find the example dir
-    yaml_path = args.aurora_vendor / "examples" / "qwen3-4b-external-with-draft" / "config.yaml"
+    yaml_path = (
+        args.aurora_vendor / "examples" / "qwen3-4b-external-with-draft" / "config.yaml"
+    )
     if yaml_path.exists():
         meta["aurora_config_yaml"] = yaml_path.read_text()
 

@@ -4,23 +4,26 @@
 #SBATCH --partition=h200
 #SBATCH --nodes=1
 #SBATCH --gres=gpu:8
-#SBATCH --cpus-per-task=192
-#SBATCH --mem=1900G
-#SBATCH --time=08:00:00
+#SBATCH --cpus-per-task=72
+#SBATCH --mem=1200G
+# 20h: 45 waves × ~17 min/wave ≈ 12.8h ETA + ~7h headroom. Per-cell timing
+# measured at 2.56s/it (SGLang EAGLE3 spec dec on Qwen3-4B); wave time
+# bounded by max cell, most waves contain a 400-prompt cs/math cell. See
+# README §7.8.7.b for the cell-timing table.
+#SBATCH --time=20:00:00
 #SBATCH --output=experiments/Aurora-demo1/logs/snapshot_bench_phase6_codetwice_%j.log
 #SBATCH --error=experiments/Aurora-demo1/logs/snapshot_bench_phase6_codetwice_%j.log
 
-# Phase 6 (codetwice): bench AL on every Aurora snapshot from the
-# phase6_codetwice run, on ALL 5 domain evals, 2 reps each, 8-GPU wave parallel.
+# Phase 6 codetwice: snapshot bench wave.
 #
-# Aurora writes ckpts to checkpoints/<run_tag>/checkpoints/<subdir>/.
-# We scan for any subdir containing config.json (Aurora's actual naming
-# pattern, e.g., iter_500/, depends on version).
-#
-# Cell = (run_tag, iter_subdir, eval_domain, rep).
-# At default save_interval=500 + 6 segments × 3000 train steps/seg = 18000
-# total steps → 36 ckpts × 5 evals × 2 reps = 360 cells per run.
-#   8-GPU wave: 360/8 = 45 waves × ~3min = ~2.25h, comfortably within 8h.
+# - Cells = 36 ckpts × 5 eval domains × 2 reps = 360, 8-GPU wave-parallel
+#   (45 waves; wave time = max cell time).
+# - Inputs: iter_xxx/hf/{config.json, model.safetensors} produced by
+#   tools/patch_eagle3_hf.py (DCP→HF, see README §7.8.7.a). Do NOT use
+#   vendor/aurora/tools/convert_to_hf.py — its no-prune mode drops
+#   t2d/d2t and breaks SGLang's vocab-size assertion.
+# - Output: results/frozen_eval_trajectory_phase6_codetwice.csv
+#   (ckpt × eval × rep wide table, ingested by tools/ingest_event_log.py).
 
 set -euo pipefail
 
@@ -66,12 +69,26 @@ for run_dir in "$CKPT_ROOT"/phase6_codetwice_seed*; do
         echo "WARN: $aurora_ckpt_root missing for $run_tag"
         continue
     fi
+    # Fail-fast: every iter_* dir must have hf/ converted (patch_eagle3_hf.py).
+    # Without this, a partial DCP→HF conversion silently produces an incomplete
+    # bench wave and a truncated frozen_eval_trajectory.csv.
+    unconverted=()
+    for iter_dir in "$aurora_ckpt_root"/iter_*; do
+        [[ -d "$iter_dir" ]] || continue
+        [[ -f "$iter_dir/hf/config.json" ]] || unconverted+=("$(basename "$iter_dir")")
+    done
+    if [[ ${#unconverted[@]} -gt 0 ]]; then
+        echo "FATAL: ${#unconverted[@]} ckpt(s) in $run_tag are missing hf/ conversion:" >&2
+        printf '  %s\n' "${unconverted[@]}" >&2
+        echo "Run: python tools/patch_eagle3_hf.py --run-dir $run_dir" >&2
+        exit 1
+    fi
     for iter_dir in "$aurora_ckpt_root"/*; do
-        [[ -d "$iter_dir" && -f "$iter_dir/config.json" ]] || continue
+        [[ -d "$iter_dir" && -f "$iter_dir/hf/config.json" ]] || continue
         iter_name=$(basename "$iter_dir")
         for eval_d in "${EVAL_DOMAINS[@]}"; do
             for rep in 1 2; do
-                CELLS+=("$run_tag|$iter_name|$eval_d|$rep|$iter_dir")
+                CELLS+=("$run_tag|$iter_name|$eval_d|$rep|$iter_dir/hf")
             done
         done
     done

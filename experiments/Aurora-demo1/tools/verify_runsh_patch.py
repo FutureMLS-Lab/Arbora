@@ -13,7 +13,6 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
-
 UPSTREAM_RUNSH = (
     "https://raw.githubusercontent.com/togethercomputer/aurora/main/"
     "examples/qwen3-4b-external-with-draft/run.sh"

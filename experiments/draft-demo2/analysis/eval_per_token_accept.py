@@ -50,10 +50,8 @@ from transformers import AutoTokenizer
 
 from specforge import AutoDraftModelConfig, AutoEagle3DraftModel
 from specforge.distributed import destroy_distributed, init_distributed
-from specforge.modeling.draft.llama3_eagle import prepare_decoder_attention_mask
 from specforge.modeling.target import get_eagle3_target_model
 from specforge.modeling.utils import padding
-
 
 # ---------------------------------------------------------------------------
 # Data
@@ -215,27 +213,27 @@ def ttt_forward(
             past_key_values=None,
             use_cache=True,
         )
-        logits = draft.compute_logits(hidden)                # (1, L, draft_vocab)
-        pred = logits.argmax(dim=-1)                         # (1, L) draft-vocab idx
+        logits = draft.compute_logits(hidden)  # (1, L, draft_vocab)
+        pred = logits.argmax(dim=-1)  # (1, L) draft-vocab idx
 
         # Gold in DRAFT vocab (matches _compute_target_p line 595-597)
-        gold = cur_target[..., draft.t2d].argmax(dim=-1)     # (1, L) draft-vocab idx
+        gold = cur_target[..., draft.t2d].argmax(dim=-1)  # (1, L) draft-vocab idx
         # position_mask = t2d[target.argmax] & loss_mask (trainer convention)
-        target_top = cur_target.argmax(dim=-1)               # (1, L) target-vocab idx
-        in_draft = draft.t2d[target_top]                     # (1, L) bool
-        position_mask = cur_loss_mask.bool() & in_draft      # (1, L) bool
+        target_top = cur_target.argmax(dim=-1)  # (1, L) target-vocab idx
+        in_draft = draft.t2d[target_top]  # (1, L) bool
+        position_mask = cur_loss_mask.bool() & in_draft  # (1, L) bool
 
-        match = (pred == gold) & position_mask               # numerator gate
+        match = (pred == gold) & position_mask  # numerator gate
 
         # --- Trainer denominator: loss_mask.sum() (NOT & in_draft) ---
         correct[k] = int(match.sum().item())
-        total[k]   = int(cur_loss_mask.sum().item())
+        total[k] = int(cur_loss_mask.sum().item())
 
         # cond α_k: denominator is positions still alive (matched every
         # previous step) AND in current loss_mask (trainer-style, no in_draft
         # shrinking). Numerator uses the same `match` gate.
         alive = still_alive & cur_loss_mask.bool()
-        cond_total[k]   = int(alive.sum().item())
+        cond_total[k] = int(alive.sum().item())
         cond_correct[k] = int((match & alive).sum().item())
         still_alive = alive & match
 
@@ -248,7 +246,7 @@ def ttt_forward(
                 # as the next step's input. For positions outside the
                 # loss_mask (prompt / trailing pad) we keep the shifted gold
                 # so embed lookups don't produce junk.
-                pred_target = pred + draft.d2t[pred]          # (1, L) target-vocab idx
+                pred_target = pred + draft.d2t[pred]  # (1, L) target-vocab idx
                 shifted_gold = padding(cur_input_ids, left=False)
                 cur_input_ids = torch.where(
                     cur_loss_mask.bool(), pred_target, shifted_gold
@@ -288,8 +286,8 @@ def measure_alpha_k(target, draft, tokenizer, prompts, max_new_tokens, K, eos_to
         prompt_len = input_ids.shape[1]
         try:
             full_ids = target_greedy(target, input_ids, max_new_tokens, eos_token_id)
-            shift_ids, shift_target, shift_loss_mask, hidden_states = target_eagle3_data(
-                target, full_ids, prompt_len
+            shift_ids, shift_target, shift_loss_mask, hidden_states = (
+                target_eagle3_data(target, full_ids, prompt_len)
             )
         except torch.cuda.OutOfMemoryError:
             torch.cuda.empty_cache()
@@ -303,16 +301,28 @@ def measure_alpha_k(target, draft, tokenizer, prompts, max_new_tokens, K, eos_to
 
         # Teacher-forced: gives uncond α_k + cond_tf α_k
         c, t, cc_tf, ct_tf = ttt_forward(
-            draft, shift_ids, shift_target, lm, hidden_states, K, free_run=False,
+            draft,
+            shift_ids,
+            shift_target,
+            lm,
+            hidden_states,
+            K,
+            free_run=False,
         )
         # Free-run: cond_fr α_k (uncond at step 0 is identical because
         # cur_input_ids hasn't diverged yet; we still reuse c/t from TF above).
         _, _, cc_fr, ct_fr = ttt_forward(
-            draft, shift_ids, shift_target, lm, hidden_states, K, free_run=True,
+            draft,
+            shift_ids,
+            shift_target,
+            lm,
+            hidden_states,
+            K,
+            free_run=True,
         )
         for k in range(K):
-            uncond_match[k]  += c[k]
-            uncond_total[k]  += t[k]
+            uncond_match[k] += c[k]
+            uncond_total[k] += t[k]
             cond_tf_match[k] += cc_tf[k]
             cond_tf_total[k] += ct_tf[k]
             cond_fr_match[k] += cc_fr[k]
@@ -321,9 +331,9 @@ def measure_alpha_k(target, draft, tokenizer, prompts, max_new_tokens, K, eos_to
         total_prompts += 1
         if (pi + 1) % 5 == 0:
             dt = time.time() - t0
-            u0     = uncond_match[0]  / max(uncond_total[0], 1)
-            c0_tf  = cond_tf_match[0] / max(cond_tf_total[0], 1)
-            c0_fr  = cond_fr_match[0] / max(cond_fr_total[0], 1)
+            u0 = uncond_match[0] / max(uncond_total[0], 1)
+            c0_tf = cond_tf_match[0] / max(cond_tf_total[0], 1)
+            c0_fr = cond_fr_match[0] / max(cond_fr_total[0], 1)
             print(
                 f"  [{pi+1}/{len(prompts)}] prompts | "
                 f"positions={uncond_total[0]} | "
@@ -335,7 +345,7 @@ def measure_alpha_k(target, draft, tokenizer, prompts, max_new_tokens, K, eos_to
     def _ratio(match, total):
         return [(match[k] / total[k]) if total[k] else None for k in range(K)]
 
-    alpha_uncond  = _ratio(uncond_match,  uncond_total)
+    alpha_uncond = _ratio(uncond_match, uncond_total)
     alpha_cond_tf = _ratio(cond_tf_match, cond_tf_total)
     alpha_cond_fr = _ratio(cond_fr_match, cond_fr_total)
 
@@ -350,22 +360,22 @@ def measure_alpha_k(target, draft, tokenizer, prompts, max_new_tokens, K, eos_to
         return al
 
     return {
-        "alpha_k_uncond":           alpha_uncond,
-        "alpha_k_cond_tf":          alpha_cond_tf,
+        "alpha_k_uncond": alpha_uncond,
+        "alpha_k_cond_tf": alpha_cond_tf,
         "alpha_k_cond_fr_parallel": alpha_cond_fr,
         # Back-compat: existing analysis scripts read `alpha_k_cond` as the
         # primary cond metric. Keep pointing at the fr_parallel surrogate
         # for continuity, but it is NOT a strict inference-chain cond.
-        "alpha_k_cond":             alpha_cond_fr,
-        "alpha_k_uncond_totals":           uncond_total,
-        "alpha_k_cond_tf_totals":          cond_tf_total,
+        "alpha_k_cond": alpha_cond_fr,
+        "alpha_k_uncond_totals": uncond_total,
+        "alpha_k_cond_tf_totals": cond_tf_total,
         "alpha_k_cond_fr_parallel_totals": cond_fr_total,
-        "theoretical_accept_length_tf":          _theoretical_al(alpha_cond_tf),
+        "theoretical_accept_length_tf": _theoretical_al(alpha_cond_tf),
         "theoretical_accept_length_fr_parallel": _theoretical_al(alpha_cond_fr),
         # Back-compat alias (fr_parallel is the closer surrogate; note the
         # codex caveat that true chain inference may differ due to seq-dim
         # attention pollution; bench AL remains ground truth).
-        "theoretical_accept_length":             _theoretical_al(alpha_cond_fr),
+        "theoretical_accept_length": _theoretical_al(alpha_cond_fr),
         "n_prompts_used": total_prompts,
     }
 
@@ -407,9 +417,7 @@ def main():
         print(f"[load] draft  {args.draft}")
         _ = AutoDraftModelConfig.from_file(os.path.join(args.draft, "config.json"))
         draft = (
-            AutoEagle3DraftModel.from_pretrained(
-                args.draft, torch_dtype=torch.bfloat16
-            )
+            AutoEagle3DraftModel.from_pretrained(args.draft, torch_dtype=torch.bfloat16)
             .cuda()
             .eval()
         )
@@ -422,7 +430,10 @@ def main():
         print(f"[data] loaded {len(prompts)} prompts from {args.eval_jsonl}")
 
         result = measure_alpha_k(
-            target, draft, tokenizer, prompts,
+            target,
+            draft,
+            tokenizer,
+            prompts,
             max_new_tokens=args.max_new_tokens,
             K=args.ttt_length,
             eos_token_id=eos_id,
@@ -450,10 +461,20 @@ def main():
         with open(args.out, "w") as f:
             json.dump(result, f, indent=2)
         print(f"[out] wrote {args.out}")
-        print(json.dumps({k: result[k] for k in (
-            "alpha_k_uncond", "alpha_k_cond",
-            "theoretical_accept_length", "n_prompts_used",
-        )}, indent=2))
+        print(
+            json.dumps(
+                {
+                    k: result[k]
+                    for k in (
+                        "alpha_k_uncond",
+                        "alpha_k_cond",
+                        "theoretical_accept_length",
+                        "n_prompts_used",
+                    )
+                },
+                indent=2,
+            )
+        )
     finally:
         destroy_distributed()
 

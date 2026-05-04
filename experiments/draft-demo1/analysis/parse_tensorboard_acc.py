@@ -14,10 +14,10 @@ import sys
 from pathlib import Path
 
 import matplotlib
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import matplotlib.ticker as ticker
-import numpy as np
 
 try:
     from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
@@ -105,7 +105,7 @@ def print_table(data):
     epochs_steps = sorted(epochs_steps)
 
     # Show every few steps (not all)
-    show_steps = epochs_steps[::max(1, len(epochs_steps) // 10)]
+    show_steps = epochs_steps[:: max(1, len(epochs_steps) // 10)]
     if epochs_steps[-1] not in show_steps:
         show_steps.append(epochs_steps[-1])
 
@@ -113,7 +113,7 @@ def print_table(data):
     for pos in positions:
         header2 += f" {f'acc_{pos}':>8}"
     print(header2)
-    print(f"  {'-'*8}" + (" " + "-"*8) * len(positions))
+    print(f"  {'-'*8}" + (" " + "-" * 8) * len(positions))
 
     for step in show_steps:
         row = f"  {step:>8}"
@@ -137,16 +137,26 @@ def plot_per_position_curves(data, fig_dir):
         return
 
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(16, 7))
-    fig.suptitle("Draft Model Per-Token Acceptance Rate (from tensorboard)",
-                 fontsize=14, fontweight="bold", y=1.02)
+    fig.suptitle(
+        "Draft Model Per-Token Acceptance Rate (from tensorboard)",
+        fontsize=14,
+        fontweight="bold",
+        y=1.02,
+    )
 
     # Plot 1: Per-position acc curves over training
     for pos in positions:
         steps = [s for s, _ in data["acc"][pos]]
         vals = [v for _, v in data["acc"][pos]]
         color = COLORS[pos % len(COLORS)]
-        ax1.plot(steps, vals, color=color, linewidth=1.8,
-                 label=f"acc_{pos} (token {pos+1})", alpha=0.9)
+        ax1.plot(
+            steps,
+            vals,
+            color=color,
+            linewidth=1.8,
+            label=f"acc_{pos} (token {pos+1})",
+            alpha=0.9,
+        )
 
     ax1.set_xlabel("Training Step", fontsize=12)
     ax1.set_ylabel("Acceptance Rate", fontsize=12)
@@ -159,11 +169,24 @@ def plot_per_position_curves(data, fig_dir):
     final_accs = [data["acc"][pos][-1][1] for pos in positions]
     x = [pos + 1 for pos in positions]
 
-    bars = ax2.bar(x, final_accs, color=COLORS[:len(x)], alpha=0.85,
-                   edgecolor="black", linewidth=0.5)
+    bars = ax2.bar(
+        x,
+        final_accs,
+        color=COLORS[: len(x)],
+        alpha=0.85,
+        edgecolor="black",
+        linewidth=0.5,
+    )
     for xi, yi in zip(x, final_accs):
-        ax2.text(xi, yi + max(final_accs) * 0.02, f"{yi:.3f}",
-                 ha="center", va="bottom", fontsize=10, fontweight="bold")
+        ax2.text(
+            xi,
+            yi + max(final_accs) * 0.02,
+            f"{yi:.3f}",
+            ha="center",
+            va="bottom",
+            fontsize=10,
+            fontweight="bold",
+        )
 
     ax2.set_xlabel("Token Position", fontsize=12)
     ax2.set_ylabel("Acceptance Rate", fontsize=12)
@@ -183,7 +206,9 @@ def plot_per_position_curves(data, fig_dir):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("log_dir", help="Training output dir containing tensorboard events")
+    parser.add_argument(
+        "log_dir", help="Training output dir containing tensorboard events"
+    )
     parser.add_argument("-o", "--output-dir", default=None)
     args = parser.parse_args()
 

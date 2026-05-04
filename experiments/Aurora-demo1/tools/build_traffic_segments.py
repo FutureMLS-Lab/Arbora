@@ -53,7 +53,11 @@ def deterministic_shuffle_in_place(lines: list[str], key: str) -> None:
 
 
 def slice_pool_with_shuffle(
-    pool: Path, out_dir: Path, segments: int, per_segment: int, domain: str,
+    pool: Path,
+    out_dir: Path,
+    segments: int,
+    per_segment: int,
+    domain: str,
 ) -> tuple[int, list[int], dict[int, list[str]]]:
     """Read entire pool, deterministic-shuffle, write to round{1..N}/<domain>.jsonl.
 
@@ -69,7 +73,8 @@ def slice_pool_with_shuffle(
         return total, [0] * segments, {r: [] for r in range(segments)}
 
     deterministic_shuffle_in_place(
-        all_lines, key=f"aurora-demo1-pool-shuffle-v1-{domain}",
+        all_lines,
+        key=f"aurora-demo1-pool-shuffle-v1-{domain}",
     )
 
     round_lines: dict[int, list[str]] = {r: [] for r in range(segments)}
@@ -86,7 +91,10 @@ def slice_pool_with_shuffle(
 
 
 def write_baseline(
-    out_path: Path, lines_by_domain: dict[str, list[str]], shuf_key: str, force: bool,
+    out_path: Path,
+    lines_by_domain: dict[str, list[str]],
+    shuf_key: str,
+    force: bool,
 ) -> int:
     if out_path.exists() and not force:
         print(f"FATAL: refusing to overwrite {out_path}; use --force.", file=sys.stderr)
@@ -102,8 +110,11 @@ def write_baseline(
 
 
 def write_bootstrap_seed(
-    out_path: Path, round1_lines: dict[str, list[str]], n_per_domain: int,
-    shuf_key: str, force: bool,
+    out_path: Path,
+    round1_lines: dict[str, list[str]],
+    n_per_domain: int,
+    shuf_key: str,
+    force: bool,
 ) -> int:
     if out_path.exists() and not force:
         print(f"FATAL: refusing to overwrite {out_path}; use --force.", file=sys.stderr)
@@ -121,21 +132,33 @@ def write_bootstrap_seed(
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--cache-dir", type=Path, default=Path("cache/dataset"))
-    ap.add_argument("--out-dir", type=Path, default=Path("cache/dataset/aurora_segments"))
+    ap.add_argument(
+        "--out-dir", type=Path, default=Path("cache/dataset/aurora_segments")
+    )
     ap.add_argument("--baseline-out-dir", type=Path, default=Path("cache/dataset"))
     ap.add_argument("--segments", type=int, default=2)
-    ap.add_argument("--per-segment", type=int, default=24000,
-                    help="Samples per (domain, round) segment. Default 24000 leaves "
-                         "a small buffer in the demo2 ~50K pools (the '50k' filename "
-                         "is approximate; chat pool is 49991, others vary slightly). "
-                         "2×24K=48K used, ≥2K buffer per pool.")
+    ap.add_argument(
+        "--per-segment",
+        type=int,
+        default=24000,
+        help="Samples per (domain, round) segment. Default 24000 leaves "
+        "a small buffer in the demo2 ~50K pools (the '50k' filename "
+        "is approximate; chat pool is 49991, others vary slightly). "
+        "2×24K=48K used, ≥2K buffer per pool.",
+    )
     ap.add_argument("--bootstrap-per-domain", type=int, default=200)
     ap.add_argument("--domains", type=str, nargs="*", default=list(DOMAINS))
-    ap.add_argument("--pool-template", type=str,
-                    default="onlinesd_{domain}_50k_with_resp.jsonl",
-                    help="Pool filename template; {domain} substituted in.")
-    ap.add_argument("--force", action="store_true",
-                    help="Overwrite existing outputs (default: fail-fast on conflict)")
+    ap.add_argument(
+        "--pool-template",
+        type=str,
+        default="onlinesd_{domain}_50k_with_resp.jsonl",
+        help="Pool filename template; {domain} substituted in.",
+    )
+    ap.add_argument(
+        "--force",
+        action="store_true",
+        help="Overwrite existing outputs (default: fail-fast on conflict)",
+    )
     args = ap.parse_args()
 
     needed = args.segments * args.per_segment
@@ -145,12 +168,16 @@ def main() -> int:
     for d in args.domains:
         p = args.cache_dir / args.pool_template.format(domain=d)
         if not p.exists():
-            print(f"FATAL: missing pool {p}", file=sys.stderr); return 1
+            print(f"FATAL: missing pool {p}", file=sys.stderr)
+            return 1
         with p.open() as f:
             n = sum(1 for _ in f)
         if n < needed:
-            print(f"FATAL: {p} has {n} samples but need {needed} (= {args.segments}×{args.per_segment})",
-                  file=sys.stderr); return 1
+            print(
+                f"FATAL: {p} has {n} samples but need {needed} (= {args.segments}×{args.per_segment})",
+                file=sys.stderr,
+            )
+            return 1
         pools[d] = (p, n)
         print(f"  {d:12s}  pool={n:>7d}  need={needed:>7d}  ok")
 
@@ -159,15 +186,21 @@ def main() -> int:
     for r in range(1, args.segments + 1):
         for d in args.domains:
             expected_outputs.append(args.out_dir / f"round{r}" / f"{d}.jsonl")
-    expected_outputs.append(args.baseline_out_dir / "aurora_baseline_round1_shuffled.jsonl")
+    expected_outputs.append(
+        args.baseline_out_dir / "aurora_baseline_round1_shuffled.jsonl"
+    )
     if args.segments >= 2:
-        expected_outputs.append(args.baseline_out_dir / "aurora_baseline_round1_2_shuffled.jsonl")
+        expected_outputs.append(
+            args.baseline_out_dir / "aurora_baseline_round1_2_shuffled.jsonl"
+        )
     expected_outputs.append(args.baseline_out_dir / "aurora_bootstrap_seed_1k.jsonl")
 
     existing = [p for p in expected_outputs if p.exists()]
     if existing and not args.force:
-        print("FATAL: refusing to overwrite existing files. Use --force to override:",
-              file=sys.stderr)
+        print(
+            "FATAL: refusing to overwrite existing files. Use --force to override:",
+            file=sys.stderr,
+        )
         for p in existing[:10]:
             print(f"  {p}", file=sys.stderr)
         if len(existing) > 10:
@@ -178,20 +211,31 @@ def main() -> int:
     args.baseline_out_dir.mkdir(parents=True, exist_ok=True)
 
     # ---- 1. Per-segment slicing (with deterministic shuffle per pool) ----
-    round_lines_by_domain: dict[int, dict[str, list[str]]] = {r: {} for r in range(args.segments)}
+    round_lines_by_domain: dict[int, dict[str, list[str]]] = {
+        r: {} for r in range(args.segments)
+    }
     total_segment_samples = 0
     for d, (p, n) in pools.items():
         total_pool, written, round_lines = slice_pool_with_shuffle(
-            p, args.out_dir, args.segments, args.per_segment, d,
+            p,
+            args.out_dir,
+            args.segments,
+            args.per_segment,
+            d,
         )
         for r, w in enumerate(written, 1):
             if w != args.per_segment:
-                print(f"WARN: {d} round{r} got {w} samples (expected {args.per_segment})",
-                      file=sys.stderr)
+                print(
+                    f"WARN: {d} round{r} got {w} samples (expected {args.per_segment})",
+                    file=sys.stderr,
+                )
             total_segment_samples += w
         for r_idx in range(args.segments):
             round_lines_by_domain[r_idx][d] = round_lines[r_idx]
-        print(f"  segments {d}: " + ", ".join(f"r{i+1}={w}" for i, w in enumerate(written)))
+        print(
+            f"  segments {d}: "
+            + ", ".join(f"r{i+1}={w}" for i, w in enumerate(written))
+        )
 
     # ---- 2. Baseline assemblies ----
     n1 = write_baseline(
@@ -200,7 +244,9 @@ def main() -> int:
         shuf_key="aurora-demo1-baseline-round1-v1",
         force=args.force,
     )
-    print(f"  baseline-1 (round1 shuffled): {n1} samples → {args.baseline_out_dir / 'aurora_baseline_round1_shuffled.jsonl'}")
+    print(
+        f"  baseline-1 (round1 shuffled): {n1} samples → {args.baseline_out_dir / 'aurora_baseline_round1_shuffled.jsonl'}"
+    )
 
     if args.segments >= 2:
         merged: dict[str, list[str]] = {d: [] for d in args.domains}
@@ -213,7 +259,9 @@ def main() -> int:
             shuf_key="aurora-demo1-baseline-round1-2-v1",
             force=args.force,
         )
-        print(f"  baseline-2 (round1+round2 shuffled): {n2} samples → {args.baseline_out_dir / 'aurora_baseline_round1_2_shuffled.jsonl'}")
+        print(
+            f"  baseline-2 (round1+round2 shuffled): {n2} samples → {args.baseline_out_dir / 'aurora_baseline_round1_2_shuffled.jsonl'}"
+        )
 
     # ---- 3. Bootstrap seed ----
     nb = write_bootstrap_seed(
@@ -223,10 +271,14 @@ def main() -> int:
         shuf_key="aurora-demo1-bootstrap-seed-v1",
         force=args.force,
     )
-    print(f"  bootstrap seed: {nb} samples ({args.bootstrap_per_domain}/domain) → {args.baseline_out_dir / 'aurora_bootstrap_seed_1k.jsonl'}")
+    print(
+        f"  bootstrap seed: {nb} samples ({args.bootstrap_per_domain}/domain) → {args.baseline_out_dir / 'aurora_bootstrap_seed_1k.jsonl'}"
+    )
 
-    print(f"\nDone. Wrote {total_segment_samples} traffic segment samples + "
-          f"baselines + bootstrap.")
+    print(
+        f"\nDone. Wrote {total_segment_samples} traffic segment samples + "
+        f"baselines + bootstrap."
+    )
     return 0
 
 

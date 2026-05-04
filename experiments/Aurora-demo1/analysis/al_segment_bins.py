@@ -51,45 +51,80 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-import numpy as np
 import matplotlib.pyplot as plt
+import numpy as np
 
 # plot_AL_vs_requests.py lives next to this file; reuse its parsers.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from plot_AL_vs_requests import (  # noqa: E402
     DOMAIN_COLORS,
     PER_SEG_DEFAULT,
-    parse_acc_len_tsv,
     load_segments,
+    parse_acc_len_tsv,
     per_seg_requests_from_timeline,
-    steps_to_cum_requests_ts,
     setup_style,
+    steps_to_cum_requests_ts,
 )
 
 CSV_COLUMNS = [
-    "seg_idx", "segment", "bin_kind", "bin_idx",
-    "bin_start_req", "bin_end_req",
-    "bin_start_pct", "bin_end_pct",
-    "n_steps", "mean_AL", "median_AL", "std_AL", "p10_AL", "p90_AL",
+    "seg_idx",
+    "segment",
+    "bin_kind",
+    "bin_idx",
+    "bin_start_req",
+    "bin_end_req",
+    "bin_start_pct",
+    "bin_end_pct",
+    "n_steps",
+    "mean_AL",
+    "median_AL",
+    "std_AL",
+    "p10_AL",
+    "p90_AL",
 ]
 
 
 def parse_args() -> argparse.Namespace:
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--results-dir", type=Path, required=True,
-                    help="Aurora results dir (must contain acc_len_per_step.tsv + traffic_timeline.csv)")
-    ap.add_argument("--bin-pct", type=float, default=1.0,
-                    help="percentile-bin width in %% of segment length (default 1.0 → 100 bins/seg)")
-    ap.add_argument("--bin-reqs", type=int, default=1000,
-                    help="absolute-reqs bin width (default 1000)")
-    ap.add_argument("--no-pct-bins", action="store_true", help="skip percentile binning")
-    ap.add_argument("--no-reqs-bins", action="store_true", help="skip absolute-reqs binning")
-    ap.add_argument("--out-csv", type=Path, default=None,
-                    help="output CSV (default: <results-dir>/al_segment_bins.csv)")
-    ap.add_argument("--out-plot-prefix", type=Path, default=None,
-                    help="output plot prefix; produces <prefix>_pct.png and <prefix>_reqs.png "
-                         "(default: <results-dir>/figures/al_segment_bins)")
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    ap.add_argument(
+        "--results-dir",
+        type=Path,
+        required=True,
+        help="Aurora results dir (must contain acc_len_per_step.tsv + traffic_timeline.csv)",
+    )
+    ap.add_argument(
+        "--bin-pct",
+        type=float,
+        default=1.0,
+        help="percentile-bin width in %% of segment length (default 1.0 → 100 bins/seg)",
+    )
+    ap.add_argument(
+        "--bin-reqs",
+        type=int,
+        default=1000,
+        help="absolute-reqs bin width (default 1000)",
+    )
+    ap.add_argument(
+        "--no-pct-bins", action="store_true", help="skip percentile binning"
+    )
+    ap.add_argument(
+        "--no-reqs-bins", action="store_true", help="skip absolute-reqs binning"
+    )
+    ap.add_argument(
+        "--out-csv",
+        type=Path,
+        default=None,
+        help="output CSV (default: <results-dir>/al_segment_bins.csv)",
+    )
+    ap.add_argument(
+        "--out-plot-prefix",
+        type=Path,
+        default=None,
+        help="output plot prefix; produces <prefix>_pct.png and <prefix>_reqs.png "
+        "(default: <results-dir>/figures/al_segment_bins)",
+    )
     return ap.parse_args()
 
 
@@ -131,21 +166,23 @@ def compute_bins(
             req_hi = min((b + 1) * bin_width_reqs, per_seg)
             pct_lo = req_lo / per_seg * 100.0
             pct_hi = req_hi / per_seg * 100.0
-            rows.append({
-                "seg_idx": s,
-                "bin_kind": bin_kind,
-                "bin_idx": b,
-                "bin_start_req": req_lo,
-                "bin_end_req": req_hi,
-                "bin_start_pct": pct_lo,
-                "bin_end_pct": pct_hi,
-                "n_steps": int(mask.sum()),
-                "mean_AL": float(vals.mean()),
-                "median_AL": float(np.median(vals)),
-                "std_AL": float(vals.std(ddof=0)) if vals.size > 1 else 0.0,
-                "p10_AL": float(np.quantile(vals, 0.10)),
-                "p90_AL": float(np.quantile(vals, 0.90)),
-            })
+            rows.append(
+                {
+                    "seg_idx": s,
+                    "bin_kind": bin_kind,
+                    "bin_idx": b,
+                    "bin_start_req": req_lo,
+                    "bin_end_req": req_hi,
+                    "bin_start_pct": pct_lo,
+                    "bin_end_pct": pct_hi,
+                    "n_steps": int(mask.sum()),
+                    "mean_AL": float(vals.mean()),
+                    "median_AL": float(np.median(vals)),
+                    "std_AL": float(vals.std(ddof=0)) if vals.size > 1 else 0.0,
+                    "p10_AL": float(np.quantile(vals, 0.10)),
+                    "p90_AL": float(np.quantile(vals, 0.90)),
+                }
+            )
     return rows
 
 
@@ -157,8 +194,17 @@ def write_csv(rows: list[dict], segs: list[tuple], out_path: Path) -> None:
         for r in rows:
             r_full = dict(r)
             r_full["segment"] = segs[r["seg_idx"]][0]
-            for k in ("bin_start_req", "bin_end_req", "bin_start_pct", "bin_end_pct",
-                      "mean_AL", "median_AL", "std_AL", "p10_AL", "p90_AL"):
+            for k in (
+                "bin_start_req",
+                "bin_end_req",
+                "bin_start_pct",
+                "bin_end_pct",
+                "mean_AL",
+                "median_AL",
+                "std_AL",
+                "p10_AL",
+                "p90_AL",
+            ):
                 r_full[k] = f"{r_full[k]:.6f}"
             w.writerow({k: r_full[k] for k in CSV_COLUMNS})
     print(f"  CSV: {out_path}  ({len(rows)} rows)")
@@ -207,15 +253,26 @@ def plot_bins(
         occ = domain_occ_bg[domain]
         domain_occ_bg[domain] += 1
         color = DOMAIN_COLORS.get(domain, "#888888")
-        ax.axvspan(x0, x1, alpha=alpha_steps[min(occ, len(alpha_steps) - 1)],
-                   color=color, zorder=0)
+        ax.axvspan(
+            x0,
+            x1,
+            alpha=alpha_steps[min(occ, len(alpha_steps) - 1)],
+            color=color,
+            zorder=0,
+        )
 
     # --- Raw per-step in light gray (assigned-to-segment steps only) ---
     assigned = seg_idx_arr >= 0
     if assigned.any():
-        ax.plot(cum_req[assigned] / 1000.0, acc_lens[assigned],
-                color="#9aa0a6", linewidth=0.4, alpha=0.55, zorder=2,
-                label="raw per-step")
+        ax.plot(
+            cum_req[assigned] / 1000.0,
+            acc_lens[assigned],
+            color="#9aa0a6",
+            linewidth=0.4,
+            alpha=0.55,
+            zorder=2,
+            label="raw per-step",
+        )
 
     # --- Per-bin mean: one line PER segment, midpoints only ---
     # The line goes through real bin midpoints — no horizontal anchor
@@ -238,17 +295,27 @@ def plot_bins(
         seg_rows = sorted(by_seg.get(s, []), key=lambda r: r["bin_idx"])
         if not seg_rows:
             continue
-        xs_mid = np.array([
-            (s * per_seg + (r["bin_start_req"] + r["bin_end_req"]) / 2.0) / 1000.0
-            for r in seg_rows
-        ])
+        xs_mid = np.array(
+            [
+                (s * per_seg + (r["bin_start_req"] + r["bin_end_req"]) / 2.0) / 1000.0
+                for r in seg_rows
+            ]
+        )
         ys_mid = np.array([r["mean_AL"] for r in seg_rows])
 
         label = f"binned mean ({bin_kind_label})" if not line_label_used else None
         line_label_used = True
         ax.plot(xs_mid, ys_mid, color="#c0392b", linewidth=1.8, zorder=4, label=label)
-        ax.plot(xs_mid, ys_mid, "o", color="#c0392b", markersize=2.6,
-                markerfacecolor="white", markeredgewidth=1.0, zorder=5)
+        ax.plot(
+            xs_mid,
+            ys_mid,
+            "o",
+            color="#c0392b",
+            markersize=2.6,
+            markerfacecolor="white",
+            markeredgewidth=1.0,
+            zorder=5,
+        )
 
     # --- Domain labels at top of each band; show occurrence index when a
     #     domain repeats (codetwice has 2× code; 4round_codereuse has 4×
@@ -258,8 +325,11 @@ def plot_bins(
     #     "commonsense" overflow neighbors. Abbreviate cs/fin so even 1K
     #     bands stay legible without having to rotate.
     DOMAIN_SHORT = {
-        "math": "math", "code": "code",
-        "commonsense": "cs", "finance": "fin", "chat": "chat",
+        "math": "math",
+        "code": "code",
+        "commonsense": "cs",
+        "finance": "fin",
+        "chat": "chat",
     }
     SUP = {0: "", 1: "¹", 2: "²", 3: "³", 4: "⁴", 5: "⁵"}
     domain_total = defaultdict(int)
@@ -269,30 +339,49 @@ def plot_bins(
     for i, (seg_name, _, _) in enumerate(segs):
         domain = seg_name.split("/")[-1]
         domain_seen[domain] += 1
-        sup = SUP.get(domain_seen[domain], f"^{domain_seen[domain]}") if domain_total[domain] > 1 else ""
+        sup = (
+            SUP.get(domain_seen[domain], f"^{domain_seen[domain]}")
+            if domain_total[domain] > 1
+            else ""
+        )
         x_mid = (i + 0.5) * per_seg / 1000.0
         short = DOMAIN_SHORT.get(domain, domain)
-        ax.text(x_mid, ymax * 0.97, f"{short}{sup}",
-                ha="center", va="top", fontsize=9, alpha=0.85,
-                fontweight="bold")
+        ax.text(
+            x_mid,
+            ymax * 0.97,
+            f"{short}{sup}",
+            ha="center",
+            va="top",
+            fontsize=9,
+            alpha=0.85,
+            fontweight="bold",
+        )
 
     # --- Segment boundary dividers ---
     for i in range(1, n_segs):
-        ax.axvline(i * per_seg / 1000.0, color="black", linestyle=":",
-                   alpha=0.30, linewidth=0.7, zorder=1)
+        ax.axvline(
+            i * per_seg / 1000.0,
+            color="black",
+            linestyle=":",
+            alpha=0.30,
+            linewidth=0.7,
+            zorder=1,
+        )
 
     # No explicit baseline axhline. The y-axis bottom IS y=0 (trainer-log
     # floor per README §10.bis); the y-tick at 0 + the canvas bottom edge
     # together convey the floor. An explicit dashed line on TOP of the
     # x-axis spine just looks like "two origins".
     ax.set_xlabel("Requests served by SGLang (K)")
-    ax.set_ylabel("acc_len  (raw per-step + binned mean; floor=0 = random init)")
+    ax.set_ylabel("acc_len  (binned mean; 0 = random init)")
     ax.set_xlim(0, total_K)
     ax.set_ylim(0, ymax)
     # One tick per segment boundary so ticks line up with the shading.
     tick_step = per_seg / 1000.0
     ax.set_xticks(np.arange(0, total_K + tick_step / 2, tick_step))
-    ax.set_xticklabels([f"{t:g}" for t in np.arange(0, total_K + tick_step / 2, tick_step)])
+    ax.set_xticklabels(
+        [f"{t:g}" for t in np.arange(0, total_K + tick_step / 2, tick_step)]
+    )
     ax.set_title(f"AL trajectory across {int(total_K)}K requests — {title_suffix}")
     ax.legend(loc="lower right", fontsize=10)
 
@@ -305,7 +394,10 @@ def plot_bins(
 def main() -> int:
     args = parse_args()
     if args.no_pct_bins and args.no_reqs_bins:
-        print("FATAL: --no-pct-bins and --no-reqs-bins both set — nothing to do", file=sys.stderr)
+        print(
+            "FATAL: --no-pct-bins and --no-reqs-bins both set — nothing to do",
+            file=sys.stderr,
+        )
         return 1
 
     rdir: Path = args.results_dir
@@ -323,9 +415,12 @@ def main() -> int:
         print("FATAL: no acc_len entries parsed from tsv", file=sys.stderr)
         return 1
     if step_ts is None:
-        print("FATAL: per-step tsv lacks parseable timestamps; binning needs them. "
-              "Re-extract with `grep -E 'acc=[0-9.]+, acc_len=[0-9.]+' "
-              "$TLOG | nl > acc_len_per_step.tsv` (no -o flag).", file=sys.stderr)
+        print(
+            "FATAL: per-step tsv lacks parseable timestamps; binning needs them. "
+            "Re-extract with `grep -E 'acc=[0-9.]+, acc_len=[0-9.]+' "
+            "$TLOG | nl > acc_len_per_step.tsv` (no -o flag).",
+            file=sys.stderr,
+        )
         return 1
 
     segs = load_segments(timeline_path)
@@ -340,11 +435,16 @@ def main() -> int:
     # Steps that fall outside any segment are dropped from binning.
     keep = seg_idx >= 0
     if not keep.any():
-        print("FATAL: no steps assigned to any segment; check timeline windows", file=sys.stderr)
+        print(
+            "FATAL: no steps assigned to any segment; check timeline windows",
+            file=sys.stderr,
+        )
         return 1
 
-    print(f"Loaded {len(acc_lens)} steps; {keep.sum()} assigned to {len(segs)} segments. "
-          f"PER_SEGMENT={per_seg}.")
+    print(
+        f"Loaded {len(acc_lens)} steps; {keep.sum()} assigned to {len(segs)} segments. "
+        f"PER_SEGMENT={per_seg}."
+    )
 
     out_csv = args.out_csv or (rdir / "al_segment_bins.csv")
     plot_prefix = args.out_plot_prefix or (rdir / "figures" / "al_segment_bins")
@@ -356,9 +456,13 @@ def main() -> int:
     if not args.no_pct_bins:
         pct_kind = f"pct_{args.bin_pct:g}"
         pct_rows = compute_bins(
-            acc_lens[keep], seg_idx[keep], within_reqs[keep],
-            n_segs=len(segs), per_seg=per_seg,
-            bin_kind=pct_kind, bin_width=args.bin_pct,
+            acc_lens[keep],
+            seg_idx[keep],
+            within_reqs[keep],
+            n_segs=len(segs),
+            per_seg=per_seg,
+            bin_kind=pct_kind,
+            bin_width=args.bin_pct,
         )
         all_rows.extend(pct_rows)
         print(f"  pct bins ({pct_kind}): {len(pct_rows)} rows")
@@ -366,9 +470,13 @@ def main() -> int:
     if not args.no_reqs_bins:
         reqs_kind = f"reqs_{args.bin_reqs}"
         reqs_rows = compute_bins(
-            acc_lens[keep], seg_idx[keep], within_reqs[keep],
-            n_segs=len(segs), per_seg=per_seg,
-            bin_kind=reqs_kind, bin_width=args.bin_reqs,
+            acc_lens[keep],
+            seg_idx[keep],
+            within_reqs[keep],
+            n_segs=len(segs),
+            per_seg=per_seg,
+            bin_kind=reqs_kind,
+            bin_width=args.bin_reqs,
         )
         all_rows.extend(reqs_rows)
         print(f"  reqs bins ({reqs_kind}): {len(reqs_rows)} rows")
@@ -377,16 +485,24 @@ def main() -> int:
 
     if pct_rows:
         plot_bins(
-            pct_rows, segs, per_seg,
-            acc_lens=acc_lens, cum_req=cum_req, seg_idx_arr=seg_idx,
+            pct_rows,
+            segs,
+            per_seg,
+            acc_lens=acc_lens,
+            cum_req=cum_req,
+            seg_idx_arr=seg_idx,
             bin_kind_label=f"pct_{args.bin_pct:g}",
             out_path=plot_prefix.with_name(plot_prefix.name + "_pct.png"),
             title_suffix=f"percentile bins ({args.bin_pct:g}% wide)",
         )
     if reqs_rows:
         plot_bins(
-            reqs_rows, segs, per_seg,
-            acc_lens=acc_lens, cum_req=cum_req, seg_idx_arr=seg_idx,
+            reqs_rows,
+            segs,
+            per_seg,
+            acc_lens=acc_lens,
+            cum_req=cum_req,
+            seg_idx_arr=seg_idx,
             bin_kind_label=f"reqs_{args.bin_reqs}",
             out_path=plot_prefix.with_name(plot_prefix.name + "_reqs.png"),
             title_suffix=f"absolute-reqs bins ({args.bin_reqs} reqs wide)",

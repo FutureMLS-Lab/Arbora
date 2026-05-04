@@ -23,7 +23,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--src", type=Path, default=Path("cache/dataset/aurora_segments"))
-    ap.add_argument("--dst", type=Path, default=Path("cache/dataset/aurora_segments_shuffled"))
+    ap.add_argument(
+        "--dst", type=Path, default=Path("cache/dataset/aurora_segments_shuffled")
+    )
     args = ap.parse_args()
 
     # 1) Read everything
@@ -53,7 +55,7 @@ def main():
         rdir = args.dst / f"round{r}"
         rdir.mkdir(exist_ok=True)
         for dom in DOMAINS:
-            chunk = all_lines[chunk_idx * chunk_size: (chunk_idx + 1) * chunk_size]
+            chunk = all_lines[chunk_idx * chunk_size : (chunk_idx + 1) * chunk_size]
             out = rdir / f"{dom}.jsonl"
             with open(out, "w") as f:
                 f.writelines(chunk)

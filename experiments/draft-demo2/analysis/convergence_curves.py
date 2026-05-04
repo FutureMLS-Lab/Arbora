@@ -21,13 +21,18 @@ import re
 from pathlib import Path
 
 import matplotlib
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-import numpy as np
 
 TRAIN_ORDER = [
-    "chat", "code", "commonsense", "finance", "math",
-    "mixed", "mix_no_math",
+    "chat",
+    "code",
+    "commonsense",
+    "finance",
+    "math",
+    "mixed",
+    "mix_no_math",
 ]
 # bench_all_ckpts.sh BENCH_LIST order:
 EVAL_ORDER = ["chat", "code", "commonsense", "finance", "math"]
@@ -52,8 +57,10 @@ def load_all(results_dir: Path):
             d = json.load(f)
         cfgs = d.get("onlinesd", [])
         if len(cfgs) != len(EVAL_ORDER):
-            print(f"[warn] {p.name}: expected {len(EVAL_ORDER)} onlinesd cfgs, "
-                  f"got {len(cfgs)}; skipping")
+            print(
+                f"[warn] {p.name}: expected {len(EVAL_ORDER)} onlinesd cfgs, "
+                f"got {len(cfgs)}; skipping"
+            )
             continue
         for i, e in enumerate(EVAL_ORDER):
             metrics = cfgs[i].get("metrics", [])
@@ -76,8 +83,14 @@ def effective_train_order(data):
 def plot_curves(data, out_path: Path, train_order=None):
     train_order = train_order or effective_train_order(data)
     nrows, ncols = len(train_order), len(EVAL_ORDER)
-    fig, axes = plt.subplots(nrows, ncols, figsize=(3 * ncols, 2.2 * nrows),
-                             sharex=True, sharey=True, squeeze=False)
+    fig, axes = plt.subplots(
+        nrows,
+        ncols,
+        figsize=(3 * ncols, 2.2 * nrows),
+        sharex=True,
+        sharey=True,
+        squeeze=False,
+    )
     # Fixed y-range over all cells for apples-to-apples comparison
     all_als = [al for series in data.values() for _, al in series]
     if all_als:
@@ -104,9 +117,12 @@ def plot_curves(data, out_path: Path, train_order=None):
                 ax.set_ylabel(t, rotation=0, ha="right", va="center", fontsize=10)
             ax.grid(True, linestyle="--", alpha=0.4)
             ax.tick_params(axis="both", labelsize=8)
-    fig.suptitle("accept_length convergence per (train, eval)\n"
-                 "red = in-domain (diagonal), blue = cross-domain; dotted = baseline 1.0",
-                 y=1.0, fontsize=11)
+    fig.suptitle(
+        "accept_length convergence per (train, eval)\n"
+        "red = in-domain (diagonal), blue = cross-domain; dotted = baseline 1.0",
+        y=1.0,
+        fontsize=11,
+    )
     fig.supxlabel("training step")
     fig.tight_layout()
     fig.savefig(out_path)
@@ -130,8 +146,17 @@ def dump_summary(data, out_path: Path, train_order=None):
     train_order = train_order or effective_train_order(data)
     with out_path.open("w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["train", "eval", "n_ckpts", "final_AL", "peak_AL", "peak_step",
-                    "final_vs_peak_pct"])
+        w.writerow(
+            [
+                "train",
+                "eval",
+                "n_ckpts",
+                "final_AL",
+                "peak_AL",
+                "peak_step",
+                "final_vs_peak_pct",
+            ]
+        )
         for t in train_order:
             for e in EVAL_ORDER:
                 series = data.get((t, e), [])
@@ -140,9 +165,17 @@ def dump_summary(data, out_path: Path, train_order=None):
                 final_al = series[-1][1]
                 peak_step, peak_al = max(series, key=lambda x: x[1])
                 drop = 100 * (final_al - peak_al) / peak_al if peak_al else 0.0
-                w.writerow([t, e, len(series),
-                            f"{final_al:.4f}", f"{peak_al:.4f}", peak_step,
-                            f"{drop:+.2f}"])
+                w.writerow(
+                    [
+                        t,
+                        e,
+                        len(series),
+                        f"{final_al:.4f}",
+                        f"{peak_al:.4f}",
+                        peak_step,
+                        f"{drop:+.2f}",
+                    ]
+                )
 
 
 def main():
@@ -154,7 +187,9 @@ def main():
     results_dir = Path(args.results_dir)
     data = load_all(results_dir)
     n = sum(len(v) for v in data.values())
-    print(f"loaded {n} data points across {len(data)} (train,eval) cells from {results_dir}")
+    print(
+        f"loaded {n} data points across {len(data)} (train,eval) cells from {results_dir}"
+    )
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)

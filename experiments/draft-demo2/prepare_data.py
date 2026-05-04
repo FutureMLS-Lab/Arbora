@@ -32,8 +32,8 @@ from datasets import concatenate_datasets, load_dataset
 
 SEED = 42
 N_TRAIN = 50_000
-N_PER_DOMAIN_MIXED = 10_000           # mixed: 50K / 5 = 10K per domain
-N_PER_DOMAIN_MIX_NO_MATH = 12_500     # mix_no_math: 50K / 4 = 12.5K per domain
+N_PER_DOMAIN_MIXED = 10_000  # mixed: 50K / 5 = 10K per domain
+N_PER_DOMAIN_MIX_NO_MATH = 12_500  # mix_no_math: 50K / 4 = 12.5K per domain
 
 DOMAINS = ["chat", "code", "commonsense", "finance", "math"]
 DOMAINS_NO_MATH = ["chat", "code", "commonsense", "finance"]

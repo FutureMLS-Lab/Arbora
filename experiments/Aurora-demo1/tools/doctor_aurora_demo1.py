@@ -13,7 +13,9 @@ from pathlib import Path
 from typing import Iterable
 
 
-def run(cmd: list[str], cwd: Path, *, check: bool = True) -> subprocess.CompletedProcess[str]:
+def run(
+    cmd: list[str], cwd: Path, *, check: bool = True
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(cmd, cwd=cwd, text=True, capture_output=True, check=check)
 
 
@@ -106,7 +108,9 @@ def main() -> int:
             print(cp.stderr.strip())
 
     banner("2) Python compile check (tools + analysis)")
-    py_files = sorted((exp_dir / "tools").glob("*.py")) + sorted((exp_dir / "analysis").glob("*.py"))
+    py_files = sorted((exp_dir / "tools").glob("*.py")) + sorted(
+        (exp_dir / "analysis").glob("*.py")
+    )
     for py in py_files:
         cp = run(["python", "-m", "py_compile", str(py)], cwd=repo_root, check=False)
         if cp.returncode == 0:

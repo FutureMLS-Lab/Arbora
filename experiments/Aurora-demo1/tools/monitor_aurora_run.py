@@ -31,7 +31,6 @@ import sys
 import time
 from pathlib import Path
 
-
 TERMINAL_PHASES = {"run_done", "fatal", "trainer_exit"}
 
 
@@ -50,10 +49,14 @@ def list_run_dirs(repo_root: Path, mode: str) -> list[Path]:
         cands = list(results.glob("sequential_smoke_seed*_*"))
     else:
         # Any subdir containing traffic_timeline_live.csv is a real run dir.
-        cands = [p for p in results.iterdir()
-                 if p.is_dir() and (p / "traffic_timeline_live.csv").exists()]
-    return sorted(cands, key=lambda p: p.stat().st_mtime if p.exists() else 0,
-                  reverse=True)
+        cands = [
+            p
+            for p in results.iterdir()
+            if p.is_dir() and (p / "traffic_timeline_live.csv").exists()
+        ]
+    return sorted(
+        cands, key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True
+    )
 
 
 def find_run_dir_by_job_id(repo_root: Path, mode: str, job_id: str) -> Path | None:
@@ -70,6 +73,7 @@ def find_run_dir_by_job_id(repo_root: Path, mode: str, job_id: str) -> Path | No
         return cands[0] if cands else None
     # full mode: scan run_meta.json for slurm_job_id match
     import json
+
     for d in list_run_dirs(repo_root, mode):
         meta = d / "run_meta.json"
         if not meta.exists():
@@ -84,7 +88,7 @@ def find_run_dir_by_job_id(repo_root: Path, mode: str, job_id: str) -> Path | No
     logs = repo_root / "experiments" / "Aurora-demo1" / "logs"
     for log in logs.glob(f"aurora_*_{job_id}.log"):
         # strip "aurora_" prefix and "_<jid>.log" suffix
-        run_tag = log.stem[len("aurora_"):-(len(str(job_id)) + 1)]
+        run_tag = log.stem[len("aurora_") : -(len(str(job_id)) + 1)]
         cand = results / run_tag
         if cand.is_dir() and (cand / "traffic_timeline_live.csv").exists():
             return cand
@@ -198,11 +202,15 @@ def main() -> int:
             "settled yet (avoids picking a stale older run dir by mtime)."
         ),
     )
-    ap.add_argument("--mode", default="full", choices=["smoke", "full"],
-                    help="full = any RUN_NAME with traffic_timeline_live.csv "
-                         "(default; covers Phase 3/4 RUN_NAME=sequential/"
-                         "shuffled/phase4_*); smoke = legacy "
-                         "sequential_smoke_seed<S>_<jid> dirs only.")
+    ap.add_argument(
+        "--mode",
+        default="full",
+        choices=["smoke", "full"],
+        help="full = any RUN_NAME with traffic_timeline_live.csv "
+        "(default; covers Phase 3/4 RUN_NAME=sequential/"
+        "shuffled/phase4_*); smoke = legacy "
+        "sequential_smoke_seed<S>_<jid> dirs only.",
+    )
     ap.add_argument(
         "--repo-root",
         default=None,
@@ -216,9 +224,7 @@ def main() -> int:
     )
     args = ap.parse_args()
 
-    repo_root = (
-        Path(args.repo_root).resolve() if args.repo_root else Path.cwd()
-    )
+    repo_root = Path(args.repo_root).resolve() if args.repo_root else Path.cwd()
 
     pick_reason = ""
     if args.run_dir:
