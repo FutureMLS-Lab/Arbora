@@ -1,14 +1,14 @@
 # Paper Outline: Domain-shift Forgetting in Online Speculative Decoding
 
-> **Status (2026-05-04)**：所有 seed=42 训练 + 4 类 traffic-shape 实验 done；seed=43
+> **Status (2026-05-04)**：所有 seed=42 训练 + 4 类 traffic-shape 实验完成；seed=43
 > cross-seed replicate **3/4 完成**（codetwice / 4round / sequential ✅）。shuffled
-> seed=43 首次 (job 84544) 在 seg 6 因 SGLang vendor `scheduler_update_weights_mixin.py:72`
-> `Cache flush failed after updating weights` race 中断，**已重新提交**（同样 sbatch
-> 命令；另见 §5.2 末尾 footnote）。Paper headline figure (Fig 15) cross-seed
-> ratio 18× (seed=42) / 16.5× (seed=43) 一致，主 claim robust。Phase 3 sequential
-> R2−R1 跨 seed Δ = 0.000（**完美 reproducible**）。
+> seed=43 首次提交 (job 84544) 在 seg 6 因 SGLang vendor
+> `scheduler_update_weights_mixin.py:72` `Cache flush failed after updating weights`
+> race 中断，已重新提交（job 84833；详见 §5.2 末尾 footnote）。Paper headline figure
+> (Fig 15) cross-seed ratio 18× (seed=42) / 16.5× (seed=43) 一致，主 claim robust。
+> Phase 3 sequential R2−R1 跨 seed Δ = 0.000（**完美 reproducible**）。
 > **所有 AL 数值统一用 trainer 约定**（floor=0，不含 bonus token；frozen-eval 原始
-> SGLang 值已减 1 转成 trainer 约定）。师兄 2026-05-02 confirm 走 EMNLP。
+> SGLang 值已减 1 转成 trainer 约定）。EMNLP 投稿目标已确认（2026-05-02）。
 
 **核心论点（thesis）**：把 EAGLE3 draft 训练从 offline shuffle 推到 online sequential，
 让 draft 跟 inference traffic 实时 finetune，会暴露 **domain-shift forgetting** 这一
@@ -180,10 +180,24 @@ shuffle 的 static draft"——RQ1 的 baseline 对照 + 验证 forgetting 存�
 > **Cross-seed shuffled (re-running)**：首次 seed=43 shuffled (job 84544) 在第 6 段
 > 因 SGLang vendor weight-update path 的 cache-flush race 中断 (`scheduler_update_weights_mixin.py:72`：
 > `AssertionError: Cache flush failed after updating weights`，`#running-req: 1`)。seed=42
-> 同代码路径下完成无碍，符合 race 特征。**已重新提交**（仍走 `AURORA_SEGMENTS_DIR=cache/dataset/aurora_segments_shuffled`
-> + `RUN_NAME=shuffled` + `sbatch run_aurora_sequential.sh full 43`）。如再次复现，
-> 改走 §5.2 footnote 方案：fall back to "single-seed only (shuffled)" 标注，主 RQ1
-> claim 已由 sequential cross-seed 覆盖。
+> 同代码路径下完成无碍，符合 race condition 特征——`update_weights` 与 in-flight
+> request 的 `cache_flush` 竞争，仅在特定时序下触发。已重新提交 job 84833（同 sbatch：
+> `AURORA_SEGMENTS_DIR=cache/dataset/aurora_segments_shuffled` + `RUN_NAME=shuffled` +
+> `sbatch run_aurora_sequential.sh full 43`）。
+>
+> **Race 修复策略**（job 84833 若再次失败启动）：
+> 1. **Root-cause patch 路线**：在 `vendor/aurora/_sglang/.../scheduler_update_weights_mixin.py`
+>    的 `update_weights` 路径加入 in-flight request drain——更新权重前 await 所有
+>    `running-req` 完成或显式 abort，再执行 `cache_flush`；落地为 `vendor/aurora/_sglang`
+>    fork 的 patch（不动上游 sglang main）。
+> 2. **Trainer-side 同步路线**：在 Aurora trainer callback 端，weight push 前发送
+>    `pause-serving` 信号，等 SGLang ack 后再推；scheduler 端不需改，靠 protocol 协调。
+> 3. **保守 retry 路线**：cache_flush AssertionError 单次不致命，给 scheduler 加一次
+>    bounded retry（间隔 100ms），失败次数累计才 abort segment。
+>
+> 三条路线优先级 1 > 2 > 3。Job 84833 完成则不需要修；失败则按 1 落地，再提交一次
+> seed=43 shuffled。**不接受 "single-seed only" 作为最终方案**——cross-seed 完整覆盖
+> 是 paper 复现性 baseline 要求。
 
 ---
 
