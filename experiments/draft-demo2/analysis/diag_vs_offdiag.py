@@ -13,17 +13,16 @@ import argparse
 from pathlib import Path
 
 import matplotlib
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
-
 from build_matrix import (  # type: ignore
     EVAL_ORDER,
     build_matrix,
     effective_train_order,
     load_results,
 )
-
 
 SPECIALISTS = ["chat", "code", "commonsense", "finance", "math"]
 
@@ -44,8 +43,13 @@ def plot_diag_vs_offdiag(m, train_order, out_path: Path):
     w = 0.35
     fig, ax = plt.subplots(figsize=(9, 5))
     ax.bar(x - w / 2, diag_vals, w, label="diag (in-domain)", color="#2563eb")
-    ax.bar(x + w / 2, offdiag_vals, w, label="mean off-diag (cross-domain)",
-           color="#dc2626")
+    ax.bar(
+        x + w / 2,
+        offdiag_vals,
+        w,
+        label="mean off-diag (cross-domain)",
+        color="#dc2626",
+    )
     for xi, (d, o) in enumerate(zip(diag_vals, offdiag_vals)):
         if not np.isnan(d):
             ax.text(xi - w / 2, d, f"{d:.2f}", ha="center", va="bottom", fontsize=9)
@@ -95,8 +99,15 @@ def plot_asymmetry(m, train_order, out_path: Path):
             v = a[i, j]
             if np.isnan(v):
                 continue
-            ax.text(j, i, f"{v:+.2f}", ha="center", va="center",
-                    color="black" if abs(v) < vmax / 2 else "white", fontsize=9)
+            ax.text(
+                j,
+                i,
+                f"{v:+.2f}",
+                ha="center",
+                va="center",
+                color="black" if abs(v) < vmax / 2 else "white",
+                fontsize=9,
+            )
     fig.colorbar(im, ax=ax, label="Δ accept_length")
     fig.tight_layout()
     fig.savefig(out_path)

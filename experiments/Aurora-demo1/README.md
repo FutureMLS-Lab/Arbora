@@ -1,0 +1,536 @@
+# Aurora-demo1 — Sequential domain shift & online speculator forgetting
+
+复现 Aurora（`togethercomputer/aurora`，arXiv:2602.06932）的 online speculator
+training-serving 闭环，量化 sequential domain shift 下的 forgetting。EMNLP
+submission（投稿目标 2026-05-02 确认）。
+
+**Paper truth source**：`Outline.md`。本 README 主要跟 phase tracking、命令、bug
+沉淀；所有结果数字 / figure 路径 / per-experiment finding 都以 `Outline.md` §5
+为准；冲突时 Outline 胜。
+
+**新 session 入口**：
+1. 读 `AGENTS.md` §0（项目状态、SSH、conda、commit format）
+2. 读 `Outline.md`（paper 结构 + 量化结果）
+3. 看下面"当前进度"表 → 找需要的命令小节
+
+---
+
+## 当前进度（2026-05-05）
+
+| Phase | 状态 | 备注 |
+|---|---|---|
+| 0：setup_aurora.sh + preflight | ✅ | aurora env (py3.12) + `_sglang` fork @ `0f2df937` |
+| 0.5a：build_traffic_segments | ✅ | 10 segments (5 dom × 2 round × 24K) + baselines + 1K bootstrap |
+| 0.5b：两条 baseline pretrain (5 ep) | ✅ | round1: `epoch_4_step_37500` (job 81190, 2h17m) / round1_2: `epoch_4_step_75000` (81189, 4h35m) |
+| 1：static refs bench (2 × 5 = 10 cells) | ✅ | job 81279。round1_2 在 5/5 domain 反低于 round1（详见 §6 Findings） |
+| 0.5b-bis / 1-bis：round1_2 续训 5→8 ep + 重测 | ✅ | jobs 81299 / 81366。仍 4/5 domain 低于 round1 → 主图只画 baseline_round1 |
+| 2：smoke (10 × 1K) | ✅ | 经多轮 startup bug 修复后通过（详见 §5 startup bug 表） |
+| 3a：sequential_seed42 (10 × 24K = 240K) | ✅ | job 81622 / gpuh2001 / 9.58h / R1 2.13, R2 2.40, Δ +0.26 |
+| 3b：shuffled_seed42 | ✅ | job 82186 / gpuh2002 / 10.12h / R1 1.91, R2 2.24, Δ +0.33 |
+| ~~3c：sequential_seed43~~ | ❌ cancel | 算力优先级调整为 Phase 4 |
+| 4a：PER_SEGMENT=1000 (extreme) | 🟦 split-out | job 82678 / 0.80h |
+| 4b：PER_SEGMENT=8000 | 🟦 split-out | job 82679 / 3.72h |
+| 5：cross-PER_SEGMENT Scylla log-linear | 🟦 split-out | 5/5 domain R²≥0.97。**Scylla data-axis 属另一篇 paper，不进 forgetting paper**。Phase 4/5 figures 已存档 |
+| 6 (变体) smoke：codetwice + 4round | ✅ | jobs 83487 / 83488 |
+| 6 (变体) full：codetwice | ✅ | job 83542 / gpuh2001 / 6.0h / 6 段全 exit 0 / 36 ckpts |
+| 6 (变体) full：4round_codereuse | ✅ | job 83541 / gpuh2002 / 18h22min / 20 段全 exit 0 / 120 ckpts |
+| 6 (变体) DCP→HF convert | ✅ | `tools/patch_eagle3_hf.py`（绕开 vendor `convert_to_hf.py` t2d/d2t bug，详见 §4） |
+| 6 (变体) bench wave：codetwice | ✅ | job 83828 / 9h09min / 360 cells |
+| 6 (变体) bench wave：4round | ✅ | job 83989 / 30h+ / 1200 cells |
+| 6 (变体) live-AL + frozen-eval 分析 | ✅ | Outline §5.3-§5.4 全部填完 |
+| **Fig 15 决定性对比图** | ✅ | `figures/phase6_anchor_isolation_comparison.png`：codetwice +0.022 vs 4round +0.388 = **18× ratio** |
+| Cross-seed seed=43 (codetwice + 4round + sequential) | ✅ | jobs 84541 / 84542 / 84543。ratio **16.5×** (vs seed=42 18×)；主 claim cross-seed robust |
+| Cross-seed seed=43 shuffled | ✅ COMPLETED | 首次 (84544) seg 6 因 SGLang cache-flush race 中断；重提 **84833**（gpuh2001，10h23m，10/10 segments exit=0，race 未复发） |
+
+详细数字、figure 路径、per-experiment finding 全部在 `Outline.md` §5。本表只跟踪
+SLURM job 状态。
+
+---
+
+## 1. 实验设计（一图回答两个问题）
+
+ONE Aurora online run（random-init draft + 1K bootstrap + sequential 2-轮 traffic）
+对 TWO offline-shuffle 静态 baseline（120K + 240K，匹配 online 数据曝光量）。
+
+主图：x = request index（0 → 240K），叠：
+- **Live training 曲线**：SGLang per-request log
+- **Frozen-checkpoint eval 横线**：选代表 ckpt × 5 domain
+- **Offline shuffle baseline 横线**：仅 baseline-1 × 5 domain（baseline-2 8 epoch 续训后仍 4/5 domain 低于 baseline-1，作 secondary finding）
+
+### 1.1 控制变量
+
+Aurora trainer 是 "offline dataset dispatch + online callback" 双源训练，
+`dataset.train_data_path` 必须非空：
+
+- **Random-init draft**：`unset DRAFT_MODEL` → trainer 从 `draft_config.json` 现造
+- **Bootstrap seed = `aurora_bootstrap_seed_1k.jsonl`**（1K，几分钟跑完）：仅供
+  trainer 启动时的 offline dispatch 路径
+- **Sequential traffic via SGLang callback**：10 段 × 24K = 240K，按 math → code
+  → commonsense → finance → chat × 2 轮顺序切。round1=`pool[0:24K]`,
+  round2=`pool[24K:48K]`
+
+### 1.2 Baseline 设计
+
+| 参考线 | 数据 | 对应 online 时间点 |
+|---|---|---|
+| baseline_round1（120K shuffled）| round1 五 domain cat'd shuffled | online round 1 末 |
+| baseline_round1_2（240K shuffled）| round1 + round2 全部 cat'd shuffled | online round 2 末 |
+
+baseline-1 在主图上以水平虚线画出。baseline-2 8 epoch 续训后仍未整体超过
+baseline-1 → 仅作 secondary finding（详见 §6）。
+
+### 1.3 硬约束
+
+- **Architecture**：draft_config 用 Aurora 的（hidden=2560, heads=20/4）。demo2 默认
+  32/8 头 ckpt 不能用
+- **Spec config**：(BS=1, num_steps=5, topk=1, num_draft_tokens=6) → bench
+  config-list `"1,5,1,6"`
+- **Traffic data**：`export DATASET=...` 覆盖 Aurora 默认 `merged_train_data.jsonl`，
+  否则实验失效
+- **AL floor=0**：trainer convention（不含 bonus token）；frozen-eval 原始 SGLang
+  值已减 1 转成 trainer 约定（详见 §7）
+
+### 1.4 Conda env
+
+两套 env，用错 `ModuleNotFoundError`。详细见 `AGENTS.md` §0.7。判断规则：脚本入口
+import `aurora.*` / `_sglang` → `aurora` env；其它 → `specforge` env。
+
+| 步骤 | env |
+|---|---|
+| Aurora 训练（脚本内自动 activate） | aurora |
+| `tools/convert_to_hf.py` 或 `tools/patch_eagle3_hf.py`（DCP→HF） | aurora |
+| 所有 analysis / 出图 / `benchmarks/bench_eagle3.py` | specforge |
+| Cluster ad-hoc git/sbatch/squeue | specforge |
+
+---
+
+## 2. 目录结构
+
+```
+experiments/Aurora-demo1/
+├── README.md                     # 本文件（phase 跟踪 + 命令 + bug 沉淀）
+├── Outline.md                    # paper 大纲 + 完整 figure 索引（truth source）
+├── setup_aurora.sh               # Phase 0 vendor + env setup
+├── preflight.sh                  # Phase 0 sanity
+├── train_baseline.sh             # Phase 0.5
+├── static_refs_bench.sh          # Phase 1
+├── _run_aurora_core.sh           # Aurora run 共享 core
+├── run_aurora_sequential.sh      # Phase 2/3 wrapper
+├── run_phase6_codetwice.sh       # Phase 6 codetwice
+├── run_phase6_4round_codereuse.sh# Phase 6 4round
+├── snapshot_bench_wave.sh        # generic bench wave
+├── snapshot_bench_phase6_*.sh    # Phase 6 变体专用 bench wave
+├── tools/
+│   ├── build_traffic_segments.py
+│   ├── parse_sglang_log.py       # SGLang log → live AL CSV
+│   ├── patch_eagle3_hf.py        # DCP → HF（绕开 vendor convert bug，§4）
+│   ├── ingest_event_log.py       # bench wave → frozen_eval_trajectory.csv
+│   ├── monitor_aurora_run.py     # 只读进度监控
+│   ├── doctor_aurora_demo1.py    # 一键体检 + 冗余清理建议
+│   ├── verify_runsh_patch.py     # vendor run.sh patch 验证
+│   └── track_sequential_job.py   # SLURM 视角只读状态检查
+├── analysis/
+│   ├── al_segment_bins.py                  # segment 内 AL 分桶
+│   ├── live_al_round_drops_4round.py       # 4round live-AL drops
+│   ├── start_al_round_progression_4round.py# 5 domain × 3 window × 4 round
+│   ├── compare_codetwice_vs_4round_anchor.py # Fig 15 决定性对比
+│   ├── forgetting_metrics_4round.py        # 4-round occurrence-based metrics
+│   ├── frozen_eval_trajectory.py           # bench wave → trajectory plots
+│   ├── plot_AL_vs_requests.py
+│   ├── plot_phase3_results.py
+│   ├── compare_runs.py
+│   └── sequential_trajectory.py            # 主图 (legacy 2-round)
+├── checkpoints/, results/, figures/, logs/, vendor/aurora/  (gitignored except figures/)
+```
+
+---
+
+## 3. 常用命令速查
+
+### 3.1 进度监控（只读，读 `traffic_timeline_live.csv`）
+
+```bash
+# 直接锁定 jobid（推荐 — 避免选到上一轮残留 dir）
+python experiments/Aurora-demo1/tools/monitor_aurora_run.py --job-id <JOBID> --watch 30
+
+# 或一次性快照
+python experiments/Aurora-demo1/tools/monitor_aurora_run.py --run-dir experiments/Aurora-demo1/results/<run_tag>
+```
+
+`monitor_aurora_run.py` 输出 PHASE / SEGMENTS / HANG?，读 `traffic_timeline_live.csv`
+（在 `_run_aurora_core.sh::run_aurora_core` 第一步就建立）。
+
+### 3.2 一键体检 + 冗余清理建议
+
+```bash
+python experiments/Aurora-demo1/tools/doctor_aurora_demo1.py --repo-root "$(git rev-parse --show-toplevel)"
+```
+
+依次跑：所有 `*.sh` 的 `bash -n`、`tools/`+`analysis/` 全量 `py_compile`、
+`verify_runsh_patch.py`、最后输出建议删除的冗余文件 `rm` 命令（只打印不删）。
+
+### 3.3 跨 run 对比 + 主图（Phase 3）
+
+```bash
+RUN=experiments/Aurora-demo1/results/sequential_seed42
+SGLANG_LOG=$(cat "$RUN/sglang_log_path.txt")
+
+python experiments/Aurora-demo1/tools/parse_sglang_log.py \
+    --log "$SGLANG_LOG" --out "$RUN/live_trace.csv" --fallback-mtime
+
+python experiments/Aurora-demo1/analysis/plot_phase3_results.py "$RUN"
+python experiments/Aurora-demo1/analysis/compare_runs.py \
+    --runs sequential_seed42 shuffled_seed42 \
+    --out experiments/Aurora-demo1/figures/comparison_runs
+```
+
+### 3.4 Phase 6 变体启动
+
+```bash
+# Smoke 验证
+sbatch experiments/Aurora-demo1/run_phase6_codetwice.sh smoke 42
+sbatch experiments/Aurora-demo1/run_phase6_4round_codereuse.sh smoke 42
+
+# Full：codetwice 6 × 24K = 144K req ~6h；4round 20 × 24K = 480K req ~18-30h
+sbatch experiments/Aurora-demo1/run_phase6_codetwice.sh full 42
+sbatch experiments/Aurora-demo1/run_phase6_4round_codereuse.sh full 42
+
+# Cross-seed seed=43（已跑）
+sbatch experiments/Aurora-demo1/run_phase6_codetwice.sh full 43
+sbatch experiments/Aurora-demo1/run_phase6_4round_codereuse.sh full 43
+sbatch experiments/Aurora-demo1/run_aurora_sequential.sh full 43
+AURORA_SEGMENTS_DIR=cache/dataset/aurora_segments_shuffled RUN_NAME=shuffled \
+    sbatch experiments/Aurora-demo1/run_aurora_sequential.sh full 43
+```
+
+TRAFFIC_SEQ：
+
+```
+# phase6_codetwice (6 段)
+round1/math round1/code round1/code round1/commonsense round1/finance round1/chat
+
+# phase6_4round_codereuse (20 段)
+round1/math round1/code round1/commonsense round1/finance round1/chat \
+round2/math round1/code round2/commonsense round2/finance round2/chat \
+round1/math round1/code round1/commonsense round1/finance round1/chat \
+round2/math round1/code round2/commonsense round2/finance round2/chat
+```
+
+所有 code 槽都是 `round1/code` (anchor，4 次 byte-identical)；md5 验证 +
+`--no-shuffle` + `--temperature 0` → byte-identical 输入。
+
+### 3.5 Phase 6 bench wave（DCP → HF → bench → 出图）
+
+**前置：DCP → HF convert**（必须用 `patch_eagle3_hf.py`，**不要**用 vendor
+`convert_to_hf.py` — 详见 §4）：
+
+```bash
+conda activate aurora    # DCP 读 API 在 aurora env
+
+# 单 ckpt（debug）
+python experiments/Aurora-demo1/tools/patch_eagle3_hf.py \
+    --iter-dir experiments/Aurora-demo1/checkpoints/phase6_codetwice_seed42/checkpoints/iter_0000501
+
+# 全量 run（每 ckpt ~20s；36 ckpts ≈ 12 min）。-f 强制重做
+python experiments/Aurora-demo1/tools/patch_eagle3_hf.py \
+    --run-dir experiments/Aurora-demo1/checkpoints/phase6_codetwice_seed42
+```
+
+期望产物：`iter_xxx/hf/{config.json, model.safetensors}`（draft_vocab_size=32000，
+含 t2d/d2t）。**别 pipe 到 `tail`**（buffer 卡住，看着像挂了）。
+
+**Bench wave**（先清旧 failures.log）：
+
+```bash
+rm -f experiments/Aurora-demo1/results/failures.log
+sbatch experiments/Aurora-demo1/snapshot_bench_phase6_codetwice.sh
+sbatch experiments/Aurora-demo1/snapshot_bench_phase6_4round_codereuse.sh
+```
+
+资源/时长：72 cores / 1200G / `--gres=gpu:8`。Wave avg ~17 min（限于 400-prompt
+cell）。实测：codetwice 360 cells / 45 waves = **9h09m** (job 83828) → `--time=20:00:00`
+仍预留宽裕；4round 1200 cells / 150 waves = **30h+** (job 83989) → `--time=60:00:00`。
+
+监控（启动后 ~5min 看 first wave 是否健康）：
+
+```bash
+JOB=<bench job id>
+SBLOG=experiments/Aurora-demo1/logs/snapshot_bench_phase6_codetwice_${JOB}.log
+grep "Wave done" $SBLOG | head -3
+ls -la experiments/Aurora-demo1/results/failures.log 2>/dev/null  # 没文件 = 没 fail
+```
+
+第一 wave 全 fail（failures.log 出现 8 行）→ 立即 `scancel` 不浪费 GPU。
+
+### 3.6 分析 pipeline（live AL + frozen-eval）
+
+```bash
+RUN=experiments/Aurora-demo1/results/phase6_4round_codereuse_seed42
+
+# (1) segment 内分桶（pct + reqs 两套）
+python experiments/Aurora-demo1/analysis/al_segment_bins.py \
+    --results-dir $RUN --bin-pct 1 --bin-reqs 1000 \
+    --out-csv $RUN/al_segment_bins.csv \
+    --out-plot-prefix experiments/Aurora-demo1/figures/$(basename $RUN)/al_segment_bins
+
+# (2) 4round live-AL drops（5 × 3）
+python experiments/Aurora-demo1/analysis/live_al_round_drops_4round.py \
+    --csv $RUN/al_segment_bins.csv \
+    --out-prefix experiments/Aurora-demo1/figures/$(basename $RUN)/live_al_round_drops_4round
+
+# (3) start AL × 4 round saturating
+python experiments/Aurora-demo1/analysis/start_al_round_progression_4round.py \
+    --results-dir $RUN \
+    --out-prefix experiments/Aurora-demo1/figures/$(basename $RUN)/start_al_round_progression
+
+# (4) Fig 15 决定性对比图
+python experiments/Aurora-demo1/analysis/compare_codetwice_vs_4round_anchor.py \
+    --codetwice-csv experiments/Aurora-demo1/results/phase6_codetwice_seed42/al_segment_bins.csv \
+    --fourround-csv experiments/Aurora-demo1/results/phase6_4round_codereuse_seed42/al_segment_bins.csv \
+    --out experiments/Aurora-demo1/figures/phase6_anchor_isolation_comparison.png
+
+# (5) frozen-eval trajectory（bench wave 完成后）
+python experiments/Aurora-demo1/analysis/frozen_eval_trajectory.py \
+    --frozen-csv experiments/Aurora-demo1/results/frozen_eval_trajectory_phase6_4round_codereuse.csv \
+    --timeline-csv $RUN/traffic_timeline.csv \
+    --out-prefix experiments/Aurora-demo1/figures/$(basename $RUN)/frozen_eval_trajectory
+
+# (6) 4round forgetting metrics（occurrence-based round indexing）
+python experiments/Aurora-demo1/analysis/forgetting_metrics_4round.py \
+    --frozen-csv experiments/Aurora-demo1/results/frozen_eval_trajectory_phase6_4round_codereuse.csv \
+    --timeline-csv $RUN/traffic_timeline.csv \
+    --out experiments/Aurora-demo1/figures/$(basename $RUN)/forgetting_metrics_4round.md
+```
+
+### 3.7 Run backup recipe（完成的 run）
+
+```bash
+for RUN in sequential_seed42 shuffled_seed42 phase6_codetwice_seed42 phase6_4round_codereuse_seed42; do
+  TS=$(date +%Y%m%d_%H%M%S)
+  BD=experiments/Aurora-demo1/results/${RUN}_FINAL_$TS
+  SRC=experiments/Aurora-demo1/results/$RUN
+  [[ -d "$SRC" ]] || continue
+  mkdir -p "$BD"
+  cp "$SRC/traffic_timeline.csv" "$BD/"
+  cp "$SRC/run_meta.json"        "$BD/" 2>/dev/null
+  [[ -f "$SRC/acc_len_per_step.tsv" ]] && cp "$SRC/acc_len_per_step.tsv" "$BD/"
+done
+```
+
+`acc_len_per_step.tsv` 由 `_run_aurora_core.sh` cleanup 阶段自动抽（2026-04-30
+起）；`results/<run>/trainer_log_path.txt` 是 trainer log 路径的单一来源。
+
+---
+
+## 4. 命名约定 + 关键 gotchas
+
+### 4.1 RUN_NAME 不要带 `_seed42` 后缀
+
+`_run_aurora_core.sh` 里 `run_tag="${RUN_NAME}_seed${SEED}"` 自动追加 `_seed<S>`。
+**RUN_NAME 不要自带 `_seed42` 后缀**，否则 run_tag 出现 `*_seed42_seed42` 双后缀。
+
+2026-04-29 第一次提 4a/4b 用了 `RUN_NAME=phase4_extreme_seed42` 导致 82678/82679
+两个 run 的 dir 名是 `phase4_*_seed42_seed42`——data 没事，路径丑。修：以后 RUN_NAME
+只写 base（`phase4_extreme`），seed 让脚本自己拼。
+
+### 4.2 DCP → HF：必须用 `patch_eagle3_hf.py`，不能用 vendor `convert_to_hf.py`
+
+Aurora 自带的 `vendor/aurora/tools/convert_to_hf.py` 在 **no-prune 模式**下两个 bug，
+对我们这个 EAGLE3 vocab-pruning（draft_vocab_size=32000，target=151936）训练**不能用**：
+
+1. **drop t2d/d2t**（line 189-190 显式 `continue` 跳过）—— 这俩是 32000-pruned-draft
+   ↔ 151936-target 的双向映射表，SGLang 装载必需
+2. **mis-set draft_vocab_size = vocab_size = 151936**（line 212）—— 应该是 32000
+
+结果：bench wave 起来后所有 cell `AssertionError: self.org_vocab_size=151936 ...
+loaded_weight.shape[output_dim]=32000`。job 83793 烧了 3.4h GPU 才发现。
+
+正解：`tools/patch_eagle3_hf.py` 从 DCP 直接读全部 16 个 key（含 t2d/d2t），strip
+`model_state.model.draft_model.` 前缀，cast bfloat16，写 `draft_vocab_size=32000`
+config。idempotency check 用 safetensors header 看 t2d/d2t 是否已在。
+
+### 4.3 SBATCH log vs trainer log
+
+| 文件 | 内容 | 怎么找 |
+|---|---|---|
+| **SBATCH log** `logs/aurora_<run_tag_base>_<jobid>.log` | orchestration：`[traffic] segment N`, `segment N done` | 按 jobid 拼路径，**别用 glob `_*.log`** |
+| **trainer log** `logs/aurora_<run_tag>_trainer.log` | per-step `acc=X, acc_len=Y` 行 | `cat results/<run>/trainer_log_path.txt` 一锤定音 |
+
+注意 `<run_tag_base>`（`phase6_4round_codereuse`）vs `<run_tag>`
+（`phase6_4round_codereuse_seed42`）不同。变量大小写易混：
+- `LOG_FILE`（全大写，**export**给 patched run.sh）= trainer log 路径
+- `$log_file`（小写 local）= wrapper 自己的 SBATCH log 路径
+
+所有分析脚本只吃 trainer log（`LOG_FILE`），通过 `trainer_log_path.txt` 一锤定音；
+或读 cleanup 阶段抽好的 `acc_len_per_step.tsv`。
+
+### 4.4 Bench script 限制
+
+- **glob 写死**为 `phase6_codetwice_seed*` / `phase6_4round_codereuse_seed*`。改
+  RUN_NAME 后缀（如 `phase6_codetwice_v2`）需同步改 bench 脚本 line 60
+- **`*smoke* continue` fallback**：循环开头的 `case` 兜底跳过 smoke runs
+- **SBATCH 资源**：`72 cores / 1200G / --gres=gpu:8`（commit `e86255c`）。h2002
+  被占时也能在 h2001 落地；老的 `192c/1900G` 单 user 拿不到那么多 core 会无限 PD
+
+### 4.5 `0-match` 的 cleanup 行为
+
+`_run_aurora_core.sh` cleanup 阶段 `grep -E 'acc=...' "$LOG_FILE" | nl > acc_tsv ||
+true` 有 `|| true` 兜底。0-match 结果是空 tsv + stderr WARN，整体 SBATCH job 仍
+exit 0。任何 acc_len 行真的没产生（trainer crash 早期）才 0-match。
+
+---
+
+## 5. 事故记录 / Bug fix table
+
+### 5.1 Aurora run startup（Phase 2 smoke 阶段长串 startup bug）
+
+`_run_aurora_core.sh` 已把这些路径全堵上：
+
+| Job | Symptom | Root cause | Fix |
+|---|---|---|---|
+| 81393 | `8.8.8.8` IP 探测失败 | GPU 节点离线 | LOCAL_IP 改 `hostname -I` 多备选 |
+| 81403/14/15/16 | patch 语法/verify 失败 | sed/python rewrite 漏命中 | `_patch_aurora_runsh` 严格化 + `verify_runsh_patch.py` |
+| 81418 | Ray head 端口落入 worker port 范围 | range 规划错 | Ray worker port range 收窄独立区间 |
+| 81419 | `SCRIPT_DIR/config.yaml` 指错路径 | patched run.sh 放在 cache 下 | patched run.sh 放回 vendor 边上 |
+| 81427 | `LOCAL_IP=127.0.0.1` 与 Ray live IP 不一致 | LOCAL_IP 选错 | 优先选 `172.16.*` / `192.168.*` |
+| 81428 | Qwen3-4B 不完整 cache + Mooncake 缺 conda libstdc++ | repo cache 缺 shard / 子进程拿系统 libstdc++ | 显式 HF snapshot path + `LD_LIBRARY_PATH=$CONDA_PREFIX/lib:...` |
+| 81430 | SGLang bind 34300 失败 | Ray worker 端口占了 SGLang port | `--min-worker-port`/`--max-worker-port` 限 Ray worker range |
+| 81433 | `RAY_WORKER_MIN_PORT=83300` 超 65535 | port_seed 算法错 | `_pick_free_port_range` 收窄到合法区间 |
+| 81434 | callback `/health` 600s 没起来 | 默认 wait 偏小 | `AURORA_CALLBACK_MAX_WAIT`/`AURORA_SGLANG_MAX_WAIT` 可配置（建议 2400s） |
+| 81502 | smoke 通过 | — | 全部 fix 后第一个 smoke 完整跑过 10 段 |
+
+### 5.2 Phase 3 / 6 期间已修的 bug
+
+| # | Bug | Symptom | Fix |
+|---|-----|---------|-----|
+| 1 | Stale artifacts protection | `FATAL: rerun would mix old+new` | 2026-05-01 起 smart auto-FORCE：上次 run 不完整 → 自动 archive；完整完成 → 仍要 `FORCE=1` |
+| 2 | 8h 时限 | run 16h，slurm 8h 默认上限被 kill | `--time=72:00:00`（cluster cap = 3 天） |
+| 3 | `SGLANG_GPUS=4` 误用 | `CUDA error: invalid device ordinal` | `SGLANG_GPUS` 是 `CUDA_VISIBLE_DEVICES` 值，不是数量 |
+| 4 | Per-segment timeout 30 min | full PER_SEG=24K 段长 ~57 min → exit=124。phase6_4round 第一次提交 (83528) 踩此坑 | `_run_aurora_core.sh` 默认改 14400s（commit `e0839a0`） |
+| 5 | Ray dashboard_agent_http 52365 collision | `worker_ports trying to use port 52365` | `_run_aurora_core.sh` patch 跳过含 52365 的 range |
+| 6 | Mooncake 端口被占 | `bind 56210: Address already in use` → mooncake self-shutdown | 重提（不同 jobid → 不同 port_seed） |
+| 7 | trainer step → segment 映射错 | 早期 ~26% 步错归到隔壁 domain | timestamp-based 映射（commit `bf3e698`） |
+| 8 | DP=2 trainer log rank duplicated TSV | 每步两行同时间戳 → fig 01 数据延伸到 2× 步数 | dedupe（commit `018458c`） |
+| 9 | summary.txt path bug | 多 run summary 互相覆盖 | 写到 `figures/<run>/`（commit `ad12974`） |
+| 10 | Bench wave `--time` 估算偏小 | 老注释 "3 min/wave" 基于旧 EVAL_N，实测 ~17 min/wave | codetwice=20h / 4round=60h（详见 §3.5） |
+| 11 | DP=2 vendor convert_to_hf no-prune mode 双 bug | 见 §4.2 | `tools/patch_eagle3_hf.py` |
+| 12 | seed=43 shuffled (84544) seg 6 cache-flush race | SGLang `scheduler_update_weights_mixin.py:72` `AssertionError: Cache flush failed after updating weights`，`update_weights` 与 in-flight request 的 `cache_flush` 竞争 | race 在 retry (84833) 未复发，10/10 segments exit=0；route-1 fork patch 文档化为 fallback（见 §5.2.1） |
+| 13 | Frozen-eval ckpt→seg 映射 even-split heuristic 错 17% | 早期 `frozen_eval_trajectory.py` 按 ckpt index 等分推 segment，trainer step rate 跨 domain 不均 → segment 边界附近 ~17% ckpt 错归 | timeline-based 映射：用 `traffic_timeline.csv` 的 `(start_unix, end_unix)` 与 ckpt mtime 二分定位（commit `e3c6c99`） |
+| 14 | Pre-commit + shebang executable bit | 20 个带 shebang 的脚本未 `chmod +x` → CI hook `check-shebang-scripts-are-executable` 在大 PR 阶段集体报错 | `chmod +x` 全部（commit `8c16d5e`）；lesson：大 PR push 前先 `pre-commit run --all-files`，避免 CI 阶段才发现 |
+
+### 5.2.1 SGLang weight-update cache-flush race — 处理状态
+
+Job 84544 失败模式：seg 6 trainer 推送新权重，SGLang scheduler 调用
+`scheduler_update_weights_mixin.update_weights` → `cache_flush`，但 KV cache 仍持有
+in-flight request（`#running-req: 1`），触发 `AssertionError`。84833 重提（同 commit、
+不同 jobid → 不同 port_seed / 时序窗口）通过，race 未复发——窗口窄、非确定性。
+
+**当前策略**：监测，不主动 patch。复现率经验上低（4/4 cross-seed 中 1 次首发失败、retry 即过）。
+
+**Deferred — 若再次复发**（按优先级 fallback；当前不实施）：route-1 root-cause patch
+（fork `vendor/aurora/_sglang` 在 `update_weights` 前 drain in-flight request）；
+route-2 trainer-side `pause-serving` 协议；route-3 scheduler 端 bounded retry。
+
+### 5.3 已经被否的假设（避免重跑）
+
+- **lr=3e-5 ablation**：lower lr → 学得更慢，**不**改善稳定性。smoke 里看到的"震荡"
+  是正常 stochastic noise。结论：保持 `lr=1e-4`
+- **trainer DP=4（8-GPU full）**：调试期间风险太高，未尝试
+- **revert `13d8c6b`**："从 AL 跌幅检测段边界"实验性改动；residual 比 timestamp-based
+  大 10× → 回滚
+- **Per-token α_k metric**：原计划用 bench wave 输出每 K-th 位置的 accept rate
+  ([0,1] per pos) 做细粒度 ablation。本轮没跑——live-AL drop + frozen-eval AL 已经
+  够覆盖 RQ1/2/3，α_k 收益边际，不进 paper。Outline §4.3 metrics 表已对应去掉这一行。
+
+---
+
+## 6. Findings（README-local，纯数字 / 反 conventional）
+
+> **本节只放 README-local 的反常发现 + setup-relevant 数字**。Paper-grade
+> findings 全在 `Outline.md` §5-§6。
+
+### 6.1 Phase 1：5-epoch 反直觉
+
+baseline_round1_2 (240K shuffled) 在 5/5 eval domain 上 AL **反低于** baseline_round1
+(120K shuffled) 0.03–0.12（详见 below 表）。
+
+| domain | round1 (5ep) | round1_2 (5ep) | round1_2 (8ep, job 81366) | Δ8ep − round1_5ep |
+|---|---:|---:|---:|---:|
+| chat | 2.32 | 2.26 | 2.275 | -0.05 |
+| code | 2.58 | 2.58 | 2.612 | +0.03 |
+| commonsense | 2.34 | 2.31 | 2.329 | -0.01 |
+| finance | 2.29 | 2.22 | 2.252 | -0.03 |
+| math | 3.60 | 3.48 | 3.520 | -0.08 |
+
+排除：data shuffle bug ❌、DataLoader 不 shuffle ❌、bench config 不一致 ❌、draft
+load 失败 ❌。候选解释：N=200 prompts × 1 rep 噪声 / 240K 在 5 epoch 下欠训 / 真发现
+"more shuffle data 不一定 helps"。
+
+判定：续训到 8 epoch 后仅 code 一项超过，4/5 domain 仍低 → **主图只画
+baseline_round1，baseline_round1_2 作 secondary finding**。
+
+### 6.2 Phase 4 / 5：Scylla data-axis split-out
+
+5/5 domain 三点 PER_SEGMENT log-linear 拟合 R² ≥ 0.97，slope b ∈ [0.64, 1.26]。
+**Scylla 论文（arxiv:2505.07858）的 data-axis log-linear law 直接推广到 online
+sequential 设定**。详细数字见 Phase 4/5 archive figures。
+
+**这条研究线属另一篇 paper（Scylla data-axis），不进 forgetting paper**。
+phase4/5 figures 已存档不再继续。
+
+---
+
+## 7. AL 两种定义的差一（必读）
+
+trainer log 里的 `acc_len`（Aurora 源码 `simulated_acc_len`）和 SGLang 推理报的
+`accept_length` 是**两个不同的 metric**：
+
+| 来源 | 公式 | 范围 | floor |
+|---|---|---|---|
+| **trainer log** (`results/<run>/acc_len_per_step.tsv`) | `Σ_{k=1..K} Π_{i=0..k-1} avg_acces[i]`，**不含 +1 bonus** | [0, K] | **0** |
+| **SGLang 推理** (`spec_accept_length` in sglang.log) | 每步实际 cumprod 连续命中数 + 1 bonus token | [1, K+1] | **1** |
+
+K=5 → trainer [0, 5]，SGLang [1, 6]。
+
+**实际影响**：
+- trainer-log AL 在 domain 切换刚发生时**会跌到 < 1**（甚至 < 0.5）—— 不是 bug，是
+  draft 用旧 domain 风格预测、新 domain pos 0 命中率很低、cumprod 在 pos 0 接近
+  0、整个 sum 也就 ~0.x。**和 +1 bonus 无关，trainer log 没这个 +1**
+- `plot_AL_vs_requests.py:391-392` 的 `axhline(y=1.0)` 是硬编码常数，trainer 视角下
+  位置画错（应当 y=0）。当前选 1.0 是想跟 SGLang inference floor 对齐
+- **trainer-log acc_len + 1 ≈ SGLang inference acc_len**（独立性假设下）。所以
+  trainer 报 3.07 对应 SGLang 推理 ~4.07，跟 EAGLE-3 paper 报 ~4.0 一致
+
+frozen-eval `analysis/frozen_eval_trajectory.py` 默认 `--subtract-bonus 1.0` 自动转成
+trainer 约定。**所有 paper figures 统一 trainer 约定 floor=0**。
+
+---
+
+## 8. 输出物索引
+
+> figures/ 全 commit 到 git，GitHub 上点 `experiments/Aurora-demo1/figures/`
+> 直接看；results/ + logs/ + checkpoints/ + vendor/ gitignored。
+
+详细 figure 索引（按 paper 章节序、所有路径）见 `Outline.md` Appendix A。这里只
+给 cluster-only artifacts：
+
+| 文件 | 内容 |
+|---|---|
+| `results/<run>/run_meta.json` | 复现元数据（git commit / sglang version / yaml dump / port allocation / traffic seq） |
+| `results/<run>/traffic_timeline.csv` | (start_unix, end_unix, exit_code, n_samples) per segment |
+| `results/<run>/acc_len_per_step.tsv` | trainer log 抽出的 per-step `acc=X, acc_len=Y`（cleanup 自动产，~20MB/run） |
+| `results/<run>/al_segment_bins.csv` | `al_segment_bins.py` 输出，pct + reqs 两套 binning 合并（`bin_kind` 列区分） |
+| `results/<run>/trainer_log_path.txt` / `sglang_log_path.txt` | log 路径单一来源 |
+| `results/static_refs/static_refs.csv` | baseline draft × 5 eval AL（Phase 1） |
+| `logs/aurora_<run_tag>_<jid>.log` | SBATCH log（无 per-step `acc_len=`） |
+| `logs/aurora_<run_tag>_trainer.log` | trainer log（per-step）。2026-04-30 起确定性命名（之前 `qwen3_4b_external_with_draft_<TIMESTAMP>.log`） |
+| `results/<run>/sglang.log` | SGLang 请求级 log（log level=2，每 run 1+GB） |
+| `checkpoints/<run>/...` | trainer DCP ckpt（每 ~3.5GB；标准 sequential ~50 个 ≈ 200GB；4round 120 个 ≈ 420GB） |
+| `results/frozen_eval_trajectory_phase6_<shape>.csv` | bench wave 输出，snapshot × eval × rep |
+
+---
+
+## 9. 维护约定
+
+新 Phase 进度（job 信息、bug 沉淀、命令、findings）一律记录在本 README 内（按
+既有 §3-§6 章节就近归位），不开新的 `PHASE*_RUN_NOTES.md`，除非用户明确要求拆分。

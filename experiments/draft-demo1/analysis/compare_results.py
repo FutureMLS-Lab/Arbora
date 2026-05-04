@@ -12,7 +12,6 @@ import re
 import sys
 from pathlib import Path
 
-
 BENCHMARKS = ["mtbench", "gsm8k", "math500"]
 BENCH_LABELS = {"mtbench": "MT-Bench", "gsm8k": "GSM8K", "math500": "MATH-500"}
 
@@ -74,7 +73,10 @@ def load_results(results_dir):
             checkpoints.append(entry)
 
     checkpoints.sort(key=lambda x: (x["epoch"], x["step"]))
-    config_labels = sorted(config_labels, key=lambda x: int(re.search(r"\d+", x).group()) if re.search(r"\d+", x) else 0)
+    config_labels = sorted(
+        config_labels,
+        key=lambda x: int(re.search(r"\d+", x).group()) if re.search(r"\d+", x) else 0,
+    )
     return baseline, checkpoints, config_labels
 
 
@@ -141,7 +143,9 @@ def print_table(baseline, checkpoints, config_labels, experiment_name):
 
 def main():
     if len(sys.argv) < 2:
-        print("Usage: python scripts/compare_results.py <results_dir> [<results_dir2> ...]")
+        print(
+            "Usage: python scripts/compare_results.py <results_dir> [<results_dir2> ...]"
+        )
         sys.exit(1)
 
     for results_dir in sys.argv[1:]:

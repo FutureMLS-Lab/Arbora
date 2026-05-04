@@ -44,7 +44,8 @@ for pkg, expect_ver in deps.items():
 # Check GPU-only packages via pip list (they crash on import without GPU)
 pip_list = subprocess.run(
     [sys.executable, "-m", "pip", "list", "--format=freeze"],
-    capture_output=True, text=True
+    capture_output=True,
+    text=True,
 )
 installed = {}
 for line in pip_list.stdout.strip().split("\n"):

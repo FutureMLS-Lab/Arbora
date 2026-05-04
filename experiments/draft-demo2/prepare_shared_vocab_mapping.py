@@ -52,13 +52,12 @@ os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
 # Ensure SpecForge package is importable when running from repo root
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from datasets import Dataset
 from transformers import AutoTokenizer
 
+from datasets import Dataset
 from specforge import AutoDraftModelConfig
 from specforge.data import build_eagle3_dataset, generate_vocab_mapping_file
 from specforge.utils import safe_conversations_generator
-
 
 DOMAINS = ["chat", "code", "commonsense", "finance", "math", "mixed", "mix_no_math"]
 
@@ -72,28 +71,41 @@ def compute_cache_key(train_data_path, max_length, chat_template, target_model_p
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--target-model", default="Qwen/Qwen3-4B")
-    ap.add_argument("--draft-config",  default="./configs/qwen3-4b-eagle3.json")
+    ap.add_argument("--draft-config", default="./configs/qwen3-4b-eagle3.json")
     ap.add_argument("--chat-template", default="qwen")
-    ap.add_argument("--max-length",    type=int, default=4096)
-    ap.add_argument("--cache-dir",     default="./cache")
-    ap.add_argument("--dataset-suffix",
-                    default="_50k_with_resp.jsonl",
-                    help="suffix appended after onlinesd_<domain>")
-    ap.add_argument("--dataset-dir",
-                    default="./cache/dataset",
-                    help="directory where onlinesd_<domain>_<suffix> jsonls live")
-    ap.add_argument("--mixed-data", default=None,
-                    help="path to mixed jsonl (default: <dataset-dir>/onlinesd_mixed<suffix>)")
-    ap.add_argument("--num-proc", type=int, default=64,
-                    help="num workers for tokenization (build_eagle3_dataset)")
+    ap.add_argument("--max-length", type=int, default=4096)
+    ap.add_argument("--cache-dir", default="./cache")
+    ap.add_argument(
+        "--dataset-suffix",
+        default="_50k_with_resp.jsonl",
+        help="suffix appended after onlinesd_<domain>",
+    )
+    ap.add_argument(
+        "--dataset-dir",
+        default="./cache/dataset",
+        help="directory where onlinesd_<domain>_<suffix> jsonls live",
+    )
+    ap.add_argument(
+        "--mixed-data",
+        default=None,
+        help="path to mixed jsonl (default: <dataset-dir>/onlinesd_mixed<suffix>)",
+    )
+    ap.add_argument(
+        "--num-proc",
+        type=int,
+        default=64,
+        help="num workers for tokenization (build_eagle3_dataset)",
+    )
     args = ap.parse_args()
 
     mixed_data = args.mixed_data or os.path.join(
         args.dataset_dir, f"onlinesd_mixed{args.dataset_suffix}"
     )
     if not os.path.exists(mixed_data):
-        sys.exit(f"ERROR: mixed data not found: {mixed_data}\n"
-                 f"Run generate_responses.sh full first.")
+        sys.exit(
+            f"ERROR: mixed data not found: {mixed_data}\n"
+            f"Run generate_responses.sh full first."
+        )
 
     print(f"[step 1] tokenize mixed data via build_eagle3_dataset")
     print(f"         {mixed_data}")
@@ -142,7 +154,9 @@ def main():
     for d in DOMAINS:
         if d == "mixed":
             continue  # already has the shared file (its own cache_key == mixed_cache_key)
-        train_data = os.path.join(args.dataset_dir, f"onlinesd_{d}{args.dataset_suffix}")
+        train_data = os.path.join(
+            args.dataset_dir, f"onlinesd_{d}{args.dataset_suffix}"
+        )
         if not os.path.exists(train_data):
             print(f"  [warn] missing {train_data} — skipping {d}")
             continue

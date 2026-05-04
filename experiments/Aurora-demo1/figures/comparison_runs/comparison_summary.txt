@@ -1,0 +1,73 @@
+=== Multi-Run Comparison Summary ===
+
+--- sequential_seed42 ---
+  trainer steps: 29370
+  wall time: 9.58h
+  end-of-segment AL:
+    round1/math              : 3.081
+    round1/code              : 1.957
+    round1/commonsense       : 2.141
+    round1/finance           : 1.746
+    round1/chat              : 1.741
+    round2/math              : 3.509
+    round2/code              : 2.247
+    round2/commonsense       : 2.390
+    round2/finance           : 1.945
+    round2/chat              : 1.891
+  R1 mean: 2.133,  R2 mean: 2.397,  ΔR2-R1 mean: +0.263
+
+--- shuffled_seed42 ---
+  trainer steps: 29387
+  wall time: 10.12h
+  end-of-segment AL:
+    round1/math              : 1.539
+    round1/code              : 1.830
+    round1/commonsense       : 1.972
+    round1/finance           : 2.073
+    round1/chat              : 2.144
+    round2/math              : 2.204
+    round2/code              : 2.211
+    round2/commonsense       : 2.223
+    round2/finance           : 2.278
+    round2/chat              : 2.303
+  R1 mean: 1.912,  R2 mean: 2.244,  ΔR2-R1 mean: +0.332
+
+--- sequential_seed43 ---
+  trainer steps: 29416
+  wall time: 10.09h
+  end-of-segment AL:
+    round1/math              : 3.105
+    round1/code              : 1.963
+    round1/commonsense       : 2.135
+    round1/finance           : 1.737
+    round1/chat              : 1.737
+    round2/math              : 3.507
+    round2/code              : 2.242
+    round2/commonsense       : 2.387
+    round2/finance           : 1.936
+    round2/chat              : 1.888
+  R1 mean: 2.135,  R2 mean: 2.392,  ΔR2-R1 mean: +0.256
+
+--- shuffled_seed43 ---
+  trainer steps: 47301
+  wall time: 10.25h
+  end-of-segment AL:
+    round1/math              : 1.541
+    round1/code              : 1.828
+    round1/commonsense       : 1.971
+    round1/finance           : 2.071
+    round1/chat              : 2.141
+    round2/math              : 2.199
+    round2/code              : 2.215
+    round2/commonsense       : 2.221
+    round2/finance           : 2.276
+    round2/chat              : 2.301
+  R1 mean: 1.910,  R2 mean: 2.243,  ΔR2-R1 mean: +0.332
+
+=== Cross-Run Forgetting Comparison (R2-R1 per domain) ===
+domain              sequential_seed42       shuffled_seed42     sequential_seed43       shuffled_seed43
+math                           +0.428                +0.664                +0.402                +0.659
+code                           +0.290                +0.381                +0.279                +0.387
+commonsense                    +0.250                +0.251                +0.252                +0.249
+finance                        +0.199                +0.205                +0.199                +0.205
+chat                           +0.150                +0.159                +0.150                +0.160

@@ -1,0 +1,616 @@
+# Paper Outline: Domain-shift Forgetting in Online Speculative Decoding
+
+> **Status (2026-05-05)**：seed=42 主轴 + seed=43 cross-seed replicate **4/4 全部完成**
+> （codetwice / 4round / sequential / shuffled）→ **paper wrap-up phase**。Paper
+> headline figure (Fig 15) cross-seed ratio 18× (seed=42) / 16.5× (seed=43) 一致；
+> Phase 3 sequential R2−R1 跨 seed Δ = 0.000、shuffled R2−R1 跨 seed Δ ≈ 0.000
+> ——主 claim 高度 reproducible。所有 AL 数值统一用 trainer 约定（floor=0，不含
+> bonus token；frozen-eval 原始 SGLang 值已减 1 转成 trainer 约定）。EMNLP
+> 投稿目标已确认（2026-05-02）。Run-level 状态、失败重提细节见 `README.md`；
+> 本文件只载 paper-grade 内容。
+
+**核心论点（thesis）**：把 EAGLE3 draft 训练从 offline shuffle 推到 online sequential，
+让 draft 跟 inference traffic 实时 finetune，会暴露 **domain-shift forgetting** 这一
+新问题。本工作 (1) 证明 forgetting 在 online sequential setting 下确实存在，(2) 量化
+跨域切换的丢失幅度 / re-exposure recovery / 多轮 dynamics，(3) 用 traffic-shape 设计
+（双暴露 / anchor）验证缓解策略——并给出 "vocab 不是瓶颈，capability 才是" 的统一
+解释。
+
+---
+
+## 1. Motivation
+
+EAGLE3 / Medusa / SpecDec 这类 speculative decoding 的标准训练 pipeline 是 *offline*：
+拿固定 pretrain corpus 把 draft 训到收敛，部署后冻结。Aurora
+(togethercomputer/aurora, arXiv:2602.06932) 把这条 pipeline 推到 *online*：让 draft
+跟着 SGLang serving 的 accept/reject 反馈做 real-time finetune，理论上能让 draft 持续
+追上真实 traffic 的分布。
+
+但真实 inference traffic 不是 i.i.d.，而是 **domain-mixed 且 non-stationary**——
+某段时间全是 code completion，下一段切到 math reasoning，再切到 chat。这种
+sequential domain shift 下，draft 在新 domain 学的时候会丢失旧 domain 能力
+（**domain-shift forgetting**），revisit 时部分恢复。这两个量与暴露顺序、单段数据量、
+domain 重叠度都有关，但 **目前 spec dec 文献里没有系统的量化**。
+
+---
+
+## 2. Research Questions
+
+1. **存在性**：online sequential 下 draft 在跨域切换时是否真有 forgetting？
+   仅看训练日志的 acc_len 不够，必须用 frozen-eval（unseen prompts）证实。
+
+2. **量化**：在新 domain D 学到的 acceptance rate，切走再切回时丢多少？
+   re-exposure 能恢复多少（甚至超过第一次的 peak 吗）？多轮 (N=2,3,4) 重曝时
+   dynamics 怎么演化？建立可复用的测度
+   (live-AL re-entry drop / frozen-eval cross-domain matrix / saturating start AL)。
+
+3. **缓解**：通过 traffic-shape 设计（back-to-back 双暴露 / 多轮 code 锚定）能不能
+   减轻 forgetting？什么样的暴露策略给最佳的 acceptance-rate trajectory？
+
+---
+
+## 3. Background
+
+- **EAGLE3** (Li et al. 2024)：target 模型每步生成 K 个 draft token，用 tree
+  attention 一次性 verify，accept 长度 K' ∈ [0, K]（trainer 端，floor=0；SGLang
+  端含 always-accepted 的 bonus token 报为 [1, K+1]，本文统一用 trainer 端 floor=0）。
+- **Aurora online speculator training**：trainer 进程通过 HTTP callback 与 SGLang
+  server 解耦——SGLang 每次 accept/reject 把 logit + draft tokens 推回 trainer，
+  trainer 用一阶梯度更新 draft，每 N 步 dump 一个 ckpt。SGLang 不重启，draft
+  通过共享 weight 持续生效。
+- **Spec config 一致**：Qwen3-4B target + EAGLE3 draft (`speculative_num_steps=5`,
+  `speculative_eagle_topk=1`, `speculative_num_draft_tokens=6`)，所有实验沿用。
+
+---
+
+## 4. Experimental Setup
+
+### 4.1 Data
+
+5 domain pool（onlinesd registry）：math / code / commonsense / finance / chat，
+每域 ~50K samples。`tools/build_traffic_segments.py` deterministic shuffle 后切成
+round1 / round2 各 5 × 24K，所有训练实验从这 50K × 5 = 250K 样本池采样。
+
+### 4.2 Static baseline（offline shuffle pretrain）
+
+- `baseline_round1` (120K shuffled, 5 epoch) → 5-domain frozen reference。主图上以
+  水平虚线画出，作为"同等数据量下 offline-shuffle pretrain"的对照。
+
+### 4.3 Two metrics
+
+| Metric | 来源 | 范围（trainer 约定）| 用途 |
+|---|---|---:|---|
+| **Live AL trace** | trainer per-step log（`acc_len_per_step.tsv`，floor=0）| [0, K=5] | 训练时实时观测，含 batch noise，**仅在训练 prompts 上**测量 |
+| **Frozen-eval AL** | snapshot bench wave 在 5 个 unseen 200-400 prompt 上跑，SGLang 报 floor=1 减去 bonus token = floor=0 | [0, K=5] | 真实 capability 测度，**unseen prompts**，paper 主依赖 |
+
+### 4.4 Four traffic shapes
+
+| Shape | 段数 | TRAFFIC_SEQ | 测什么 |
+|---|---|---|---|
+| **`sequential`** | 10 | 2 round × 5 domain，path 用 round1/round2 各自 24K | RQ1: forgetting 存在 + recovery |
+| **`shuffled`** | 10 | 同 240K samples，每段 5-domain 混合 | RQ1: online vs offline shuffle 对照 |
+| **`phase6_codetwice`** | 6 | math, **code, code**, cs, fin, chat（双 code 同 round1/code）| RQ3: back-to-back 同 prompts 是否 forget |
+| **`phase6_4round_codereuse`** | 20 | 4 轮 × 5 domain，每轮 code = round1/code（anchor）| RQ2 + RQ3: 多轮 dynamics + anchor 缓解 |
+
+### 4.5 Reproducibility
+
+- seed=42 主轴，**seed=43 cross-seed replicate**（codetwice + 4round + sequential
+  + shuffled）
+- 4 个 code 段输入 **byte-identical**（md5 验证 + `--no-shuffle` + `--temperature 0`）
+  → §5.5 决定性对比图唯一变量是 isolation gap
+- 全 commits 在 `claude/phase6-experiment-handoff-vhQTe` 分支（GitHub `ryanw0608/SpecForge-1`）
+
+---
+
+## 5. Experiments (chronological)
+
+### 5.1 Offline cross-domain capability matrix (demo2)
+
+**Goal**：Forgetting paper 的 prerequisite——证明 cross-domain AL 退化是 capability
+问题，**不是 vocab pruning 问题**。
+
+**Setup**：6 specialist (5 domain + mixed) × 5 domain eval = 30 cells matrix。另加
+`mix_no_math` ablation（mixed 训练集去掉 10K math，重训）。
+
+**Results**：
+
+**Fig 1** — 7 × 5 offline cross-domain accept-length matrix。Diag (specialist
+self-domain) 平均比 off-diag 高 ~+0.5 AL；mixed 接近最优但没压过任何 specialist
+在 self-domain 的成绩。
+
+![Fig 1: 7×5 cross-domain capability matrix](../draft-demo2/figures_v2/matrix.png)
+
+**mix_no_math ablation**：`mixed→math = 3.10` vs `mix_no_math→math = 2.56` →
+**Δ_math = +0.54**；非-math 4 列 |Δ| < 0.07（控制干净）→ mixed 在 math 上的优势
+**95% 来自那 10K math 数据**，仅 5% 来自"多域混合"本身。
+
+**Fig 2** — 6 train set 各自 top-32K vocab 对所有 5 个 eval domain 测试 token 的
+coverage 都 **≥ 99.4%**——连 mix_no_math 看 math token 仍 99.51%。
+
+![Fig 2: vocab-coverage matrix (all cells ≥ 99.4%)](../draft-demo2/figures_v1/vocab_coverage_matrix.png)
+
+→ **cross-domain AL 退化不可能归因于 vocab 不覆盖，必须来自 capability 学习。**
+
+**Take-away**: domain-shift forgetting 的源头是 capability transfer/forget 动态，
+跟 vocab pruning 无关。后续 demo1 forgetting 实验解释链立得住。
+
+---
+
+### 5.2 Online sequential vs offline shuffle (Phase 3)
+
+**Goal**：在严格控制变量下回答"online sequential 训出来的 draft 能否打过 offline
+shuffle 的 static draft"——RQ1 的 baseline 对照 + 验证 forgetting 存在性。
+
+**Setup**：`sequential_seed42` (10 段 = 2 round × 5 domain) vs `shuffled_seed42`
+(同 240K samples，每段 mixed)。其它配置 (data, model, spec, seed) 完全一致。
+
+**Results**：
+
+> **Source**: `figures/comparison_runs/comparison_summary.txt` ← `analysis/compare_runs.py --runs sequential_seed42 shuffled_seed42`
+
+| Run | Wall | R1 mean | R2 mean | Δ |
+|---|---:|---:|---:|---:|
+| sequential_seed42 | 9.58h | 2.13 | 2.40 | +0.26 |
+| shuffled_seed42 | 10.12h | 1.91 | 2.24 | +0.33 |
+
+**Fig 3** — live AL across 240K reqs trajectory，10 段 domain 色背景。每段切换时
+AL 突降（forgetting）+ 段内迅速回升（learning）+ R2 普遍超 R1 同 domain peak
+（recovery beyond R1）——三种动态共存可见。
+
+![Fig 3: sequential live AL trajectory](figures/sequential_seed42/06_AL_vs_requests.png)
+
+**Fig 4** — R1 vs R2 配对柱（5 domain）。R2 普遍超 R1 但 forgetting
+(peak_R1 − return_R2) 仍正——切走时丢一截，切回追上后超过。
+
+![Fig 4: R1 vs R2 paired bars](figures/sequential_seed42/03_forgetting_R1_vs_R2.png)
+
+**Fig 5** — R2 段 normalize 后叠加，5 domain 10-20% 段进度时已超 R1 peak →
+**recovery 比 forgetting 快**。
+
+![Fig 5: round-2 recovery dynamics](figures/sequential_seed42/05_round2_recovery_dynamics.png)
+
+**Fig 6** — sequential vs shuffled 同图叠加。红线 sequential 跟着 domain 段起伏
+(forgetting + recovery)；蓝线 shuffled 单调平滑爬升（无 domain switch 冲击）。
+
+![Fig 6: seq vs shuffle overlay](figures/comparison_runs/04_trajectories_with_seq_shading.png)
+
+**Fig 7** — ΔR2−R1 配对柱。shuffled 略高 (+0.33 vs +0.26) 表 R1 没充分学到 → R2
+涨幅更大；sequential R1 已接近 plateau → R2 涨幅就小。**sequential R1+R2 平均
+(2.27) 高于 shuffled (2.07) +0.20。**
+
+![Fig 7: ΔR2−R1 per run](figures/comparison_runs/03_forgetting_delta_per_run.png)
+
+**Take-away (RQ1 partial)**: forgetting 真存在（每段切换都跌），recovery 也真存在
+（R2 普遍超 R1）；同等数据量下 **online sequential 整体不输 offline shuffle**（甚至
++0.20 AL）。需要更严格实验拆 forgetting / recovery / 段内学习。
+
+#### 5.2.1 Cross-seed 验证 (sequential, seed=43, job 84543, 10h10min)
+
+> **Source**: `figures/sequential_seed43/summary.txt` + sequential_seed42 同源（重新跑 `analysis/plot_phase3_results.py results/sequential_seed42` 可生成对应 summary.txt）
+
+| metric | seed=42 | seed=43 | Δ |
+|---|---:|---:|---:|
+| Mean R1 end AL | 2.131 | 2.131 | 0.000 |
+| Mean R2 end AL | 2.400 | 2.393 | −0.007 |
+| **Mean R2 − R1** | **+0.262** | **+0.262** | **0.000** ✓ |
+
+5/5 domain 都 RETAINED+IMPROVED，per-domain Δ 跨 seed 差 ≤ 0.04（math R1
+3.088/3.073，R2 3.505/3.504）→ Phase 3 sequential 主结论 cross-seed **完美一致**。
+
+**Fig 3-bis** — sequential seed=43 live AL trajectory（与 Fig 3 同一坐标系）。
+
+![Fig 3-bis: sequential seed=43 live AL trajectory](figures/sequential_seed43/06_AL_vs_requests.png)
+
+#### 5.2.2 Cross-seed 验证 (shuffled, seed=43, job 84833, 10h23min)
+
+> **Source**: `figures/comparison_runs/comparison_summary.txt` ← `analysis/compare_runs.py --runs sequential_seed42 shuffled_seed42 sequential_seed43 shuffled_seed43`（4-run 模式，paper Table 1 cross-seed shuffled 对照）
+
+| metric | seed=42 | seed=43 | Δ |
+|---|---:|---:|---:|
+| Mean R1 end AL | 1.912 | 1.910 | −0.002 |
+| Mean R2 end AL | 2.244 | 2.243 | −0.001 |
+| **Mean R2 − R1** | **+0.332** | **+0.332** | **0.000** ✓ |
+
+Per-domain ΔR2−R1 跨 seed 差 ≤ 0.01（cs/fin/chat 三 domain 几乎完全一致）：
+math 0.664/0.659（Δ −0.005），code 0.381/0.387（+0.006），cs 0.251/0.249（−0.002），
+fin 0.205/0.205（0），chat 0.159/0.160（+0.001）。**Shuffled 主结论 cross-seed
+reproducible，与 §5.2.1 sequential cross-seed 同等稳健**。
+
+Fig 6/7（sequential vs shuffled overlay + ΔR2−R1 配对柱）已用 4-run 数据重新生成
+（`figures/comparison_runs/04_trajectories_with_seq_shading.png` +
+`03_forgetting_delta_per_run.png`），现在每张图都含 4 条 trajectory（seq×{42,43}
++ shuf×{42,43}），直接看 cross-seed reproducibility。
+
+> seed=43 shuffled 的首次提交（job 84544）在 seg 6 因 SGLang vendor cache-flush
+> race 失败；重新提交（job 84833）成功。具体错误 + 修复策略见 `README.md` §5.2.1。
+
+---
+
+### 5.3 Phase 6 codetwice — back-to-back same-prompt code
+
+**Goal**：把 forgetting 从 sequential 的混合现象拆开——控制 isolation gap = 0
+（直接相邻），看 same-prompts 重曝是否还有 forgetting。RQ1 的更严格证据，同时为
+§5.5 决定性对比建立 reference。
+
+**Setup**：6 段顺序 = math, **code¹, code²**, commonsense, finance, chat。两段 code
+都读 `round1/code.jsonl`（byte-identical 24K prompts，§4.5）。每段 24K reqs，~6h
+GPU walltime。
+
+#### 5.3.1 Live-AL（训练日志，trainer convention）
+
+5 个段间切换的"切换跌幅"（每段开头 1% mean AL vs 上段末尾 1%）：
+
+> **Source**: `results/phase6_codetwice_seed42/al_segment_bins.csv` ← `analysis/al_segment_bins.py --bin-pct 1`（每段头/尾 1% 取均值后做差）
+
+| 切换 | 上段末 (AL) | 新段首 (AL) | Δ | 量级 |
+|---|---:|---:|---:|---|
+| math → code¹ | 3.158 | 0.690 | **−2.47** | 跨域，~60× SE |
+| **code¹ → code²** | 2.004 | **1.982** | **−0.02** | 同域 back-to-back，**in-noise** |
+| code² → cs | 2.288 | 1.141 | −1.15 | 跨域，~30× SE |
+| cs → fin | 2.232 | 1.253 | −0.98 | 跨域，~25× SE |
+| fin → chat | 1.832 | 1.398 | −0.43 | 跨域，~10× SE |
+
+- **code¹ → code² (back-to-back same prompts)** 跌幅 −0.022，SE ≈ 0.04，**统计上
+  不显著**（p ≈ 0.55）
+- 4 个跨域切换跌幅 0.43-2.47，全部 ≥ 10× SE → 高度显著
+- **比值 ≥ 20×** → forgetting 是跨域现象，**同域 back-to-back 在统计噪声内**
+
+**Fig 10** — codetwice 6 段完整 live-AL trajectory。
+
+![Fig 10: codetwice 6-segment trajectory](figures/phase6_codetwice_seed42/al_segment_bins_pct.png)
+
+#### 5.3.2 Frozen-eval（unseen prompts，trainer 约定 floor=0）
+
+每个 ckpt 在 5 个 unseen domain 上测 AL，rep-averaged：
+
+> **Source**: `results/frozen_eval_trajectory_phase6_codetwice.csv` ← `analysis/frozen_eval_trajectory.py`（snapshot bench wave → ingest_event_log → trajectory CSV，默认 `--subtract-bonus 1.0` 转 trainer 约定 floor=0）
+
+| 段 | 在训 | math | code | cs | fin | chat |
+|---|---|---:|---:|---:|---:|---:|
+| 0 | math | **2.217** ★ | 0.661 | 0.492 | 0.465 | 0.406 |
+| 1 | code¹ | 1.925 | 1.432 | 0.750 | 0.737 | 0.656 |
+| 2 | code² | 1.816 | **1.547** ★ | 0.791 | 0.792 | 0.705 |
+| 3 | cs | 1.817 | 1.364 | **1.233** ★ | 1.011 | 1.024 |
+| 4 | fin | 2.062 | 1.432 | 1.250 | **1.385** ★ | 1.207 |
+| 5 | chat | 2.062 | 1.398 | 1.318 | 1.387 | **1.444** ★ |
+
+★ = 该 domain 训完时 frozen-eval AL peak。
+
+- **code 列**：peak (seg 2) 1.547 → end (seg 5) 1.398，**净 forgetting 0.149 = 9.6%
+  of peak**（**not catastrophic**，retain 90%）
+- code 段切到 cs 段后 code AL 跌 0.183 (peak 1.547 → seg 3 1.364) → **frozen-eval
+  上 forgetting 真存在**
+- fin 段训练（不碰 code prompts）期间 code AL 反弹 +0.068 → **positive transfer**
+  hint（仅 codetwice seed=42 frozen-eval 数据；该数量级与单 seed 噪声同量级，
+  paper 中作为 hint 而非 strong claim 报告）
+- math 列：peak 2.217 → end 2.062，净 forgetting 0.155 = **7.0%**（math 5 段没碰仍
+  retain 93%）
+- code 比 math forget 比例更高（9.6% vs 7.0%）→ 即使 code 双段连续训练（codetwice
+  back-to-back），后续 3 段 isolation 仍造成更大相对衰减；间接说明 saturated draft
+  对 isolation 更敏感。绝对 forgetting 量近（0.149 vs 0.155）；单 seed 数据不支持
+  strong claim 哪个 domain 更脆弱
+
+**Fig 16** — codetwice frozen-eval：5 domain × 36 ckpt 折线 + 6 段 domain 色背景。
+
+![Fig 16: codetwice frozen-eval trajectory](figures/phase6_codetwice_seed42/frozen_eval_trajectory.png)
+
+#### 5.3.3 Cross-seed 验证 (codetwice, seed=43, job 84541)
+
+> **Source**: `results/phase6_codetwice_seed{42,43}/al_segment_bins.csv` ← `analysis/al_segment_bins.py`（pct_1 binning，code¹/code² seg 头尾各取 1%）
+
+| metric | seed=42 | seed=43 | Δ |
+|---|---:|---:|---:|
+| code¹ start (cold) | 0.690 | 0.813 | +0.123（random init 散布）|
+| code¹ end | 2.004 | 1.985 | −0.019 |
+| code² start | 1.982 | 1.961 | −0.021 |
+| code² end | 2.288 | 2.286 | −0.002 |
+| **isolation drop** | **+0.022** | **+0.024** | **+0.002** ✓ |
+
+→ trained-end values cross-seed 完美一致；只有 random init cold-start 有 ±0.12 散布。
+**Paper 主 claim cross-seed 稳定**。
+
+**Fig 10-bis** — codetwice seed=43 live-AL trajectory（与 Fig 10 对照）。
+
+![Fig 10-bis: codetwice seed=43 trajectory](figures/phase6_codetwice_seed43/al_segment_bins_pct.png)
+
+---
+
+### 5.4 Phase 6 4round_codereuse — code-anchored multi-round
+
+**Goal**：把 isolation gap 从 0（codetwice）扩展到 4 段，看 forgetting 量级如何变；
+同时观察多轮 dynamics + anchor saturation。RQ2 + RQ3。
+
+**Setup**：20 段 = 4 轮 × 5 domain。**每轮 code 都用 round1/code.jsonl** (anchor，
+4 次 byte-identical)。其它 4 个 domain 在 round1/round2 间交替（R3/R4 重放 R1/R2
+prompt 路径）。每段 24K reqs，~18h GPU walltime。
+
+#### 5.4.1 Live-AL 跨轮 re-entry 跌幅（RQ2 量化）
+
+每个 domain 在每个 cross-round transition (R1→R2, R2→R3, R3→R4) 跌幅
+（pct_1 binning，每段头/尾 1% = 240 reqs）：
+
+> **Source**: `figures/phase6_4round_codereuse_seed42/live_al_round_drops_4round__pct_1.csv` ← `analysis/live_al_round_drops_4round.py --csv results/phase6_4round_codereuse_seed42/al_segment_bins.csv`（也是 paper Table 2）
+
+| domain | ΔR1→R2 | ΔR2→R3 | ΔR3→R4 |
+|---|---:|---:|---:|
+| math | +0.66 | +0.40 | +0.43 |
+| **code (anchor)** | +0.39 | +0.41 | +0.37 |
+| commonsense | +0.32 | +0.33 | +0.28 |
+| finance | +0.16 | +0.18 | +0.22 |
+| chat | +0.05 | +0.09 | +0.06 |
+
+- 5 domain 全部正跌幅 → forgetting 普遍
+- code anchor 跌幅 0.37-0.41 几乎不随轮数变化（4 次 prompts 同一份）
+- 跌幅排序 math > code/cs > fin > chat 跟 domain AL ceiling 成正比
+
+**Fig 11** — 4round 20 段完整 live-AL trajectory。
+
+![Fig 11: 4round 20-segment trajectory](figures/phase6_4round_codereuse_seed42/al_segment_bins_pct.png)
+
+**Fig 12** — 5 domain × 3 cross-round transition = 15 cells grouped bar。
+
+![Fig 12: 4round cross-round drops](figures/phase6_4round_codereuse_seed42/live_al_round_drops_4round__pct_1.png)
+
+#### 5.4.2 End-of-round saturation (live AL)
+
+> **Source**: `results/phase6_4round_codereuse_seed42/al_segment_bins.csv` ← `analysis/al_segment_bins.py`（每个 round 末段 = chat seg，取 last 1% bin AL；R4-R1 / R4-R3 inline 计算）
+
+| domain | end R1 | end R2 | end R3 | end R4 | R4-R1 | R4-R3 |
+|---|---:|---:|---:|---:|---:|---:|
+| math | 3.16 | 3.42 | 3.58 | 3.61 | +0.45 | +0.03 |
+| code | 2.00 | 2.31 | 2.46 | 2.56 | +0.56 | +0.10 |
+| cs | 2.20 | 2.41 | 2.54 | 2.62 | +0.41 | +0.08 |
+| fin | 1.80 | 1.97 | 2.16 | 2.18 | +0.38 | +0.02 |
+| chat | 1.76 | 1.88 | 2.00 | 2.05 | +0.29 | +0.05 |
+
+→ **R3→R4 marginal gain < 0.10**，明显 saturating。anchor (code) 跟 non-anchor
+saturation 速度同量级 → prompt-set diversity 对 saturation 速度影响有限。
+
+**Fig 18** — 5 domain × 4 round × {start, end} dual binning，把 §5.4.1 跌幅 + §5.4.2
+end saturation 在同一图里展示——每 domain 4 个 round 的 segment-start 和 segment-end
+AL 随轮次变化轨迹。
+
+![Fig 18: 4round live AL round progression (s42)](figures/phase6_4round_codereuse_seed42/live_al_round_progression.png)
+
+#### 5.4.3 Start-of-round saturating curve（RQ2 multi-round dynamics）
+
+code anchor 4 次 cold-start AL（pct_1 = 240 reqs avg）:
+
+> **Source**: `figures/phase6_4round_codereuse_seed42/start_al_round_progression__start.csv` ← `analysis/start_al_round_progression_4round.py`（code 行 R1/R2/R3/R4 start 列；预渲染表见 Fig 19，Δ 见 Fig 14）
+
+```
+R1 start: 0.81  ┐
+R2 start: 1.61  ├ +0.80  (4 段隔离后再见 code)
+R3 start: 1.91  ├ +0.30
+R4 start: 2.09  ┘ +0.18  (saturating)
+```
+
+- 4 轮重曝产生 **累积 capability**（R1 0.81 → R4 2.09，累积 +1.28）
+- **Increments halving trend**：第 5 轮预计 +0.10，第 6 轮 +0.06，趋向 ~2.3 plateau
+- 5 domain 都呈类似 saturating ascending pattern → "ascending starts ≠ no
+  forgetting"，**learning rate > forgetting rate 的赛跑结果**
+
+**Fig 13** — 5 domain × 3 window × 4 round 的 start AL（cold-start 进度饱和曲线）。
+
+![Fig 13: start AL × round progression](figures/phase6_4round_codereuse_seed42/start_al_round_progression__start.png)
+
+**Fig 14** — 同上 delta = R(n+1) − R(n)，可视化 increments halving。
+
+![Fig 14: start AL increments halving](figures/phase6_4round_codereuse_seed42/start_al_round_progression__delta.png)
+
+**Fig 19** — code anchor 4 个 window 的 cold-start AL 预渲染表（pre-rendered table image）：
+R1/R2/R3/R4 start AL 数字 + delta 列，比上面的 ASCII 块更精确可引用。
+
+![Fig 19: code anchor start AL table (s42)](figures/phase6_4round_codereuse_seed42/code_anchor_start_al_table.png)
+
+#### 5.4.4 Frozen-eval（120 ckpts × 5 evals × 2 reps，trainer 约定 floor=0）
+
+每个 round 末（segs 4/9/14/19）的 frozen-eval AL：
+
+> **Source**: `results/frozen_eval_trajectory_phase6_4round_codereuse.csv` ← `analysis/frozen_eval_trajectory.py`（也是 paper Table 4；filter `iter_name` 在 segs 4/9/14/19）
+
+| 轮末 | math | code | cs | fin | chat |
+|---|---:|---:|---:|---:|---:|
+| R1 末 (seg 4 chat) | 2.070 | 1.337 | 1.280 | 1.363 | 1.438 |
+| R2 末 (seg 9 chat) | 2.401 | 1.494 | 1.408 | 1.460 | 1.530 |
+| R3 末 (seg 14 chat) | 2.574 | 1.582 | 1.447 | 1.525 | 1.581 |
+| R4 末 (seg 19 chat) | 2.641 | 1.622 | 1.500 | 1.548 | 1.594 |
+
+- **code 跨 4 轮净涨 +0.285**（1.337 → 1.622），但 code 末段都不在 R 末（code 在
+  R1/R2/R3/R4 的 segs 1/6/11/16），看 code-segment 末更准
+- code 段末 frozen-eval：seg 1 = 1.480 → seg 6 = 1.715 → seg 11 = 1.803 → seg 16
+  = 1.839，**4 轮累积 +0.359**，**increments halving** (R1→R2 +0.235, R2→R3 +0.088,
+  R3→R4 +0.036) → frozen-eval 上同款 saturating curve
+
+**Fig 17** — 4round frozen-eval：5 domain × 120 ckpt 完整 trajectory。
+
+![Fig 17: 4round frozen-eval trajectory](figures/phase6_4round_codereuse_seed42/frozen_eval_trajectory.png)
+
+#### 5.4.5 Cross-seed 验证 (4round, seed=43, job 84542, 19h02min)
+
+**Live-AL re-entry drops (pct_1 binning)** — 5 × 3 cells，跟 seed=42 表对照：
+
+> **Source**: `figures/phase6_4round_codereuse_seed{42,43}/live_al_round_drops_4round__pct_1.csv` ← `analysis/live_al_round_drops_4round.py`（两个 seed 各跑一次，paper Table 2 cross-seed 部分）
+
+| domain | ΔR1→R2 (s42 / s43) | ΔR2→R3 (s42 / s43) | ΔR3→R4 (s42 / s43) |
+|---|---:|---:|---:|
+| math | +0.66 / +0.62 | +0.40 / +0.43 | +0.43 / +0.42 |
+| **code (anchor)** | **+0.39 / +0.40** | **+0.41 / +0.38** | **+0.37 / +0.36** |
+| commonsense | +0.32 / +0.33 | +0.33 / +0.33 | +0.28 / +0.29 |
+| finance | +0.16 / +0.16 | +0.18 / +0.15 | +0.22 / +0.19 |
+| chat | +0.05 / +0.06 | +0.09 / +0.09 | +0.06 / +0.08 |
+
+→ 15/15 cells 跨 seed Δ ≤ 0.04，**4round live-AL drops cross-seed robust**。
+特别 code anchor 三轮跌幅 (0.37-0.41) 跨 seed 几乎完全一致。
+
+**Code anchor start-AL saturation curve** (跨 seed 对照):
+
+> **Source**: `figures/phase6_4round_codereuse_seed{42,43}/start_al_round_progression__start.csv` ← `analysis/start_al_round_progression_4round.py`（取 code 行 R1/R2/R3/R4 start 列）
+
+| | R1 start | R2 start | R3 start | R4 start |
+|---|---:|---:|---:|---:|
+| seed=42 | 0.81 | 1.61 | 1.91 | 2.09 |
+| seed=43 | 0.82 | 1.60 | 1.93 | 2.09 |
+
+→ 4 轮 saturating curve 完全 reproducible。
+
+**Fig 11-bis** — 4round seed=43 live-AL trajectory（与 Fig 11 对照）。
+
+![Fig 11-bis: 4round seed=43 trajectory](figures/phase6_4round_codereuse_seed43/al_segment_bins_pct.png)
+
+**Fig 12-bis** — 4round seed=43 cross-round drops 5×3 grouped bar。
+
+![Fig 12-bis: 4round seed=43 cross-round drops](figures/phase6_4round_codereuse_seed43/live_al_round_drops_4round__pct_1.png)
+
+**Fig 13-bis** — 4round seed=43 start AL × round progression。
+
+![Fig 13-bis: 4round seed=43 start AL progression](figures/phase6_4round_codereuse_seed43/start_al_round_progression__start.png)
+
+**Fig 14-bis** — 4round seed=43 start AL increments halving (delta)。
+
+![Fig 14-bis: 4round seed=43 delta increments](figures/phase6_4round_codereuse_seed43/start_al_round_progression__delta.png)
+
+**Fig 18-bis** — 4round seed=43 dual-binning round progression（与 Fig 18 同一坐标系）。
+
+![Fig 18-bis: 4round seed=43 round progression dual binning](figures/phase6_4round_codereuse_seed43/live_al_round_progression.png)
+
+---
+
+### 5.5 Cross-experiment isolation comparison — Fig 15 (THE headline)
+
+**Goal**：codetwice (isolation = 0 段) vs 4round (isolation = 4 段) 直接对比——
+**同 prompts byte-identical, 唯一变量是 isolation gap**。RQ1 决定性证据 + RQ3 缓解
+策略 hint。
+
+**Results**：
+
+> **Source**: `analysis/compare_codetwice_vs_4round_anchor.py --codetwice-csv results/phase6_codetwice_seed42/al_segment_bins.csv --fourround-csv results/phase6_4round_codereuse_seed42/al_segment_bins.csv`（直接传两个 run 的 `al_segment_bins.csv`，stdout 4×4 表 + 写 Fig 15 PNG）
+
+|  | codetwice (back-to-back) | 4round (4-seg gap) | 比值 |
+|---|---:|---:|---:|
+| code¹ end | 2.004 | 1.996 | — (control 干净) |
+| code² start | 1.982 | **1.608** | — |
+| **isolation drop** | **+0.022** | **+0.388** | **18×** |
+| within-code² gain | +0.307 | +0.707 | 2.3× |
+
+- **code¹ end 几乎完全一致 (Δ=−0.008)** → 实验对照组干净（前 2 段 TRAFFIC_SEQ 同
+  math+code，第一段 code 训完应到同水平）
+- **code² start 差 −0.374** → byte-identical 输入下 isolation 直接造成的 forgetting
+  量化值，**~20× 量级差**是 paper 的硬证据
+- **code² end 4round 反超 codetwice (+0.027)**：4 段非 code 训练或许给 model 加了
+  general capability 反过来帮 code 第二次学习（positive transfer hint），单 seed
+  噪声范围 (~0.04 SE)
+
+**Fig 15** — 决定性对比图：codetwice vs 4round，同 byte-identical prompts，唯一变量
+是 isolation gap。**18× isolation drop ratio**——paper 的硬证据。
+
+![Fig 15: anchor isolation comparison (seed=42)](figures/phase6_anchor_isolation_comparison.png)
+
+**Cross-seed (seed=43) 验证**：
+
+> **Source**: `analysis/compare_codetwice_vs_4round_anchor.py` × 2 (seed=42 + seed=43)，每个 seed 的 codetwice + 4round `al_segment_bins.csv` 配对计算
+
+| | seed=42 | seed=43 | Δ |
+|---|---:|---:|---:|
+| codetwice drop | +0.022 | +0.024 | +0.002 |
+| 4round drop | +0.388 | +0.396 | +0.008 |
+| **ratio** | **18×** | **16.5×** | — |
+
+→ ratio 跨 seed **基本不变** (18× / 16.5×)；isolation drop 各自波动 < 0.01。
+**Fig 15 决定性对比图 cross-seed robust**。
+
+**Fig 15-bis** — Fig 15 cross-seed sibling (seed=43)，ratio 16.5×。
+
+![Fig 15-bis: anchor isolation comparison (seed=43)](figures/phase6_anchor_isolation_comparison_seed43.png)
+
+**Take-away (RQ1 + RQ3)**：**forgetting 由"非自身 domain 间隔时间"决定，跟"是否
+同一份 prompts"无关**。byte-identical 同 prompts 在不同隔离时间下，drop 幅度差
+18×（cross-seed 16.5×），高度可重复。**缩短 isolation gap 是有效缓解策略**。
+
+---
+
+## 6. Findings Summary
+
+### RQ1 Answer：forgetting 真实存在，且需要时间隔离才显现
+
+- **Live-AL** 的"切换瞬间跌幅"在跨域 (drop 0.4-2.5) 跟同域 back-to-back (drop −0.02
+  in noise) 上 **量级差 ≥20×**（§5.3.1 + §5.5）
+- **Frozen-eval** 上 cs/fin/chat 训练期间 code AL **真的下降** 0.18 (peak 1.547 →
+  seg-3 trough 1.364, §5.3.2)
+- 但 forgetting 是 **partial 不是 catastrophic**: codetwice code retain **90%**
+  (peak 1.547 → end 1.398)，math retain **93%**
+
+### RQ2 Answer：domain-shift forgetting 的量化测度
+
+- **Cross-domain switch drop** (live AL, pct_1 first 240 reqs)：
+  - back-to-back same prompts: 0.022（in-noise reference）
+  - 4 segments isolation: 0.39 → **比值 18× cross-seed 稳定**
+- **Cross-round saturating curve** (4 轮 anchor，live + frozen 同款 pattern):
+  - live: start AL 0.81 → 1.61 → 1.91 → 2.09，increments halving
+  - frozen-eval: code-end 1.480 → 1.715 → 1.803 → 1.839，increments halving
+  - **预测 plateau ~2.3 (live) / ~1.85 (frozen)**，第 5-6 轮接近 saturate
+- **Frozen-eval forgetting magnitude**: 7-10% net loss after 3-5 段非 self domain
+  训练，**not catastrophic**（retain 90-93%）
+- **Live AL 误差**：live 测的是训练 prompts 上的 memorization 衰减，比 frozen-eval
+  上的真实 capability 衰减幅度大 ~5-7×（live cross-domain drop ~50% vs frozen 7-10%）
+
+### RQ3 Answer：缓解策略
+
+- **缩短 isolation gap**：back-to-back 同 prompts isolation drop ≈ 0；spaced by 4
+  segs drop 0.4 → **缩 isolation gap 是直接有效的缓解** (§5.5)
+- **同 prompt 多轮重曝**：4 轮重曝累积 +1.28 AL on code anchor，但 marginal gain
+  减半 → **saturate at ~3-5 round**（§5.4.3）
+- **Positive transfer hint** (单 seed frozen-eval, 与单 seed 噪声同量级)：codetwice
+  fin 段训练给 code AL +0.068 partial recovery → 非自身 domain 训练**可能**部分
+  弥补 forgetting，paper 中作 hint 报告
+
+---
+
+## Appendix A: Figure Index
+
+按 paper 章节逻辑顺序 + 实验时间顺序。**所有 AL 数值统一 trainer 约定 floor=0**
+（不含 bonus token；frozen-eval 已自动 −1 SGLang 原始值）。
+
+| Fig | 章节 | Path（相对 `experiments/Aurora-demo1/`，demo2 figures 用 `../draft-demo2/`）| 用途 |
+|---|---|---|---|
+| 1 | §5.1 | `../draft-demo2/figures_v2/matrix.png` | 7×5 offline cross-domain accept-length matrix |
+| 2 | §5.1 | `../draft-demo2/figures_v1/vocab_coverage_matrix.png` | top-32K coverage ≥99.4% (vocab 不是 bottleneck) |
+| 3 | §5.2 | `figures/sequential_seed42/06_AL_vs_requests.png` | live AL 240K reqs trajectory (10 段) |
+| 3-bis | §5.2.1 | `figures/sequential_seed43/06_AL_vs_requests.png` | sequential seed=43 cross-seed 对照 |
+| 4 | §5.2 | `figures/sequential_seed42/03_forgetting_R1_vs_R2.png` | R1 vs R2 配对柱 (5 domain) |
+| 5 | §5.2 | `figures/sequential_seed42/05_round2_recovery_dynamics.png` | R2 recovery 速度 (5 段叠加) |
+| 6 | §5.2 | `figures/comparison_runs/04_trajectories_with_seq_shading.png` | seq vs shuffle 同图 overlay |
+| 7 | §5.2 | `figures/comparison_runs/03_forgetting_delta_per_run.png` | seq vs shuffle ΔR2-R1 配对柱 |
+| 10 | §5.3.1 | `figures/phase6_codetwice_seed42/al_segment_bins_pct.png` | live AL codetwice 6 段 trajectory |
+| 10-bis | §5.3.3 | `figures/phase6_codetwice_seed43/al_segment_bins_pct.png` | codetwice seed=43 cross-seed 对照 |
+| 11 | §5.4.1 | `figures/phase6_4round_codereuse_seed42/al_segment_bins_pct.png` | live AL 4round 20 段 trajectory |
+| 11-bis | §5.4.5 | `figures/phase6_4round_codereuse_seed43/al_segment_bins_pct.png` | 4round seed=43 cross-seed 对照 |
+| 12 | §5.4.1 | `figures/phase6_4round_codereuse_seed42/live_al_round_drops_4round__pct_1.png` | 5×3 cross-round drops grouped bar |
+| 12-bis | §5.4.5 | `figures/phase6_4round_codereuse_seed43/live_al_round_drops_4round__pct_1.png` | 4round seed=43 cross-round drops |
+| 13 | §5.4.3 | `figures/phase6_4round_codereuse_seed42/start_al_round_progression__start.png` | start AL × 3 window × 5 domain |
+| 13-bis | §5.4.5 | `figures/phase6_4round_codereuse_seed43/start_al_round_progression__start.png` | 4round seed=43 start AL progression |
+| 14 | §5.4.3 | `figures/phase6_4round_codereuse_seed42/start_al_round_progression__delta.png` | delta increments per transition |
+| 14-bis | §5.4.5 | `figures/phase6_4round_codereuse_seed43/start_al_round_progression__delta.png` | seed=43 delta increments cross-seed 对照 |
+| **15** | **§5.5** | **`figures/phase6_anchor_isolation_comparison.png`** | **决定性对比图：codetwice vs 4round, 18× isolation drop ratio** |
+| 15-bis | §5.5 | `figures/phase6_anchor_isolation_comparison_seed43.png` | seed=43 cross-seed (16.5× ratio) |
+| 16 | §5.3.2 | `figures/phase6_codetwice_seed42/frozen_eval_trajectory.png` | frozen-eval 5×36 trajectory (codetwice) |
+| 17 | §5.4.4 | `figures/phase6_4round_codereuse_seed42/frozen_eval_trajectory.png` | frozen-eval 5×120 trajectory (4round) |
+| 18 | §5.4.2 | `figures/phase6_4round_codereuse_seed42/live_al_round_progression.png` | 5 domain × 4 round × {start, end} dual binning (s42) |
+| 18-bis | §5.4.5 | `figures/phase6_4round_codereuse_seed43/live_al_round_progression.png` | dual-binning round progression cross-seed |
+| 19 | §5.4.3 | `figures/phase6_4round_codereuse_seed42/code_anchor_start_al_table.png` | code anchor start AL × 4 window 预渲染 table image |
+
+> Fig 6/7 已升级为 4-run（seq+shuf × seed=42+43），同图 4 条 trajectory 直接呈
+> seq-vs-shuf 对比 + cross-seed reproducibility。详见 §5.2.2。
+
+**Tables (paper 必入)**：
+
+| Table | 来源 | 内容 |
+|---|---|---|
+| 1 | `../draft-demo2/figures_v1/matrix.csv` | 6 × 5 / 7 × 5 accept_length matrix |
+| 2 | `figures/phase6_4round_codereuse_seed42/live_al_round_drops_4round__pct_1.csv` | 4round 5 × 3 forgetting drops |
+| 3 | `figures/phase6_4round_codereuse_seed42/start_al_round_progression__start.csv` | 5 × 3 × 4 start AL multi-window |
+| 4 | `figures/phase6_4round_codereuse_seed42/frozen_eval_trajectory.csv` | 4round frozen-eval per-(ckpt, eval) |
+
+**Bonus token convention**：所有 figures 统一 trainer 约定 floor=0。SGLang 原始 frozen-eval
+输出 (floor=1) 已经在 `analysis/frozen_eval_trajectory.py` 自动减 1（默认 `--subtract-bonus 1.0`）。
+README §7 详记两套约定。

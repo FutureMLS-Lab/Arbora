@@ -29,13 +29,19 @@ import re
 from pathlib import Path
 
 import matplotlib
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
 TRAIN_ORDER = [
-    "chat", "code", "commonsense", "finance", "math",
-    "mixed", "mix_no_math",  # mix_no_math row appears only if its ckpt was trained
+    "chat",
+    "code",
+    "commonsense",
+    "finance",
+    "math",
+    "mixed",
+    "mix_no_math",  # mix_no_math row appears only if its ckpt was trained
 ]
 # bench_matrix.sh writes benchmark-list in this exact order.
 EVAL_ORDER = ["chat", "code", "commonsense", "finance", "math"]
@@ -59,8 +65,10 @@ def load_results(results_dir: Path):
             data = json.load(f)
         cfgs = data.get("onlinesd", [])
         if len(cfgs) != len(EVAL_ORDER):
-            print(f"[warn] {p.name}: expected {len(EVAL_ORDER)} onlinesd cfgs, "
-                  f"got {len(cfgs)}; skipping")
+            print(
+                f"[warn] {p.name}: expected {len(EVAL_ORDER)} onlinesd cfgs, "
+                f"got {len(cfgs)}; skipping"
+            )
             continue
         out[train] = cfgs
     return out
@@ -98,7 +106,9 @@ def plot_heatmap(m, out_path: Path, train_order):
     ax.set_yticklabels(train_order)
     ax.set_xlabel("eval domain")
     ax.set_ylabel("train domain")
-    ax.set_title(f"draft-demo2 accept_length matrix ({len(train_order)} × {len(EVAL_ORDER)})")
+    ax.set_title(
+        f"draft-demo2 accept_length matrix ({len(train_order)} × {len(EVAL_ORDER)})"
+    )
     for i in range(m.shape[0]):
         for j in range(m.shape[1]):
             v = m[i, j]
@@ -106,9 +116,15 @@ def plot_heatmap(m, out_path: Path, train_order):
                 label = "—"
             else:
                 label = f"{v:.2f}"
-            ax.text(j, i, label, ha="center", va="center",
-                    color="white" if not np.isnan(v) and v < np.nanmean(m) else "black",
-                    fontsize=10)
+            ax.text(
+                j,
+                i,
+                label,
+                ha="center",
+                va="center",
+                color="white" if not np.isnan(v) and v < np.nanmean(m) else "black",
+                fontsize=10,
+            )
     fig.colorbar(im, ax=ax, label="accept_length")
     fig.tight_layout()
     fig.savefig(out_path)
@@ -121,16 +137,23 @@ def dump_csv(m, out_path: Path, train_order):
         w.writerow(["train\\eval"] + EVAL_ORDER)
         for i, t in enumerate(train_order):
             row = [t] + [
-                f"{m[i,j]:.4f}" if not np.isnan(m[i, j]) else "" for j in range(len(EVAL_ORDER))
+                f"{m[i,j]:.4f}" if not np.isnan(m[i, j]) else ""
+                for j in range(len(EVAL_ORDER))
             ]
             w.writerow(row)
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("results_dir", type=str, help="dir containing train_*_results_*.jsonl")
-    ap.add_argument("--out", type=str, default="experiments/draft-demo2/figures/matrix.png")
-    ap.add_argument("--csv", type=str, default="experiments/draft-demo2/figures/matrix.csv")
+    ap.add_argument(
+        "results_dir", type=str, help="dir containing train_*_results_*.jsonl"
+    )
+    ap.add_argument(
+        "--out", type=str, default="experiments/draft-demo2/figures/matrix.png"
+    )
+    ap.add_argument(
+        "--csv", type=str, default="experiments/draft-demo2/figures/matrix.csv"
+    )
     args = ap.parse_args()
 
     results_dir = Path(args.results_dir)
