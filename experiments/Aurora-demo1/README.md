@@ -534,3 +534,63 @@ trainer 约定。**所有 paper figures 统一 trainer 约定 floor=0**。
 
 新 Phase 进度（job 信息、bug 沉淀、命令、findings）一律记录在本 README 内（按
 既有 §3-§6 章节就近归位），不开新的 `PHASE*_RUN_NOTES.md`，除非用户明确要求拆分。
+
+---
+
+## 10. Phase 7：Llama-3.1-8B 第二 target + 自动化（2026-05-05 起）
+
+EMNLP deadline 2026-05-25。Phase 7 增补两项关键防御：
+
+1. **Llama-3.1-8B 作为第二 target**（关 single-target generalization 担忧）
+2. **(条件性) Replay traffic shape**（把 mitigation 从 observational 升级为 algorithmic）
+3. **Production-impact section** in Outline.md（AL drop → throughput / latency / cost translation）
+
+### §10.1 Branch + 文件清单
+
+- 工作 branch：`claude/phase7-llama-replay`（fork 自 Phase 6 wrap-up `405b1f2`）
+- TARGET 参数化（`_run_aurora_core.sh`：`TARGET={qwen3-4b,llama3.1-8b}` 默认 qwen3-4b 保持 Phase 6 byte-compat）
+- RESUME 模式（`RESUME_FROM_TIMELINE=1`）：跳过 `traffic_timeline.csv` 中 exit_code=0 的段，append-only 续训（用于 SLURM 3-day cap 超时恢复）
+
+NEW 文件：
+
+| Path | 用途 |
+|---|---|
+| `run_phase7_llama_sequential.sh` | Llama sequential（10 段）|
+| `run_phase7_llama_codetwice.sh` | Llama codetwice（6 段）|
+| `run_phase7_llama_4round.sh` | Llama 4round_codereuse（20 段）|
+| `snapshot_bench_phase7_llama_codetwice.sh` | Llama codetwice bench wave |
+| `snapshot_bench_phase7_llama_4round.sh` | Llama 4round bench wave（split 支持，`FILTER_ITER_MIN/MAX`）|
+| `tools/auto_resubmit.sh` | sbatch lifecycle wrapper：终态 TIMEOUT/NODE_FAIL/OOM 自动 RESUME 重投，cap 3 次 |
+| `tools/monitor_phase7.py` | read-only JSON 健康检查（squeue + sacct + traffic_timeline.csv + 错误模式 grep）|
+| `vendor/aurora/examples/llama3.1-8b-external-with-draft/` | 由 `setup_aurora.sh` §6.5 幂等创建 |
+
+MODIFIED：
+
+- `_run_aurora_core.sh`：`_resolve_target_config` 函数 + RESUME 跳过逻辑（commits `3192f61`, `ac3d582`）
+- `setup_aurora.sh`：§6.5 Llama HF prewarm + vendor patch hook（`3192f61`）
+- `preflight.sh`：§1/2/6 改 TARGET-aware（`55290a0`）
+- `AGENTS.md`：新增 §0.5.4 fix-and-replace 协议（`a77f0bc`）
+
+### §10.2 Walltime 预算（Llama ≈ Qwen × 1.7）
+
+| Run | Qwen 实测 | Llama 投影 | 单 sbatch fits 72h? |
+|---|---|---|---|
+| sequential 10×24K | 9.58h（job 81622）| 16-17h | ✓ |
+| codetwice 6×24K | 6.0h（job 83542）| 10-11h | ✓ |
+| 4round 20×24K | 18h22m（job 83541）| 31-33h | ✓（用 RESUME 兜底）|
+| bench wave codetwice 360 cells | 9h09m（job 83828）| ~16h | ✓ |
+| bench wave 4round 1200 cells | 30h+（job 83989）| ~53h | **必须 split**（FILTER_ITER 各半，~30h 每半）|
+
+### §10.3 Job log（待填）
+
+| Date | Job ID | Run tag | Status | 备注 |
+|---|---|---|---|---|
+| 2026-05-05 | TBD | phase7_llama_sequential_smoke_seed42 | PENDING | smoke 10×1K，下载完成后投递 |
+
+### §10.4 Bug fix table（追加在 §5 上下文之后）
+
+按 §5 风格记录 Phase 7 期间踩坑。空表 = 还没遇到。
+
+| Date | Bug | Fix commit | 影响 |
+|---|---|---|---|
+| — | — | — | — |
