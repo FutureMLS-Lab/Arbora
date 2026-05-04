@@ -69,6 +69,20 @@ for run_dir in "$CKPT_ROOT"/phase6_codetwice_seed*; do
         echo "WARN: $aurora_ckpt_root missing for $run_tag"
         continue
     fi
+    # Fail-fast: every iter_* dir must have hf/ converted (patch_eagle3_hf.py).
+    # Without this, a partial DCP→HF conversion silently produces an incomplete
+    # bench wave and a truncated frozen_eval_trajectory.csv.
+    unconverted=()
+    for iter_dir in "$aurora_ckpt_root"/iter_*; do
+        [[ -d "$iter_dir" ]] || continue
+        [[ -f "$iter_dir/hf/config.json" ]] || unconverted+=("$(basename "$iter_dir")")
+    done
+    if [[ ${#unconverted[@]} -gt 0 ]]; then
+        echo "FATAL: ${#unconverted[@]} ckpt(s) in $run_tag are missing hf/ conversion:" >&2
+        printf '  %s\n' "${unconverted[@]}" >&2
+        echo "Run: python tools/patch_eagle3_hf.py --run-dir $run_dir" >&2
+        exit 1
+    fi
     for iter_dir in "$aurora_ckpt_root"/*; do
         [[ -d "$iter_dir" && -f "$iter_dir/hf/config.json" ]] || continue
         iter_name=$(basename "$iter_dir")
