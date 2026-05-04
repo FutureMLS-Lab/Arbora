@@ -28,7 +28,6 @@ import sys
 from pathlib import Path
 from statistics import mean, stdev
 
-
 ITER_RE = re.compile(r"(\d+)(?!.*\d)")  # last contiguous run of digits
 
 
@@ -76,13 +75,21 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--results-root", type=Path, required=True)
     ap.add_argument("--checkpoints-root", type=Path, required=True)
-    ap.add_argument("--eval-domains", nargs="+", required=True,
-                    help="Eval domains in expected cell name suffix")
+    ap.add_argument(
+        "--eval-domains",
+        nargs="+",
+        required=True,
+        help="Eval domains in expected cell name suffix",
+    )
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--run-prefix", nargs="+", default=None,
-                    help="run dir name prefix(es) to scan; defaults are auto-derived "
-                         "from --out filename (frozen_eval_trajectory_<X>.csv → <X>_) "
-                         "and fall back to ['sequential_'] for the legacy sequential bench wave.")
+    ap.add_argument(
+        "--run-prefix",
+        nargs="+",
+        default=None,
+        help="run dir name prefix(es) to scan; defaults are auto-derived "
+        "from --out filename (frozen_eval_trajectory_<X>.csv → <X>_) "
+        "and fall back to ['sequential_'] for the legacy sequential bench wave.",
+    )
     args = ap.parse_args()
 
     # Auto-derive run prefix from --out filename if user didn't pass --run-prefix.
@@ -93,17 +100,26 @@ def main() -> int:
         out_stem = args.out.stem  # filename without extension
         suffix = ""
         if out_stem.startswith("frozen_eval_trajectory_"):
-            suffix = out_stem[len("frozen_eval_trajectory_"):]
+            suffix = out_stem[len("frozen_eval_trajectory_") :]
         args.run_prefix = [f"{suffix}_"] if suffix else ["sequential_"]
-    print(f"[ingest] scanning run dirs with prefix in {args.run_prefix}", file=sys.stderr)
+    print(
+        f"[ingest] scanning run dirs with prefix in {args.run_prefix}", file=sys.stderr
+    )
 
     rows: list[dict] = []
-    run_dirs = sorted(d for d in args.checkpoints_root.iterdir()
-                      if d.is_dir() and "smoke" not in d.name
-                      and any(d.name.startswith(p) for p in args.run_prefix))
+    run_dirs = sorted(
+        d
+        for d in args.checkpoints_root.iterdir()
+        if d.is_dir()
+        and "smoke" not in d.name
+        and any(d.name.startswith(p) for p in args.run_prefix)
+    )
     if not run_dirs:
-        print(f"WARN: no run dirs matching prefix(es) {args.run_prefix} "
-              f"under {args.checkpoints_root}", file=sys.stderr)
+        print(
+            f"WARN: no run dirs matching prefix(es) {args.run_prefix} "
+            f"under {args.checkpoints_root}",
+            file=sys.stderr,
+        )
         return 1
 
     for run_dir in run_dirs:
@@ -140,19 +156,21 @@ def main() -> int:
             iter_dir = run_dir / "checkpoints" / iter_name
             t_unix = iter_dir.stat().st_mtime if iter_dir.exists() else None
 
-            rows.append({
-                "run_tag": run_tag,
-                "seed": meta.get("seed", ""),
-                "iter": iter_step,
-                "iter_name": iter_name,
-                "t_unix": round(t_unix, 3) if t_unix else None,
-                "eval": eval_d,
-                "rep": rep,
-                **parsed,
-                "git_commit_specforge": meta.get("git_commit_specforge", ""),
-                "git_commit_aurora": meta.get("git_commit_aurora", ""),
-                "source_jsonl": jsonls[-1],
-            })
+            rows.append(
+                {
+                    "run_tag": run_tag,
+                    "seed": meta.get("seed", ""),
+                    "iter": iter_step,
+                    "iter_name": iter_name,
+                    "t_unix": round(t_unix, 3) if t_unix else None,
+                    "eval": eval_d,
+                    "rep": rep,
+                    **parsed,
+                    "git_commit_specforge": meta.get("git_commit_specforge", ""),
+                    "git_commit_aurora": meta.get("git_commit_aurora", ""),
+                    "source_jsonl": jsonls[-1],
+                }
+            )
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     if not rows:

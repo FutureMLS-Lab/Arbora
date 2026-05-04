@@ -26,10 +26,8 @@ Usage (login node, ~5 min CPU):
 
 import argparse
 import csv
-import hashlib
 import json
 import os
-import sys
 from collections import Counter
 from pathlib import Path
 
@@ -40,17 +38,22 @@ from pathlib import Path
 os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
 
 import matplotlib
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 from transformers import AutoTokenizer
 
-
 TRAIN_DOMAINS = [
-    "chat", "code", "commonsense", "finance", "math",
-    "mixed", "mix_no_math",
+    "chat",
+    "code",
+    "commonsense",
+    "finance",
+    "math",
+    "mixed",
+    "mix_no_math",
 ]
-EVAL_DOMAINS  = ["chat", "code", "commonsense", "finance", "math"]
+EVAL_DOMAINS = ["chat", "code", "commonsense", "finance", "math"]
 DRAFT_VOCAB_SIZE = 32000
 TARGET = "Qwen/Qwen3-4B"
 
@@ -87,11 +90,17 @@ def main():
     ap.add_argument("--dataset-suffix", default="_50k_with_resp.jsonl")
     ap.add_argument("--tokenizer", default=TARGET)
     ap.add_argument("--out-dir", default="./experiments/draft-demo2/figures_v1")
-    ap.add_argument("--max-samples", type=int, default=None,
-                    help="subsample each domain for speed (default: use all)")
+    ap.add_argument(
+        "--max-samples",
+        type=int,
+        default=None,
+        help="subsample each domain for speed (default: use all)",
+    )
     args = ap.parse_args()
 
-    print(f"loading tokenizer {args.tokenizer} (HF_ENDPOINT={os.environ.get('HF_ENDPOINT','default')}) ...")
+    print(
+        f"loading tokenizer {args.tokenizer} (HF_ENDPOINT={os.environ.get('HF_ENDPOINT','default')}) ..."
+    )
     tok = AutoTokenizer.from_pretrained(args.tokenizer, use_fast=True)
 
     # Tokenize each domain's assistant turns -> token freq Counter
@@ -105,12 +114,14 @@ def main():
         cnt, n = count_assistant_tokens(path, tok, max_samples=args.max_samples)
         domain_counter[d] = cnt
         n_unique = len(cnt)
-        n_total  = sum(cnt.values())
+        n_total = sum(cnt.values())
         # Self-coverage sanity (should match training log's 99.5-100%)
         self_top = set(t for t, _ in cnt.most_common(DRAFT_VOCAB_SIZE))
         self_cov = sum(f for t, f in cnt.items() if t in self_top) / n_total
-        print(f"  {d:12s} rows={n:6d} unique_tokens={n_unique:6d} "
-              f"total_tokens={n_total:10d} self_top32k_cov={self_cov:.4%}")
+        print(
+            f"  {d:12s} rows={n:6d} unique_tokens={n_unique:6d} "
+            f"total_tokens={n_total:10d} self_top32k_cov={self_cov:.4%}"
+        )
 
     # Derive top-32k vocab set per domain (= SpecForge's vocab_mapping, without
     # going through build_eagle3_dataset; equivalent for our purpose)
@@ -143,7 +154,10 @@ def main():
         w = csv.writer(f)
         w.writerow(["train\\eval"] + EVAL_DOMAINS)
         for i, A in enumerate(train_domains):
-            row = [A] + [f"{m[i,j]:.6f}" if not np.isnan(m[i, j]) else "" for j in range(len(EVAL_DOMAINS))]
+            row = [A] + [
+                f"{m[i,j]:.6f}" if not np.isnan(m[i, j]) else ""
+                for j in range(len(EVAL_DOMAINS))
+            ]
             w.writerow(row)
     print(f"\nwrote {csv_path}")
 
@@ -171,9 +185,17 @@ def main():
                 label = "—"
             else:
                 label = f"{v*100:.2f}%"
-            ax.text(j, i, label, ha="center", va="center",
-                    color="white" if (not np.isnan(v) and v < (vmin + vmax) / 2) else "black",
-                    fontsize=10)
+            ax.text(
+                j,
+                i,
+                label,
+                ha="center",
+                va="center",
+                color=(
+                    "white" if (not np.isnan(v) and v < (vmin + vmax) / 2) else "black"
+                ),
+                fontsize=10,
+            )
     fig.colorbar(im, ax=ax, label="coverage")
     fig.tight_layout()
     png_path = out_dir / "vocab_coverage_matrix.png"

@@ -37,17 +37,15 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-import numpy as np
 import matplotlib.pyplot as plt
-
 
 DOMAIN_ORDER = ["math", "code", "commonsense", "finance", "chat"]
 DOMAIN_COLORS = {
-    "math":        "#3b7dd8",
-    "code":        "#e87c1f",
+    "math": "#3b7dd8",
+    "code": "#e87c1f",
     "commonsense": "#5fab4a",
-    "finance":     "#c2453d",
-    "chat":        "#8c5fc4",
+    "finance": "#c2453d",
+    "chat": "#8c5fc4",
 }
 ANCHOR_DOMAIN = "code"
 
@@ -95,23 +93,28 @@ def domain_round_data(seg_data: dict[int, dict]) -> dict[str, dict[str, list[flo
             continue
         out[domain] = {
             "starts": [seg_data[s].get("first", nan) for s in segs[:4]],
-            "ends":   [seg_data[s].get("last",  nan) for s in segs[:4]],
+            "ends": [seg_data[s].get("last", nan) for s in segs[:4]],
         }
     return out
 
 
 def _fmt(v: float) -> str:
     import math
+
     return "  N/A " if math.isnan(v) else f"{v:>6.3f}"
 
 
 def print_anchor_table(csv_path: Path) -> None:
-    print(f"=== anchor domain '{ANCHOR_DOMAIN}': 4-round start/end (same prompts every round) ===")
-    print(f"{'bin_kind':<12} | "
-          f"{'R1 start':>8} {'R1 end':>7} | "
-          f"{'R2 start':>8} {'R2 end':>7} | "
-          f"{'R3 start':>8} {'R3 end':>7} | "
-          f"{'R4 start':>8} {'R4 end':>7}")
+    print(
+        f"=== anchor domain '{ANCHOR_DOMAIN}': 4-round start/end (same prompts every round) ==="
+    )
+    print(
+        f"{'bin_kind':<12} | "
+        f"{'R1 start':>8} {'R1 end':>7} | "
+        f"{'R2 start':>8} {'R2 end':>7} | "
+        f"{'R3 start':>8} {'R3 end':>7} | "
+        f"{'R4 start':>8} {'R4 end':>7}"
+    )
     print("-" * 105)
     for bin_kind in ["pct_1", "reqs_1000"]:
         seg_data = load_seg_data(csv_path, bin_kind)
@@ -137,17 +140,32 @@ def plot_progression(csv_path: Path, out_path: Path) -> None:
             if d is None:
                 continue
             color = DOMAIN_COLORS[domain]
-            is_anchor = (domain == ANCHOR_DOMAIN)
-            lw_end   = 3.2 if is_anchor else 1.7
+            is_anchor = domain == ANCHOR_DOMAIN
+            lw_end = 3.2 if is_anchor else 1.7
             lw_start = 2.6 if is_anchor else 1.2
-            mk_end   = 9   if is_anchor else 6
-            mk_start = 8   if is_anchor else 5
-            label_end   = f"{domain} end"   + (" (anchor)" if is_anchor else "")
+            mk_end = 9 if is_anchor else 6
+            mk_start = 8 if is_anchor else 5
+            label_end = f"{domain} end" + (" (anchor)" if is_anchor else "")
             label_start = f"{domain} start" + (" (anchor)" if is_anchor else "")
-            ax.plot(rounds, d["ends"], "o-", color=color, linewidth=lw_end,
-                    markersize=mk_end, label=label_end)
-            ax.plot(rounds, d["starts"], "s--", color=color, linewidth=lw_start,
-                    markersize=mk_start, alpha=0.75, label=label_start)
+            ax.plot(
+                rounds,
+                d["ends"],
+                "o-",
+                color=color,
+                linewidth=lw_end,
+                markersize=mk_end,
+                label=label_end,
+            )
+            ax.plot(
+                rounds,
+                d["starts"],
+                "s--",
+                color=color,
+                linewidth=lw_start,
+                markersize=mk_start,
+                alpha=0.75,
+                label=label_start,
+            )
 
         ax.set_title(f"bin_kind = {bin_kind}", fontsize=11)
         ax.set_xlabel("round occurrence (R1 = 1st time domain seen, R4 = 4th)")
@@ -157,10 +175,12 @@ def plot_progression(csv_path: Path, out_path: Path) -> None:
     axes[0].set_ylabel("mean AL  (start = first bin, end = last bin of segment)")
     axes[1].legend(loc="lower right", fontsize=7, ncol=2)
 
-    fig.suptitle("phase6_4round_codereuse: per-round start/end live AL trajectory\n"
-                 "(bold = code anchor with identical prompts every round; "
-                 "thin = non-anchor domains alternating r1/r2 prompts)",
-                 fontsize=11)
+    fig.suptitle(
+        "phase6_4round_codereuse: per-round start/end live AL trajectory\n"
+        "(bold = code anchor with identical prompts every round; "
+        "thin = non-anchor domains alternating r1/r2 prompts)",
+        fontsize=11,
+    )
     plt.tight_layout()
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -170,12 +190,16 @@ def plot_progression(csv_path: Path, out_path: Path) -> None:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--csv", type=Path, required=True,
-                    help="al_segment_bins.csv from al_segment_bins.py")
-    ap.add_argument("--out", type=Path, required=True,
-                    help="output PNG path")
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    ap.add_argument(
+        "--csv",
+        type=Path,
+        required=True,
+        help="al_segment_bins.csv from al_segment_bins.py",
+    )
+    ap.add_argument("--out", type=Path, required=True, help="output PNG path")
     args = ap.parse_args()
 
     if not args.csv.exists():

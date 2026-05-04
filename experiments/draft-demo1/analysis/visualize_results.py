@@ -9,30 +9,31 @@ import argparse
 import json
 import os
 import re
-import sys
 from pathlib import Path
 
 import matplotlib
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import matplotlib.ticker as ticker
 import numpy as np
 
-
-plt.rcParams.update({
-    "figure.facecolor": "white",
-    "axes.facecolor": "#fafafa",
-    "axes.grid": True,
-    "grid.alpha": 0.3,
-    "grid.linestyle": "--",
-    "font.size": 11,
-    "axes.titlesize": 14,
-    "axes.labelsize": 12,
-    "legend.fontsize": 10,
-    "figure.dpi": 150,
-    "savefig.dpi": 150,
-    "savefig.pad_inches": 0.2,
-})
+plt.rcParams.update(
+    {
+        "figure.facecolor": "white",
+        "axes.facecolor": "#fafafa",
+        "axes.grid": True,
+        "grid.alpha": 0.3,
+        "grid.linestyle": "--",
+        "font.size": 11,
+        "axes.titlesize": 14,
+        "axes.labelsize": 12,
+        "legend.fontsize": 10,
+        "figure.dpi": 150,
+        "savefig.dpi": 150,
+        "savefig.pad_inches": 0.2,
+    }
+)
 
 COLORS = ["#2563eb", "#dc2626", "#16a34a", "#f59e0b", "#8b5cf6", "#ec4899"]
 MARKERS = ["o", "s", "^", "D", "v", "P"]
@@ -89,7 +90,10 @@ def load_results(results_dir):
             checkpoints.append(entry)
 
     checkpoints.sort(key=lambda x: x["step"])
-    config_labels = sorted(config_labels, key=lambda x: int(re.search(r"\d+", x).group()) if re.search(r"\d+", x) else 0)
+    config_labels = sorted(
+        config_labels,
+        key=lambda x: int(re.search(r"\d+", x).group()) if re.search(r"\d+", x) else 0,
+    )
     return baseline, checkpoints, config_labels
 
 
@@ -100,8 +104,12 @@ def get_experiment_name(results_dir):
 def plot_accept_length(fig_dir, baseline, checkpoints, config_labels, exp_name):
     """Accept length per benchmark per config."""
     fig, axes = plt.subplots(1, 3, figsize=(20, 6))
-    fig.suptitle(f"{exp_name}: Accept Length vs Training Step",
-                 fontsize=15, fontweight="bold", y=1.03)
+    fig.suptitle(
+        f"{exp_name}: Accept Length vs Training Step",
+        fontsize=15,
+        fontweight="bold",
+        y=1.03,
+    )
 
     for i, bench in enumerate(BENCHMARKS):
         ax = axes[i]
@@ -112,17 +120,33 @@ def plot_accept_length(fig_dir, baseline, checkpoints, config_labels, exp_name):
             if steps:
                 color = COLORS[j % len(COLORS)]
                 marker = MARKERS[j % len(MARKERS)]
-                ax.plot(steps, vals, color=color, marker=marker, markersize=4,
-                        linewidth=1.8, label=label, alpha=0.9)
+                ax.plot(
+                    steps,
+                    vals,
+                    color=color,
+                    marker=marker,
+                    markersize=4,
+                    linewidth=1.8,
+                    label=label,
+                    alpha=0.9,
+                )
 
         # baseline reference line
         if bench in baseline:
-            ax.axhline(y=1.0, color="gray", linestyle="--", alpha=0.5, label="baseline (no draft)")
+            ax.axhline(
+                y=1.0,
+                color="gray",
+                linestyle="--",
+                alpha=0.5,
+                label="baseline (no draft)",
+            )
 
         ax.set_xlabel("Training Step")
         ax.set_ylabel("Accept Length")
         ax.set_title(BENCH_LABELS[bench], fontweight="bold")
-        ax.xaxis.set_major_formatter(ticker.FuncFormatter(lambda x, _: f"{x/1000:.0f}k"))
+        ax.xaxis.set_major_formatter(
+            ticker.FuncFormatter(lambda x, _: f"{x/1000:.0f}k")
+        )
         ax.legend(loc="best", framealpha=0.9)
 
     plt.tight_layout()
@@ -135,8 +159,12 @@ def plot_accept_length(fig_dir, baseline, checkpoints, config_labels, exp_name):
 def plot_speedup(fig_dir, baseline, checkpoints, config_labels, exp_name):
     """Speedup vs baseline per benchmark per config."""
     fig, axes = plt.subplots(1, 3, figsize=(20, 6))
-    fig.suptitle(f"{exp_name}: Speedup vs Training Step (throughput / baseline)",
-                 fontsize=15, fontweight="bold", y=1.03)
+    fig.suptitle(
+        f"{exp_name}: Speedup vs Training Step (throughput / baseline)",
+        fontsize=15,
+        fontweight="bold",
+        y=1.03,
+    )
 
     for i, bench in enumerate(BENCHMARKS):
         ax = axes[i]
@@ -152,14 +180,26 @@ def plot_speedup(fig_dir, baseline, checkpoints, config_labels, exp_name):
             if steps:
                 color = COLORS[j % len(COLORS)]
                 marker = MARKERS[j % len(MARKERS)]
-                ax.plot(steps, vals, color=color, marker=marker, markersize=4,
-                        linewidth=1.8, label=label, alpha=0.9)
+                ax.plot(
+                    steps,
+                    vals,
+                    color=color,
+                    marker=marker,
+                    markersize=4,
+                    linewidth=1.8,
+                    label=label,
+                    alpha=0.9,
+                )
 
-        ax.axhline(y=1.0, color="gray", linestyle="--", alpha=0.5, label="1.0x (no speedup)")
+        ax.axhline(
+            y=1.0, color="gray", linestyle="--", alpha=0.5, label="1.0x (no speedup)"
+        )
         ax.set_xlabel("Training Step")
         ax.set_ylabel("Speedup (x)")
         ax.set_title(BENCH_LABELS[bench], fontweight="bold")
-        ax.xaxis.set_major_formatter(ticker.FuncFormatter(lambda x, _: f"{x/1000:.0f}k"))
+        ax.xaxis.set_major_formatter(
+            ticker.FuncFormatter(lambda x, _: f"{x/1000:.0f}k")
+        )
         ax.legend(loc="best", framealpha=0.9)
 
     plt.tight_layout()
@@ -172,8 +212,12 @@ def plot_speedup(fig_dir, baseline, checkpoints, config_labels, exp_name):
 def plot_throughput(fig_dir, baseline, checkpoints, config_labels, exp_name):
     """Raw throughput (tok/s) per benchmark per config."""
     fig, axes = plt.subplots(1, 3, figsize=(20, 6))
-    fig.suptitle(f"{exp_name}: Throughput vs Training Step (tok/s)",
-                 fontsize=15, fontweight="bold", y=1.03)
+    fig.suptitle(
+        f"{exp_name}: Throughput vs Training Step (tok/s)",
+        fontsize=15,
+        fontweight="bold",
+        y=1.03,
+    )
 
     for i, bench in enumerate(BENCHMARKS):
         ax = axes[i]
@@ -186,17 +230,32 @@ def plot_throughput(fig_dir, baseline, checkpoints, config_labels, exp_name):
             if steps:
                 color = COLORS[j % len(COLORS)]
                 marker = MARKERS[j % len(MARKERS)]
-                ax.plot(steps, vals, color=color, marker=marker, markersize=4,
-                        linewidth=1.8, label=label, alpha=0.9)
+                ax.plot(
+                    steps,
+                    vals,
+                    color=color,
+                    marker=marker,
+                    markersize=4,
+                    linewidth=1.8,
+                    label=label,
+                    alpha=0.9,
+                )
 
         if baseline_tp > 0:
-            ax.axhline(y=baseline_tp, color="gray", linestyle="--", alpha=0.5,
-                       label=f"baseline ({baseline_tp:.0f} tok/s)")
+            ax.axhline(
+                y=baseline_tp,
+                color="gray",
+                linestyle="--",
+                alpha=0.5,
+                label=f"baseline ({baseline_tp:.0f} tok/s)",
+            )
 
         ax.set_xlabel("Training Step")
         ax.set_ylabel("Throughput (tok/s)")
         ax.set_title(BENCH_LABELS[bench], fontweight="bold")
-        ax.xaxis.set_major_formatter(ticker.FuncFormatter(lambda x, _: f"{x/1000:.0f}k"))
+        ax.xaxis.set_major_formatter(
+            ticker.FuncFormatter(lambda x, _: f"{x/1000:.0f}k")
+        )
         ax.legend(loc="best", framealpha=0.9)
 
     plt.tight_layout()
@@ -226,8 +285,12 @@ def plot_draft_tokens_tradeoff(fig_dir, baseline, checkpoints, config_labels, ex
     best_name = f"epoch_{best['epoch']}_step_{best['step']}"
 
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 6))
-    fig.suptitle(f"{exp_name}: Draft Tokens Tradeoff (best checkpoint: {best_name})",
-                 fontsize=14, fontweight="bold", y=1.03)
+    fig.suptitle(
+        f"{exp_name}: Draft Tokens Tradeoff (best checkpoint: {best_name})",
+        fontsize=14,
+        fontweight="bold",
+        y=1.03,
+    )
 
     for i, bench in enumerate(BENCHMARKS):
         color = COLORS[i % len(COLORS)]
@@ -239,7 +302,9 @@ def plot_draft_tokens_tradeoff(fig_dir, baseline, checkpoints, config_labels, ex
         baseline_tp = baseline.get(bench, {}).get("throughput", 0)
 
         for label in config_labels:
-            ndt = int(re.search(r"\d+", label).group()) if re.search(r"\d+", label) else 0
+            ndt = (
+                int(re.search(r"\d+", label).group()) if re.search(r"\d+", label) else 0
+            )
             al = best.get(f"{bench}_{label}_al", 0)
             tp = best.get(f"{bench}_{label}_tp", 0)
             if al > 0:
@@ -248,10 +313,24 @@ def plot_draft_tokens_tradeoff(fig_dir, baseline, checkpoints, config_labels, ex
                 speedup_list.append(tp / baseline_tp if baseline_tp > 0 else 0)
 
         if draft_tokens_list:
-            ax1.plot(draft_tokens_list, al_list, color=color, marker=marker,
-                     markersize=6, linewidth=2, label=BENCH_LABELS[bench])
-            ax2.plot(draft_tokens_list, speedup_list, color=color, marker=marker,
-                     markersize=6, linewidth=2, label=BENCH_LABELS[bench])
+            ax1.plot(
+                draft_tokens_list,
+                al_list,
+                color=color,
+                marker=marker,
+                markersize=6,
+                linewidth=2,
+                label=BENCH_LABELS[bench],
+            )
+            ax2.plot(
+                draft_tokens_list,
+                speedup_list,
+                color=color,
+                marker=marker,
+                markersize=6,
+                linewidth=2,
+                label=BENCH_LABELS[bench],
+            )
 
     ax1.set_xlabel("Draft Tokens")
     ax1.set_ylabel("Accept Length")
@@ -297,7 +376,7 @@ def save_summary_table(fig_dir, baseline, checkpoints, config_labels, exp_name):
         for _ in config_labels:
             sub += f" | {'AccLen':^8} {'tok/s':^7} {'Speedup':^7}"
         lines.append(sub)
-        lines.append(f"  {'-'*28}" + ("-+-" + "-"*24) * len(config_labels))
+        lines.append(f"  {'-'*28}" + ("-+-" + "-" * 24) * len(config_labels))
 
         for r in checkpoints:
             ckpt = f"epoch_{r['epoch']}_step_{r['step']}"
@@ -319,8 +398,12 @@ def save_summary_table(fig_dir, baseline, checkpoints, config_labels, exp_name):
 
 def main():
     parser = argparse.ArgumentParser(description="Visualize benchmark results")
-    parser.add_argument("results_dirs", nargs="+", help="One or more results/ directories")
-    parser.add_argument("-o", "--output-dir", default=None, help="Output directory for figures")
+    parser.add_argument(
+        "results_dirs", nargs="+", help="One or more results/ directories"
+    )
+    parser.add_argument(
+        "-o", "--output-dir", default=None, help="Output directory for figures"
+    )
     args = parser.parse_args()
 
     for d in args.results_dirs:
@@ -335,7 +418,9 @@ def main():
             print(f"No results in {d}")
             continue
 
-        print(f"Loaded {len(checkpoints)} checkpoints, {len(config_labels)} configs from {exp_name}")
+        print(
+            f"Loaded {len(checkpoints)} checkpoints, {len(config_labels)} configs from {exp_name}"
+        )
 
         if args.output_dir:
             fig_dir = args.output_dir
@@ -347,7 +432,9 @@ def main():
         plot_accept_length(fig_dir, baseline, checkpoints, config_labels, exp_name)
         plot_throughput(fig_dir, baseline, checkpoints, config_labels, exp_name)
         plot_speedup(fig_dir, baseline, checkpoints, config_labels, exp_name)
-        plot_draft_tokens_tradeoff(fig_dir, baseline, checkpoints, config_labels, exp_name)
+        plot_draft_tokens_tradeoff(
+            fig_dir, baseline, checkpoints, config_labels, exp_name
+        )
         save_summary_table(fig_dir, baseline, checkpoints, config_labels, exp_name)
         print("\nDone!")
 

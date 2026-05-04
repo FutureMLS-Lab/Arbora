@@ -47,8 +47,9 @@ def iter_step(name: str) -> int:
     return int(m.group(1)) if m else 0
 
 
-def bootstrap_ci(values: list[float], n_boot: int = 1000, alpha: float = 0.05,
-                 seed: int = 42) -> tuple[float, float, float]:
+def bootstrap_ci(
+    values: list[float], n_boot: int = 1000, alpha: float = 0.05, seed: int = 42
+) -> tuple[float, float, float]:
     """Returns (mean, lo, hi)."""
     if len(values) == 0:
         return float("nan"), float("nan"), float("nan")
@@ -57,18 +58,30 @@ def bootstrap_ci(values: list[float], n_boot: int = 1000, alpha: float = 0.05,
     rng = np.random.default_rng(seed)
     arr = np.array(values, dtype=float)
     means = rng.choice(arr, size=(n_boot, arr.size), replace=True).mean(axis=1)
-    return float(arr.mean()), float(np.quantile(means, alpha / 2)), float(np.quantile(means, 1 - alpha / 2))
+    return (
+        float(arr.mean()),
+        float(np.quantile(means, alpha / 2)),
+        float(np.quantile(means, 1 - alpha / 2)),
+    )
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--frozen-csv", type=Path, required=True,
-                    help="Phase 6 ingest output (frozen-checkpoint AL × eval × snapshot)")
+    ap.add_argument(
+        "--frozen-csv",
+        type=Path,
+        required=True,
+        help="Phase 6 ingest output (frozen-checkpoint AL × eval × snapshot)",
+    )
     ap.add_argument("--timeline-csv", type=Path, required=True)
     ap.add_argument("--baseline-static-csv", type=Path, default=None)
     ap.add_argument("--out", type=Path, required=True, help="Markdown summary path")
     ap.add_argument("--bootstrap", type=int, default=1000)
-    ap.add_argument("--domains", nargs="*", default=["math", "code", "commonsense", "finance", "chat"])
+    ap.add_argument(
+        "--domains",
+        nargs="*",
+        default=["math", "code", "commonsense", "finance", "chat"],
+    )
     args = ap.parse_args()
 
     timeline = load_csv(args.timeline_csv)
@@ -91,7 +104,7 @@ def main() -> int:
     seg_window: dict[tuple[int, str], tuple[float, float]] = {}
     for row in timeline:
         try:
-            seg = row["segment"]              # "round1/math"
+            seg = row["segment"]  # "round1/math"
             t0 = float(row["start_unix"])
             t1 = float(row["end_unix"])
         except (KeyError, ValueError):
@@ -113,7 +126,10 @@ def main() -> int:
         frozen_iter_eval[(r["iter_name"], r["eval"])].append(al)
 
     # Static baselines (2-tier)
-    baselines: dict[str, dict[str, float]] = {"baseline_round1": {}, "baseline_round1_2": {}}
+    baselines: dict[str, dict[str, float]] = {
+        "baseline_round1": {},
+        "baseline_round1_2": {},
+    }
     if args.baseline_static_csv and args.baseline_static_csv.exists():
         for r in load_csv(args.baseline_static_csv):
             ckpt = r.get("ckpt", "")
@@ -124,13 +140,17 @@ def main() -> int:
                     pass
 
     # Compute per-domain metrics
-    md = ["# Forgetting metrics", "",
-          f"Source frozen csv: `{args.frozen_csv}`",
-          f"Timeline: `{args.timeline_csv}`",
-          f"Offline shuffle baseline-1 (round1, 120K samples): {dict(baselines['baseline_round1'])}",
-          f"Offline shuffle baseline-2 (round1+round2, 240K samples): {dict(baselines['baseline_round1_2'])}",
-          "", "| domain | peak_R1 | end_R1 | return_R2 | peak_R2 | forgetting | recovery | vs_b1 (R1 end) | vs_b2 (R2 end) |",
-          "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    md = [
+        "# Forgetting metrics",
+        "",
+        f"Source frozen csv: `{args.frozen_csv}`",
+        f"Timeline: `{args.timeline_csv}`",
+        f"Offline shuffle baseline-1 (round1, 120K samples): {dict(baselines['baseline_round1'])}",
+        f"Offline shuffle baseline-2 (round1+round2, 240K samples): {dict(baselines['baseline_round1_2'])}",
+        "",
+        "| domain | peak_R1 | end_R1 | return_R2 | peak_R2 | forgetting | recovery | vs_b1 (R1 end) | vs_b2 (R2 end) |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
 
     summary: dict[str, dict[str, float]] = {}
     for d in args.domains:
@@ -138,6 +158,7 @@ def main() -> int:
         win2 = seg_window.get((2, d))
         if not (win1 and win2):
             continue
+
         # Iters whose t_unix lies in each window, AL on D's own eval, mean across reps
         def als_in(window: tuple[float, float]) -> list[tuple[str, float]]:
             t0, t1 = window
@@ -158,46 +179,73 @@ def main() -> int:
 
         peak1 = max(v for _, v in r1)
         end1 = r1[-1][1]
-        ret2 = r2[0][1]                                  # AL at first snapshot of round2 D
+        ret2 = r2[0][1]  # AL at first snapshot of round2 D
         peak2 = max(v for _, v in r2)
 
         forgetting = peak1 - ret2
         recovery = peak2 - ret2
-        b1 = baselines["baseline_round1"].get(d, float("nan"))      # online R1 end vs offline 120K
-        b2 = baselines["baseline_round1_2"].get(d, float("nan"))    # online R2 peak vs offline 240K
+        b1 = baselines["baseline_round1"].get(
+            d, float("nan")
+        )  # online R1 end vs offline 120K
+        b2 = baselines["baseline_round1_2"].get(
+            d, float("nan")
+        )  # online R2 peak vs offline 240K
         vs_b1 = end1 - b1
         vs_b2 = peak2 - b2
 
-        md.append(f"| {d} | {peak1:.3f} | {end1:.3f} | {ret2:.3f} | {peak2:.3f} | "
-                  f"{forgetting:+.3f} | {recovery:+.3f} | {vs_b1:+.3f} | {vs_b2:+.3f} |")
+        md.append(
+            f"| {d} | {peak1:.3f} | {end1:.3f} | {ret2:.3f} | {peak2:.3f} | "
+            f"{forgetting:+.3f} | {recovery:+.3f} | {vs_b1:+.3f} | {vs_b2:+.3f} |"
+        )
 
-        summary[d] = dict(peak_round1=peak1, end_round1=end1, return_round2=ret2,
-                          peak_round2=peak2, forgetting=forgetting, recovery=recovery,
-                          vs_baseline_round1=vs_b1, vs_baseline_round1_2=vs_b2)
+        summary[d] = dict(
+            peak_round1=peak1,
+            end_round1=end1,
+            return_round2=ret2,
+            peak_round2=peak2,
+            forgetting=forgetting,
+            recovery=recovery,
+            vs_baseline_round1=vs_b1,
+            vs_baseline_round1_2=vs_b2,
+        )
 
     md.append("")
     md.append("**Reading the table:**")
     md.append("- `forgetting > 0`: AL on D dropped while trainer was on other domains.")
     md.append("- `recovery > 0`: round2 re-training on D climbed back up from the dip.")
-    md.append("- `vs_b1`: online END-OF-ROUND-1 AL on D minus offline-shuffle-120K AL on D.")
-    md.append("  Positive → online sequential beats offline shuffle on equal data; negative → offline wins.")
-    md.append("- `vs_b2`: online ROUND-2-PEAK AL on D minus offline-shuffle-240K AL on D.")
+    md.append(
+        "- `vs_b1`: online END-OF-ROUND-1 AL on D minus offline-shuffle-120K AL on D."
+    )
+    md.append(
+        "  Positive → online sequential beats offline shuffle on equal data; negative → offline wins."
+    )
+    md.append(
+        "- `vs_b2`: online ROUND-2-PEAK AL on D minus offline-shuffle-240K AL on D."
+    )
     md.append("  Same interpretation, but at 2× exposure.")
     md.append("")
 
     # Aggregate across domains with bootstrap CI
     all_forget = [v["forgetting"] for v in summary.values()]
     all_recover = [v["recovery"] for v in summary.values()]
-    all_vs_b1 = [v["vs_baseline_round1"] for v in summary.values()
-                 if v["vs_baseline_round1"] == v["vs_baseline_round1"]]
-    all_vs_b2 = [v["vs_baseline_round1_2"] for v in summary.values()
-                 if v["vs_baseline_round1_2"] == v["vs_baseline_round1_2"]]
+    all_vs_b1 = [
+        v["vs_baseline_round1"]
+        for v in summary.values()
+        if v["vs_baseline_round1"] == v["vs_baseline_round1"]
+    ]
+    all_vs_b2 = [
+        v["vs_baseline_round1_2"]
+        for v in summary.values()
+        if v["vs_baseline_round1_2"] == v["vs_baseline_round1_2"]
+    ]
 
     md.append("## Aggregate (across domains)")
-    for label, vals in (("forgetting", all_forget),
-                        ("recovery", all_recover),
-                        ("vs_baseline_round1 (online_R1_end - offline_120K)", all_vs_b1),
-                        ("vs_baseline_round1_2 (online_R2_peak - offline_240K)", all_vs_b2)):
+    for label, vals in (
+        ("forgetting", all_forget),
+        ("recovery", all_recover),
+        ("vs_baseline_round1 (online_R1_end - offline_120K)", all_vs_b1),
+        ("vs_baseline_round1_2 (online_R2_peak - offline_240K)", all_vs_b2),
+    ):
         if not vals:
             continue
         m, lo, hi = bootstrap_ci(vals, n_boot=args.bootstrap)

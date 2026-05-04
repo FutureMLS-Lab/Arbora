@@ -35,14 +35,11 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
-import sys
 from pathlib import Path
 
 import torch
 import torch.distributed.checkpoint as dcp
 from safetensors.torch import save_file
-
 
 DCP_PREFIX = "model_state.model.draft_model."
 DRAFT_VOCAB_SIZE = 32000  # phase6 / sequential / shuffled all use 32K draft vocab
@@ -76,6 +73,7 @@ def already_converted(hf_dir: Path) -> bool:
         return False
     # Inspect safetensors header for t2d/d2t presence (cheap, no full load)
     from safetensors import safe_open
+
     try:
         with safe_open(str(sf_path), framework="pt") as f:
             keys = set(f.keys())
@@ -104,15 +102,17 @@ def convert_one(iter_dir: Path, base_config_path: Path, force: bool) -> str:
         if not k.startswith(DCP_PREFIX):
             unexpected.append(k)
             continue
-        new_k = k[len(DCP_PREFIX):]
+        new_k = k[len(DCP_PREFIX) :]
         v = v.contiguous()
         if new_k in INT_KEYS:
             weights[new_k] = v
         else:
             weights[new_k] = v.to(torch.bfloat16)
     if unexpected:
-        print(f"  warning: {len(unexpected)} unexpected DCP keys (no '{DCP_PREFIX}' prefix); "
-              f"first: {unexpected[:3]}")
+        print(
+            f"  warning: {len(unexpected)} unexpected DCP keys (no '{DCP_PREFIX}' prefix); "
+            f"first: {unexpected[:3]}"
+        )
 
     # Sanity-check critical keys
     for required in ("t2d", "d2t", "lm_head.weight", "embed_tokens.weight"):
@@ -121,8 +121,10 @@ def convert_one(iter_dir: Path, base_config_path: Path, force: bool) -> str:
 
     lm = weights["lm_head.weight"]
     if lm.shape[0] != DRAFT_VOCAB_SIZE:
-        return (f"FAIL: lm_head.weight shape[0]={lm.shape[0]} != "
-                f"DRAFT_VOCAB_SIZE={DRAFT_VOCAB_SIZE} — assumption broken")
+        return (
+            f"FAIL: lm_head.weight shape[0]={lm.shape[0]} != "
+            f"DRAFT_VOCAB_SIZE={DRAFT_VOCAB_SIZE} — assumption broken"
+        )
 
     # Write outputs
     hf_dir.mkdir(parents=True, exist_ok=True)
@@ -140,16 +142,20 @@ def convert_one(iter_dir: Path, base_config_path: Path, force: bool) -> str:
     with cfg_path.open("w") as f:
         json.dump(cfg, f, indent=2)
 
-    return (f"OK: {len(weights)} keys, "
-            f"safetensors={sf_size_gb:.2f}GB, "
-            f"draft_vocab_size={DRAFT_VOCAB_SIZE}")
+    return (
+        f"OK: {len(weights)} keys, "
+        f"safetensors={sf_size_gb:.2f}GB, "
+        f"draft_vocab_size={DRAFT_VOCAB_SIZE}"
+    )
 
 
 def find_iter_dirs(run_dir: Path) -> list[Path]:
     base = run_dir / "checkpoints"
     if not base.exists():
         raise FileNotFoundError(f"{base} does not exist")
-    return sorted(d for d in base.iterdir() if d.is_dir() and d.name.startswith("iter_"))
+    return sorted(
+        d for d in base.iterdir() if d.is_dir() and d.name.startswith("iter_")
+    )
 
 
 def find_base_config(iter_dir: Path) -> Path:
@@ -160,22 +166,36 @@ def find_base_config(iter_dir: Path) -> Path:
     if not candidate.exists():
         raise FileNotFoundError(
             f"could not find scratch_draft_model/config.json under {run_dir}; "
-            f"tried {candidate}")
+            f"tried {candidate}"
+        )
     return candidate
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     g = ap.add_mutually_exclusive_group(required=True)
-    g.add_argument("--run-dir", type=Path,
-                   help="run dir, e.g. checkpoints/phase6_codetwice_seed42 (loops all iter_xxx)")
-    g.add_argument("--iter-dir", type=Path,
-                   help="single iter dir, e.g. .../iter_0000501")
-    ap.add_argument("--base-config", type=Path, default=None,
-                    help="config.json template (default: <run>/scratch_draft_model/config.json)")
-    ap.add_argument("-f", "--force", action="store_true",
-                    help="redo even if already-converted check passes")
+    g.add_argument(
+        "--run-dir",
+        type=Path,
+        help="run dir, e.g. checkpoints/phase6_codetwice_seed42 (loops all iter_xxx)",
+    )
+    g.add_argument(
+        "--iter-dir", type=Path, help="single iter dir, e.g. .../iter_0000501"
+    )
+    ap.add_argument(
+        "--base-config",
+        type=Path,
+        default=None,
+        help="config.json template (default: <run>/scratch_draft_model/config.json)",
+    )
+    ap.add_argument(
+        "-f",
+        "--force",
+        action="store_true",
+        help="redo even if already-converted check passes",
+    )
     args = ap.parse_args()
 
     if args.iter_dir:

@@ -41,9 +41,7 @@ import argparse
 import csv
 import sys
 from pathlib import Path
-from collections import defaultdict
 
-import numpy as np
 import matplotlib.pyplot as plt
 
 
@@ -88,15 +86,16 @@ def get_pct1_bins(csv_path: Path, seg_idx: int) -> tuple[float, float, int, int]
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--codetwice-csv", type=Path, required=True)
     ap.add_argument("--fourround-csv", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
 
     runs = {
-        "codetwice  (back-to-back, 0 non-code segs in between)":     args.codetwice_csv,
+        "codetwice  (back-to-back, 0 non-code segs in between)": args.codetwice_csv,
         "4round_codereuse  (4 non-code segs in between)": args.fourround_csv,
     }
 
@@ -114,35 +113,43 @@ def main() -> int:
         b2_0, b2_99, n2_0, n2_99 = get_pct1_bins(path, s2)
         data[label] = {
             "seg_indices": (s1, s2),
-            "code1_start": (b1_0,  n1_0),
-            "code1_end":   (b1_99, n1_99),
-            "code2_start": (b2_0,  n2_0),
-            "code2_end":   (b2_99, n2_99),
-            "drop_btw":    b1_99 - b2_0,   # isolation drop = end1 − start2
+            "code1_start": (b1_0, n1_0),
+            "code1_end": (b1_99, n1_99),
+            "code2_start": (b2_0, n2_0),
+            "code2_end": (b2_99, n2_99),
+            "drop_btw": b1_99 - b2_0,  # isolation drop = end1 − start2
             "gain_within_seg2": b2_99 - b2_0,
         }
 
     # --- print table ---
     print(f"=== anchor (code) re-exposure: codetwice vs 4round_codereuse ===")
-    print(f"{'experiment':<55} | {'code1 segs':>11} | "
-          f"{'code1_start':>11} {'code1_end':>10} | {'code2_start':>11} {'code2_end':>10} | "
-          f"{'isolation drop':>15} | {'within-seg2 gain':>17}")
+    print(
+        f"{'experiment':<55} | {'code1 segs':>11} | "
+        f"{'code1_start':>11} {'code1_end':>10} | {'code2_start':>11} {'code2_end':>10} | "
+        f"{'isolation drop':>15} | {'within-seg2 gain':>17}"
+    )
     print("-" * 165)
     for label, d in data.items():
         s1, s2 = d["seg_indices"]
-        print(f"{label:<55} | "
-              f"{f'{s1}, {s2}':>11} | "
-              f"{d['code1_start'][0]:>11.3f} {d['code1_end'][0]:>10.3f} | "
-              f"{d['code2_start'][0]:>11.3f} {d['code2_end'][0]:>10.3f} | "
-              f"{d['drop_btw']:>+15.3f} | "
-              f"{d['gain_within_seg2']:>+17.3f}")
+        print(
+            f"{label:<55} | "
+            f"{f'{s1}, {s2}':>11} | "
+            f"{d['code1_start'][0]:>11.3f} {d['code1_end'][0]:>10.3f} | "
+            f"{d['code2_start'][0]:>11.3f} {d['code2_end'][0]:>10.3f} | "
+            f"{d['drop_btw']:>+15.3f} | "
+            f"{d['gain_within_seg2']:>+17.3f}"
+        )
 
     # --- plot ---
     fig, ax = plt.subplots(figsize=(12, 7))
 
     x_positions = [1, 2, 3, 4]
-    x_labels = ["code¹ start\n(1% bin 0)", "code¹ end\n(1% bin 99)",
-                "code² start\n(1% bin 0)", "code² end\n(1% bin 99)"]
+    x_labels = [
+        "code¹ start\n(1% bin 0)",
+        "code¹ end\n(1% bin 99)",
+        "code² start\n(1% bin 0)",
+        "code² end\n(1% bin 99)",
+    ]
 
     colors = ["#e87c1f", "#3b7dd8"]  # orange = codetwice, blue = 4round
     line_styles = ["-", "--"]
@@ -155,23 +162,53 @@ def main() -> int:
     series = [data[labels[0]], data[labels[1]]]
 
     for i, (label, d) in enumerate(zip(labels, series)):
-        ys = [d["code1_start"][0], d["code1_end"][0],
-              d["code2_start"][0], d["code2_end"][0]]
+        ys = [
+            d["code1_start"][0],
+            d["code1_end"][0],
+            d["code2_start"][0],
+            d["code2_end"][0],
+        ]
         # Plot the in-segment portions (1→2 and 3→4) solid
-        ax.plot([x_positions[0], x_positions[1]], [ys[0], ys[1]],
-                line_styles[i], color=colors[i], linewidth=2.5,
-                marker=markers[i], markersize=10, label=label)
-        ax.plot([x_positions[2], x_positions[3]], [ys[2], ys[3]],
-                line_styles[i], color=colors[i], linewidth=2.5,
-                marker=markers[i], markersize=10)
+        ax.plot(
+            [x_positions[0], x_positions[1]],
+            [ys[0], ys[1]],
+            line_styles[i],
+            color=colors[i],
+            linewidth=2.5,
+            marker=markers[i],
+            markersize=10,
+            label=label,
+        )
+        ax.plot(
+            [x_positions[2], x_positions[3]],
+            [ys[2], ys[3]],
+            line_styles[i],
+            color=colors[i],
+            linewidth=2.5,
+            marker=markers[i],
+            markersize=10,
+        )
         # Plot the isolation gap (2→3) as a thin dotted connector
-        ax.plot([x_positions[1], x_positions[2]], [ys[1], ys[2]],
-                ":", color=colors[i], linewidth=1.4, alpha=0.6)
+        ax.plot(
+            [x_positions[1], x_positions[2]],
+            [ys[1], ys[2]],
+            ":",
+            color=colors[i],
+            linewidth=1.4,
+            alpha=0.6,
+        )
         # value labels — offset orange above, blue below to avoid overlap
         for xp, y in zip(x_positions, ys):
-            ax.text(xp, y + value_label_offsets[i], f"{y:.3f}",
-                    ha="center", va=value_label_va[i],
-                    fontsize=10, color=colors[i], fontweight="bold")
+            ax.text(
+                xp,
+                y + value_label_offsets[i],
+                f"{y:.3f}",
+                ha="center",
+                va=value_label_va[i],
+                fontsize=10,
+                color=colors[i],
+                fontweight="bold",
+            )
 
     # --- isolation-drop annotations (separated to avoid overlap) ---
     # codetwice: small drop, place annotation HIGH ABOVE the line
@@ -180,36 +217,62 @@ def main() -> int:
     fr = series[1]
     ax.annotate(
         f"codetwice isolation drop = +{cd['drop_btw']:.3f}\n(in measurement noise → no forget)",
-        xy=(2.5, (cd['code1_end'][0] + cd['code2_start'][0]) / 2),
+        xy=(2.5, (cd["code1_end"][0] + cd["code2_start"][0]) / 2),
         xytext=(3.05, 2.55),
-        ha="center", fontsize=10, color=colors[0], fontweight="bold",
-        bbox=dict(boxstyle="round,pad=0.4", facecolor="white",
-                  edgecolor=colors[0], alpha=0.95),
+        ha="center",
+        fontsize=10,
+        color=colors[0],
+        fontweight="bold",
+        bbox=dict(
+            boxstyle="round,pad=0.4", facecolor="white", edgecolor=colors[0], alpha=0.95
+        ),
         arrowprops=dict(arrowstyle="->", color=colors[0], lw=1.4),
     )
     ax.annotate(
         f"4round isolation drop = +{fr['drop_btw']:.3f}\n(true forgetting after 4 non-code segs)",
-        xy=(2.5, (fr['code1_end'][0] + fr['code2_start'][0]) / 2),
+        xy=(2.5, (fr["code1_end"][0] + fr["code2_start"][0]) / 2),
         xytext=(1.65, 1.05),
-        ha="center", fontsize=10, color=colors[1], fontweight="bold",
-        bbox=dict(boxstyle="round,pad=0.4", facecolor="white",
-                  edgecolor=colors[1], alpha=0.95),
+        ha="center",
+        fontsize=10,
+        color=colors[1],
+        fontweight="bold",
+        bbox=dict(
+            boxstyle="round,pad=0.4", facecolor="white", edgecolor=colors[1], alpha=0.95
+        ),
         arrowprops=dict(arrowstyle="->", color=colors[1], lw=1.4),
     )
 
     # Vertical separator + segment region labels (above the data area)
     ax.axvline(x=2.5, color="gray", linestyle=":", alpha=0.5, linewidth=1)
-    ax.text(1.5, 2.83, "code¹ segment (24K reqs)",
-            ha="center", va="bottom", fontsize=10, color="dimgray",
-            fontweight="bold")
-    ax.text(3.5, 2.83, "code² segment (24K reqs)",
-            ha="center", va="bottom", fontsize=10, color="dimgray",
-            fontweight="bold")
+    ax.text(
+        1.5,
+        2.83,
+        "code¹ segment (24K reqs)",
+        ha="center",
+        va="bottom",
+        fontsize=10,
+        color="dimgray",
+        fontweight="bold",
+    )
+    ax.text(
+        3.5,
+        2.83,
+        "code² segment (24K reqs)",
+        ha="center",
+        va="bottom",
+        fontsize=10,
+        color="dimgray",
+        fontweight="bold",
+    )
 
     ax.set_xticks(x_positions)
     ax.set_xticklabels(x_labels, fontsize=10)
-    ax.set_ylabel("mean acc_len  (pct_1 binning, first / last 1% of segment)", fontsize=11)
-    ax.set_xlabel("relative position within / across the two code segments", fontsize=11)
+    ax.set_ylabel(
+        "mean acc_len  (pct_1 binning, first / last 1% of segment)", fontsize=11
+    )
+    ax.set_xlabel(
+        "relative position within / across the two code segments", fontsize=11
+    )
     ax.set_title(
         "Anchor (code) re-exposure: codetwice (back-to-back) vs 4round_codereuse (4-seg gap)\n"
         "Same round1/code.jsonl prompts (byte-identical, --no-shuffle, --temperature 0) — only difference is the isolation gap",

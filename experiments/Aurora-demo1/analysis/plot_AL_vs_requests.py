@@ -22,13 +22,14 @@ Two input modes for per-step data, in order of preference:
 
 Output: experiments/Aurora-demo1/figures/<run_tag>/06_AL_vs_requests.png
 """
-import sys
-import re
 import csv
 import datetime
+import re
+import sys
 from pathlib import Path
-import matplotlib.pyplot as plt
+
 import matplotlib as mpl
+import matplotlib.pyplot as plt
 import numpy as np
 
 DOMAINS = ["math", "code", "commonsense", "finance", "chat"]
@@ -36,11 +37,11 @@ SEGMENTS = [f"round{r}/{d}" for r in (1, 2) for d in DOMAINS]
 # 5 distinct colors, one per domain. Same-domain segments (R1 + R2) share
 # color so the eye groups "math at start" with "math at middle".
 DOMAIN_COLORS = {
-    "math": "#1f77b4",       # blue
-    "code": "#ff7f0e",       # orange
-    "commonsense": "#2ca02c", # green
-    "finance": "#d62728",    # red
-    "chat": "#9467bd",       # purple
+    "math": "#1f77b4",  # blue
+    "code": "#ff7f0e",  # orange
+    "commonsense": "#2ca02c",  # green
+    "finance": "#d62728",  # red
+    "chat": "#9467bd",  # purple
 }
 PER_SEG_DEFAULT = 24000
 
@@ -77,15 +78,27 @@ def parse_line_ts(line: str) -> float | None:
 
 
 def setup_style():
-    mpl.rcParams.update({
-        "figure.dpi": 110, "savefig.dpi": 300, "savefig.bbox": "tight",
-        "font.family": "DejaVu Sans", "font.size": 12,
-        "axes.titlesize": 15, "axes.titleweight": "bold", "axes.labelsize": 13,
-        "axes.spines.top": False, "axes.spines.right": False,
-        "axes.grid": True, "grid.alpha": 0.25, "grid.linestyle": "--",
-        "legend.fontsize": 11, "legend.frameon": False,
-        "xtick.labelsize": 11, "ytick.labelsize": 11,
-    })
+    mpl.rcParams.update(
+        {
+            "figure.dpi": 110,
+            "savefig.dpi": 300,
+            "savefig.bbox": "tight",
+            "font.family": "DejaVu Sans",
+            "font.size": 12,
+            "axes.titlesize": 15,
+            "axes.titleweight": "bold",
+            "axes.labelsize": 13,
+            "axes.spines.top": False,
+            "axes.spines.right": False,
+            "axes.grid": True,
+            "grid.alpha": 0.25,
+            "grid.linestyle": "--",
+            "legend.fontsize": 11,
+            "legend.frameon": False,
+            "xtick.labelsize": 11,
+            "ytick.labelsize": 11,
+        }
+    )
 
 
 def smooth(arr, window):
@@ -163,8 +176,11 @@ def per_seg_requests_from_timeline(timeline_csv, default=PER_SEG_DEFAULT):
     if not vals:
         return default
     if len(set(vals)) > 1:
-        print(f"WARN: traffic_timeline.csv has heterogeneous n_samples "
-              f"({sorted(set(vals))}); using max for axis width.", file=sys.stderr)
+        print(
+            f"WARN: traffic_timeline.csv has heterogeneous n_samples "
+            f"({sorted(set(vals))}); using max for axis width.",
+            file=sys.stderr,
+        )
         return max(vals)
     return vals[0]
 
@@ -234,8 +250,9 @@ def steps_to_cum_requests_legacy(total_steps, segs, per_seg=PER_SEG_DEFAULT):
     return cum_req, seg_idx
 
 
-def end_of_segment_AL(acc_lens, seg_idx, segs, step_ts=None,
-                      margin_frac=0.05, win_frac=0.15, min_win=100):
+def end_of_segment_AL(
+    acc_lens, seg_idx, segs, step_ts=None, margin_frac=0.05, win_frac=0.15, min_win=100
+):
     """Mean acc_len in the last ``win_frac`` of segment i, skipping the last
     ``margin_frac`` (transition margin where buffer drains into next domain).
 
@@ -274,8 +291,10 @@ def find_backup_dir(arg=None):
     base = Path("experiments/Aurora-demo1/results")
     backups = sorted(base.glob("sequential_seed42_FINAL_*"))
     if not backups:
-        sys.exit(f"FATAL: no backup directory found under {base}; "
-                 f"pass results dir as argv[1]")
+        sys.exit(
+            f"FATAL: no backup directory found under {base}; "
+            f"pass results dir as argv[1]"
+        )
     return backups[-1]
 
 
@@ -291,24 +310,36 @@ def main():
         sys.exit("FATAL: traffic_timeline.csv has no rows")
     per_seg = per_seg_requests_from_timeline(bdir / "traffic_timeline.csv")
     if per_seg != PER_SEG_DEFAULT:
-        print(f"PER_SEGMENT override from timeline: {per_seg} (default was {PER_SEG_DEFAULT})")
+        print(
+            f"PER_SEGMENT override from timeline: {per_seg} (default was {PER_SEG_DEFAULT})"
+        )
 
     if step_ts is not None:
         cum_req, seg_idx = steps_to_cum_requests_ts(step_ts, segs, per_seg=per_seg)
         timing_mode = "timestamp-based (per-step)"
         n_assigned = int((seg_idx >= 0).sum())
-        print(f"Timing: {timing_mode}; assigned {n_assigned}/{len(acc_lens)} steps to segments")
+        print(
+            f"Timing: {timing_mode}; assigned {n_assigned}/{len(acc_lens)} steps to segments"
+        )
     else:
-        print("WARN: TSV has no parseable timestamps; falling back to global-average "
-              "step rate. End-of-segment markers and shaded boundaries are APPROXIMATE.",
-              file=sys.stderr)
-        print("      Re-extract the TSV with `grep -E ... | nl` (no -o flag) to get "
-              "exact timestamp-based alignment.", file=sys.stderr)
-        cum_req, seg_idx = steps_to_cum_requests_legacy(len(acc_lens), segs, per_seg=per_seg)
+        print(
+            "WARN: TSV has no parseable timestamps; falling back to global-average "
+            "step rate. End-of-segment markers and shaded boundaries are APPROXIMATE.",
+            file=sys.stderr,
+        )
+        print(
+            "      Re-extract the TSV with `grep -E ... | nl` (no -o flag) to get "
+            "exact timestamp-based alignment.",
+            file=sys.stderr,
+        )
+        cum_req, seg_idx = steps_to_cum_requests_legacy(
+            len(acc_lens), segs, per_seg=per_seg
+        )
         timing_mode = "legacy (uniform step-rate, APPROXIMATE)"
 
-    end_AL = end_of_segment_AL(acc_lens, seg_idx, segs,
-                               step_ts=step_ts if step_ts is not None else None)
+    end_AL = end_of_segment_AL(
+        acc_lens, seg_idx, segs, step_ts=step_ts if step_ts is not None else None
+    )
 
     # Marker x-position: at the cum_req of the steady-state window's center
     # (so the marker visually lands inside its segment's shaded region).
@@ -320,7 +351,7 @@ def main():
             continue
         if step_ts is not None:
             dt = max(segs[i][2] - segs[i][1], 1)
-            center_t = segs[i][2] - 0.125 * dt   # center of (-20% .. -5%) window
+            center_t = segs[i][2] - 0.125 * dt  # center of (-20% .. -5%) window
             steady_mask = np.abs(step_ts[in_seg] - center_t) < 0.075 * dt
             if steady_mask.any():
                 end_REQ.append(float(np.mean(cum_req[in_seg[steady_mask]])))
@@ -353,53 +384,100 @@ def main():
     # Plot only assigned steps to avoid stray points at x=0 from steps that
     # fall outside any segment window (e.g. trainer warmup).
     assigned = seg_idx >= 0
-    ax.plot(x[assigned], acc_lens[assigned], color="#9aa0a6", linewidth=0.4,
-            alpha=0.55, label="raw")
+    ax.plot(
+        x[assigned],
+        acc_lens[assigned],
+        color="#9aa0a6",
+        linewidth=0.4,
+        alpha=0.55,
+        label="raw",
+    )
     # Smooth window scales with per_seg so an extreme PER_SEGMENT=1000 run
     # (~125 steps/segment) doesn't bleed smoothing across segment boundaries
     # the way a hardcoded 200 would.
     smooth_win = int(np.clip(per_seg / 20, 20, 200))
     sm = smooth(acc_lens[assigned], smooth_win)
     x_assigned = x[assigned]
-    ax.plot(x_assigned[len(x_assigned) - len(sm):], sm,
-            color="#c0392b", linewidth=2.0,
-            label=f"smoothed (window={smooth_win})")
+    ax.plot(
+        x_assigned[len(x_assigned) - len(sm) :],
+        sm,
+        color="#c0392b",
+        linewidth=2.0,
+        label=f"smoothed (window={smooth_win})",
+    )
 
     for i, (er, ea) in enumerate(zip(end_REQ, end_AL)):
         if np.isnan(ea):
             continue
-        ax.plot(er / 1000, ea, "o", color="black", markersize=8,
-                markerfacecolor="white", markeredgewidth=1.6, zorder=10)
-        ax.annotate(f"{ea:.2f}", (er / 1000, ea),
-                    textcoords="offset points", xytext=(0, 12), ha="center",
-                    fontsize=9, fontweight="bold")
+        ax.plot(
+            er / 1000,
+            ea,
+            "o",
+            color="black",
+            markersize=8,
+            markerfacecolor="white",
+            markeredgewidth=1.6,
+            zorder=10,
+        )
+        ax.annotate(
+            f"{ea:.2f}",
+            (er / 1000, ea),
+            textcoords="offset points",
+            xytext=(0, 12),
+            ha="center",
+            fontsize=9,
+            fontweight="bold",
+        )
 
     ymax = max(acc_lens.max() * 1.10, 4.2)
     for i, seg in enumerate(SEGMENTS):
         x_mid = (i + 0.5) * per_seg / 1000
-        ax.text(x_mid, ymax * 0.97, seg.split("/")[-1],
-                ha="center", va="top", fontsize=9, alpha=0.85,
-                fontweight="bold" if i >= 5 else "normal",
-                color="#1a73e8" if i >= 5 else "#5f6368")
+        ax.text(
+            x_mid,
+            ymax * 0.97,
+            seg.split("/")[-1],
+            ha="center",
+            va="top",
+            fontsize=9,
+            alpha=0.85,
+            fontweight="bold" if i >= 5 else "normal",
+            color="#1a73e8" if i >= 5 else "#5f6368",
+        )
 
     r2_start = 5 * per_seg / 1000
     ax.axvline(r2_start, color="#1a73e8", linestyle="-", alpha=0.45, linewidth=1.8)
-    ax.text(r2_start, ymax * 0.06, "  Round 2 begins\n  (revisit each domain)",
-            color="#1a73e8", fontsize=11, fontweight="bold", va="bottom")
+    ax.text(
+        r2_start,
+        ymax * 0.06,
+        "  Round 2 begins\n  (revisit each domain)",
+        color="#1a73e8",
+        fontsize=11,
+        fontweight="bold",
+        va="bottom",
+    )
 
     for i in range(1, 10):
-        ax.axvline(i * per_seg / 1000, color="black", linestyle=":",
-                   alpha=0.30, linewidth=0.7)
+        ax.axvline(
+            i * per_seg / 1000, color="black", linestyle=":", alpha=0.30, linewidth=0.7
+        )
 
-    ax.axhline(y=1.0, color="#c0392b", linestyle="--", alpha=0.4, linewidth=1,
-               label="random init baseline (acc_len=1.0)")
+    ax.axhline(
+        y=1.0,
+        color="#c0392b",
+        linestyle="--",
+        alpha=0.4,
+        linewidth=1,
+        label="random init baseline (acc_len=1.0)",
+    )
 
     ax.set_xlabel("Requests served by SGLang (K)")
     ax.set_ylabel("acc_len")
     total_K = len(segs) * per_seg / 1000
-    title = (f"Aurora online training: acc_len trajectory across {int(total_K)}K requests\n"
-             f"(2 rounds × 5 domains × {per_seg // 1000 if per_seg >= 1000 else per_seg}"
-             f"{'K' if per_seg >= 1000 else ''} req per segment)")
+    title = (
+        f"Aurora online training: acc_len trajectory across {int(total_K)}K requests\n"
+        f"(2 rounds × 5 domains × {per_seg // 1000 if per_seg >= 1000 else per_seg}"
+        f"{'K' if per_seg >= 1000 else ''} req per segment)"
+    )
     if step_ts is None:
         title += "  [WARN: APPROXIMATE — TSV missing timestamps]"
     ax.set_title(title)
@@ -409,7 +487,9 @@ def main():
     # One tick per segment boundary so ticks always line up with the shading.
     tick_step = per_seg / 1000
     ax.set_xticks(np.arange(0, total_K + tick_step / 2, tick_step))
-    ax.set_xticklabels([f"{t:g}" for t in np.arange(0, total_K + tick_step / 2, tick_step)])
+    ax.set_xticklabels(
+        [f"{t:g}" for t in np.arange(0, total_K + tick_step / 2, tick_step)]
+    )
 
     run_tag = bdir.name.split("_FINAL_")[0]
     fig_dir = Path("experiments/Aurora-demo1/figures") / run_tag

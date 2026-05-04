@@ -30,18 +30,17 @@ from __future__ import annotations
 
 import argparse
 import csv
+import datetime
 import re
 import sys
-import datetime
 from pathlib import Path
 
 import matplotlib
 
 matplotlib.use("Agg")
-import matplotlib.pyplot as plt
 import matplotlib as mpl
+import matplotlib.pyplot as plt
 import numpy as np
-
 
 DOMAINS = ["math", "code", "commonsense", "finance", "chat"]
 DOMAIN_COLORS = {
@@ -54,14 +53,25 @@ DOMAIN_COLORS = {
 
 
 def setup_style():
-    mpl.rcParams.update({
-        "figure.dpi": 110, "savefig.dpi": 300, "savefig.bbox": "tight",
-        "font.family": "DejaVu Sans", "font.size": 11,
-        "axes.titlesize": 13, "axes.titleweight": "bold", "axes.labelsize": 11,
-        "axes.spines.top": False, "axes.spines.right": False,
-        "axes.grid": True, "grid.alpha": 0.25, "grid.linestyle": "--",
-        "legend.fontsize": 9, "legend.frameon": False,
-    })
+    mpl.rcParams.update(
+        {
+            "figure.dpi": 110,
+            "savefig.dpi": 300,
+            "savefig.bbox": "tight",
+            "font.family": "DejaVu Sans",
+            "font.size": 11,
+            "axes.titlesize": 13,
+            "axes.titleweight": "bold",
+            "axes.labelsize": 11,
+            "axes.spines.top": False,
+            "axes.spines.right": False,
+            "axes.grid": True,
+            "grid.alpha": 0.25,
+            "grid.linestyle": "--",
+            "legend.fontsize": 9,
+            "legend.frameon": False,
+        }
+    )
 
 
 _TS_PATTERNS = [
@@ -109,8 +119,10 @@ def parse_acc_len_with_ts(tsv_path):
     acc_lens = np.array(acc_lens)
     step_ts = np.array(step_ts, dtype=float)
     if n_with_ts < 0.95 * len(acc_lens):
-        sys.exit(f"FATAL: timestamps missing on > 5% of lines in {tsv_path}; "
-                 "regenerate the TSV with `grep -E ... | nl` (no -o flag)")
+        sys.exit(
+            f"FATAL: timestamps missing on > 5% of lines in {tsv_path}; "
+            "regenerate the TSV with `grep -E ... | nl` (no -o flag)"
+        )
     if np.isnan(step_ts).any():
         last = step_ts[~np.isnan(step_ts)][0]
         for i in range(len(step_ts)):
@@ -148,7 +160,9 @@ def end_AL_R2_per_domain(bdir):
             out[domain] = float(acc_lens[mask].mean())
         else:
             in_seg = (step_ts >= t0) & (step_ts <= t1)
-            out[domain] = float(acc_lens[in_seg].mean()) if in_seg.any() else float("nan")
+            out[domain] = (
+                float(acc_lens[in_seg].mean()) if in_seg.any() else float("nan")
+            )
     return out
 
 
@@ -168,15 +182,26 @@ def loglinear_fit(xs, ys):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--runs", nargs="+", required=True,
-                    help="run_tag=PER_SEGMENT entries, e.g. "
-                         "phase4_extreme_seed42=1000 phase4_mid_seed42=8000 "
-                         "sequential_seed42=24000")
-    ap.add_argument("--out", type=Path,
-                    default=Path("experiments/Aurora-demo1/figures/phase5_scylla_fit"))
-    ap.add_argument("--break-threshold-sigma", type=float, default=2.0,
-                    help="If a point's residual / RMS-residual > this, "
-                         "flag it as a regime break.")
+    ap.add_argument(
+        "--runs",
+        nargs="+",
+        required=True,
+        help="run_tag=PER_SEGMENT entries, e.g. "
+        "phase4_extreme_seed42=1000 phase4_mid_seed42=8000 "
+        "sequential_seed42=24000",
+    )
+    ap.add_argument(
+        "--out",
+        type=Path,
+        default=Path("experiments/Aurora-demo1/figures/phase5_scylla_fit"),
+    )
+    ap.add_argument(
+        "--break-threshold-sigma",
+        type=float,
+        default=2.0,
+        help="If a point's residual / RMS-residual > this, "
+        "flag it as a regime break.",
+    )
     args = ap.parse_args()
 
     runs = []
@@ -192,7 +217,9 @@ def main():
     print("Loading runs:")
     end_R2 = {tag: end_AL_R2_per_domain(find_backup(tag)) for tag, _ in runs}
     for tag, per_seg in runs:
-        domvals = ", ".join(f"{d}={end_R2[tag].get(d, float('nan')):.3f}" for d in DOMAINS)
+        domvals = ", ".join(
+            f"{d}={end_R2[tag].get(d, float('nan')):.3f}" for d in DOMAINS
+        )
         print(f"  PER_SEGMENT={per_seg:>6d}  {tag:35s}  {domvals}")
 
     setup_style()
@@ -203,8 +230,9 @@ def main():
     summary_lines.append(f"Runs (sorted by PER_SEGMENT): {[(t, p) for t, p in runs]}\n")
     summary_lines.append(f"Fit: end_AL_R2 = a + b * log10(PER_SEGMENT)\n\n")
 
-    fit_table = [["domain", "a", "b", "R^2"] + [f"resid@{p}" for _, p in runs] +
-                 ["verdict"]]
+    fit_table = [
+        ["domain", "a", "b", "R^2"] + [f"resid@{p}" for _, p in runs] + ["verdict"]
+    ]
     for ax, dom in zip(axes, DOMAINS):
         xs = np.array([per_seg for _, per_seg in runs], dtype=float)
         ys = np.array([end_R2[tag].get(dom, float("nan")) for tag, _ in runs])
@@ -212,7 +240,7 @@ def main():
             ax.set_title(f"{dom}\n(missing data)", color="gray")
             continue
         a, b, r2, pred, resid = loglinear_fit(xs, ys)
-        rms = float(np.sqrt((resid ** 2).mean())) if len(resid) > 1 else 0.0
+        rms = float(np.sqrt((resid**2).mean())) if len(resid) > 1 else 0.0
 
         # Plot
         color = DOMAIN_COLORS[dom]
@@ -220,14 +248,32 @@ def main():
         # Smooth fit line across the x range
         log_xs_fit = np.linspace(log_xs.min() - 0.1, log_xs.max() + 0.1, 50)
         ys_fit = a + b * log_xs_fit
-        ax.plot(10 ** log_xs_fit, ys_fit, color=color, linestyle="--",
-                linewidth=1.5, alpha=0.7, label=f"fit: y = {a:.2f} + {b:.2f}·log₁₀(x)")
-        ax.scatter(xs, ys, color=color, s=80, edgecolors="black",
-                   linewidth=1, zorder=5, label=f"data (R²={r2:.3f})")
+        ax.plot(
+            10**log_xs_fit,
+            ys_fit,
+            color=color,
+            linestyle="--",
+            linewidth=1.5,
+            alpha=0.7,
+            label=f"fit: y = {a:.2f} + {b:.2f}·log₁₀(x)",
+        )
+        ax.scatter(
+            xs,
+            ys,
+            color=color,
+            s=80,
+            edgecolors="black",
+            linewidth=1,
+            zorder=5,
+            label=f"data (R²={r2:.3f})",
+        )
         for x, y, r in zip(xs, ys, resid):
-            ax.annotate(f"  Δ={r:+.2f}", (x, y), fontsize=8,
-                        color="black" if abs(r) <= args.break_threshold_sigma * rms
-                        else "red")
+            ax.annotate(
+                f"  Δ={r:+.2f}",
+                (x, y),
+                fontsize=8,
+                color="black" if abs(r) <= args.break_threshold_sigma * rms else "red",
+            )
         ax.set_xscale("log")
         ax.set_xlabel("PER_SEGMENT (samples per segment, log scale)")
         if ax is axes[0]:
@@ -237,16 +283,29 @@ def main():
         ax.axhline(y=1.0, color="gray", linestyle=":", linewidth=0.8, alpha=0.5)
 
         # Verdict per domain: any point > N*sigma off the line?
-        broken = [(p, r) for (_, p), r in zip(runs, resid)
-                  if rms > 0 and abs(r) > args.break_threshold_sigma * rms]
-        verdict = ("LOG-LINEAR HOLDS" if not broken else
-                   f"BREAK at PER_SEGMENT={broken[0][0]} (resid={broken[0][1]:+.2f}, rms={rms:.2f})")
-        fit_table.append([dom, f"{a:.3f}", f"{b:.3f}", f"{r2:.3f}"]
-                         + [f"{r:+.3f}" for r in resid] + [verdict])
+        broken = [
+            (p, r)
+            for (_, p), r in zip(runs, resid)
+            if rms > 0 and abs(r) > args.break_threshold_sigma * rms
+        ]
+        verdict = (
+            "LOG-LINEAR HOLDS"
+            if not broken
+            else f"BREAK at PER_SEGMENT={broken[0][0]} (resid={broken[0][1]:+.2f}, rms={rms:.2f})"
+        )
+        fit_table.append(
+            [dom, f"{a:.3f}", f"{b:.3f}", f"{r2:.3f}"]
+            + [f"{r:+.3f}" for r in resid]
+            + [verdict]
+        )
 
-    fig.suptitle("Phase 5 — Scylla data-axis: end_AL_R2 vs log₁₀(PER_SEGMENT)\n"
-                 "(does Scylla's offline-shuffle log-linear extend to online sequential?)",
-                 fontsize=13, fontweight="bold", y=1.04)
+    fig.suptitle(
+        "Phase 5 — Scylla data-axis: end_AL_R2 vs log₁₀(PER_SEGMENT)\n"
+        "(does Scylla's offline-shuffle log-linear extend to online sequential?)",
+        fontsize=13,
+        fontweight="bold",
+        y=1.04,
+    )
     fig.tight_layout()
     out_png = args.out / "06_scylla_per_segment_fit.png"
     fig.savefig(out_png)

@@ -96,8 +96,12 @@ def main():
     ap.add_argument("--shard-id", type=int, required=True)
     ap.add_argument("--target", default="Qwen/Qwen3-4B")
     ap.add_argument("--max-new-tokens", type=int, default=1024)
-    ap.add_argument("--batch-size", type=int, default=64,
-                    help="prompts fed to sglang engine per batch")
+    ap.add_argument(
+        "--batch-size",
+        type=int,
+        default=64,
+        help="prompts fed to sglang engine per batch",
+    )
     ap.add_argument("--mem-fraction-static", type=float, default=0.85)
     args = ap.parse_args()
 
@@ -105,8 +109,10 @@ def main():
     done = already_done_ids(args.output)
     # Rows without an id never enter `done` → always retried.
     todo = [r for r in rows if _row_id_key(r) == "" or _row_id_key(r) not in done]
-    print(f"[shard {args.shard_id}/{args.num_shards}] total={len(rows)} "
-          f"done={len(done)} todo={len(todo)}")
+    print(
+        f"[shard {args.shard_id}/{args.num_shards}] total={len(rows)} "
+        f"done={len(done)} todo={len(todo)}"
+    )
 
     if not todo:
         print(f"[shard {args.shard_id}] nothing to do")
@@ -164,9 +170,7 @@ def main():
             for r, out in zip(batch, outs):
                 response = out.get("text", "") if isinstance(out, dict) else str(out)
                 r.setdefault("conversations", [])
-                r["conversations"].append(
-                    {"role": "assistant", "content": response}
-                )
+                r["conversations"].append({"role": "assistant", "content": response})
                 fout.write(json.dumps(r, ensure_ascii=False) + "\n")
                 total_tokens += len(tok.encode(response))
             fout.flush()

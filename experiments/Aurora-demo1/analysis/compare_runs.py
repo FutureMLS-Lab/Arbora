@@ -16,12 +16,13 @@ Usage:
     python compare_runs.py --runs sequential_seed42 shuffled_seed42 sequential_seed43
 """
 import argparse
-import re
 import csv
 import datetime
+import re
 from pathlib import Path
-import matplotlib.pyplot as plt
+
 import matplotlib as mpl
+import matplotlib.pyplot as plt
 import numpy as np
 
 DOMAINS = ["math", "code", "commonsense", "finance", "chat"]
@@ -29,15 +30,27 @@ SEGMENTS = [f"round{r}/{d}" for r in (1, 2) for d in DOMAINS]
 
 
 def setup_style():
-    mpl.rcParams.update({
-        "figure.dpi": 110, "savefig.dpi": 300, "savefig.bbox": "tight",
-        "font.family": "DejaVu Sans", "font.size": 12,
-        "axes.titlesize": 15, "axes.titleweight": "bold", "axes.labelsize": 13,
-        "axes.spines.top": False, "axes.spines.right": False,
-        "axes.grid": True, "grid.alpha": 0.25, "grid.linestyle": "--",
-        "legend.fontsize": 11, "legend.frameon": False,
-        "xtick.labelsize": 11, "ytick.labelsize": 11,
-    })
+    mpl.rcParams.update(
+        {
+            "figure.dpi": 110,
+            "savefig.dpi": 300,
+            "savefig.bbox": "tight",
+            "font.family": "DejaVu Sans",
+            "font.size": 12,
+            "axes.titlesize": 15,
+            "axes.titleweight": "bold",
+            "axes.labelsize": 13,
+            "axes.spines.top": False,
+            "axes.spines.right": False,
+            "axes.grid": True,
+            "grid.alpha": 0.25,
+            "grid.linestyle": "--",
+            "legend.fontsize": 11,
+            "legend.frameon": False,
+            "xtick.labelsize": 11,
+            "ytick.labelsize": 11,
+        }
+    )
 
 
 _TS_PATTERNS = [
@@ -176,7 +189,7 @@ def end_of_segment(acc_lens, ranges, frac=0.10, step_ts=None, segs=None):
             mask = (seg_ts >= win_start_t) & (seg_ts <= win_end_t)
             tail = acc_lens[s0:s1][mask]
         else:
-            tail = acc_lens[s1 - max(int(n * frac), 50): s1]
+            tail = acc_lens[s1 - max(int(n * frac), 50) : s1]
         ends.append(tail.mean() if len(tail) else 0.0)
     return np.array(ends)
 
@@ -217,6 +230,7 @@ def load_run(run_name):
 
 # ============== FIGURES ==============
 
+
 def fig_endAL_grouped(runs, out):
     fig, ax = plt.subplots(figsize=(15, 5.5))
     n = len(runs)
@@ -224,15 +238,34 @@ def fig_endAL_grouped(runs, out):
     palette = ["#5f9ea0", "#d4a017", "#9b59b6", "#e74c3c"][:n]
     x = np.arange(10)
     for i, r in enumerate(runs):
-        bars = ax.bar(x + (i - (n - 1) / 2) * w, r["end_AL"], w,
-                      label=r["name"], color=palette[i], alpha=0.85,
-                      edgecolor="black", linewidth=0.5)
+        bars = ax.bar(
+            x + (i - (n - 1) / 2) * w,
+            r["end_AL"],
+            w,
+            label=r["name"],
+            color=palette[i],
+            alpha=0.85,
+            edgecolor="black",
+            linewidth=0.5,
+        )
         for j, val in enumerate(r["end_AL"]):
-            ax.text(x[j] + (i - (n - 1) / 2) * w, val + 0.03, f"{val:.2f}",
-                    ha="center", fontsize=8)
+            ax.text(
+                x[j] + (i - (n - 1) / 2) * w,
+                val + 0.03,
+                f"{val:.2f}",
+                ha="center",
+                fontsize=8,
+            )
     ax.axvline(4.5, color="#1a73e8", linestyle="-", alpha=0.40, linewidth=1.5)
-    ax.text(4.5, ax.get_ylim()[1] * 0.96, "← Round 1 | Round 2 →",
-            color="#1a73e8", fontsize=11, fontweight="bold", ha="center")
+    ax.text(
+        4.5,
+        ax.get_ylim()[1] * 0.96,
+        "← Round 1 | Round 2 →",
+        color="#1a73e8",
+        fontsize=11,
+        fontweight="bold",
+        ha="center",
+    )
     ax.set_xticks(x)
     ax.set_xticklabels([s.replace("/", "\n") for s in SEGMENTS], fontsize=9)
     ax.set_ylabel("End-of-segment acc_len (last 10% steps)")
@@ -244,11 +277,11 @@ def fig_endAL_grouped(runs, out):
 
 def fig_trajectories_overlay(runs, out):
     fig, ax = plt.subplots(figsize=(15, 5.5))
-    palette = ["#5f9ea0", "#d4a017", "#9b59b6", "#e74c3c"][:len(runs)]
+    palette = ["#5f9ea0", "#d4a017", "#9b59b6", "#e74c3c"][: len(runs)]
     for r, color in zip(runs, palette):
         sm = smooth(r["acc_lens"], 200)
         x = np.arange(len(r["acc_lens"]))
-        x_sm = x[len(x) - len(sm):]
+        x_sm = x[len(x) - len(sm) :]
         ax.plot(x_sm, sm, color=color, linewidth=2.0, label=r["name"], alpha=0.9)
     ax.set_xlabel("Trainer step")
     ax.set_ylabel("Smoothed acc_len (window=200)")
@@ -261,11 +294,17 @@ def fig_trajectories_overlay(runs, out):
 
 # Same-domain shared color for sequential domain shading (matches plot_AL_vs_requests)
 DOMAIN_SHADE_COLORS = {
-    "math": "#1f77b4", "code": "#ff7f0e", "commonsense": "#2ca02c",
-    "finance": "#d62728", "chat": "#9467bd",
+    "math": "#1f77b4",
+    "code": "#ff7f0e",
+    "commonsense": "#2ca02c",
+    "finance": "#d62728",
+    "chat": "#9467bd",
 }
-SEGMENT_ORDER = [f"round{r}/{d}" for r in (1, 2)
-                 for d in ("math", "code", "commonsense", "finance", "chat")]
+SEGMENT_ORDER = [
+    f"round{r}/{d}"
+    for r in (1, 2)
+    for d in ("math", "code", "commonsense", "finance", "chat")
+]
 
 
 def fig_trajectories_with_shading(runs, out):
@@ -301,28 +340,45 @@ def fig_trajectories_with_shading(runs, out):
         x1 = s1 / seq_total
         domain = SEGMENT_ORDER[i].split("/")[-1]
         # R2 (i>=5) slightly darker so the eye sees the round split
-        ax.axvspan(x0, x1, alpha=0.10 if i < 5 else 0.18,
-                   color=DOMAIN_SHADE_COLORS[domain], zorder=0)
+        ax.axvspan(
+            x0,
+            x1,
+            alpha=0.10 if i < 5 else 0.18,
+            color=DOMAIN_SHADE_COLORS[domain],
+            zorder=0,
+        )
 
     # Round-2 divider
     if len(seq["ranges"]) >= 6:
         r2_x = seq["ranges"][5][0] / seq_total
-        ax.axvline(r2_x, color="#1a73e8", linestyle="-",
-                   alpha=0.45, linewidth=1.6, zorder=1)
-        ax.text(r2_x, 0.05, "  Round 2 begins", color="#1a73e8",
-                fontsize=10, fontweight="bold", va="bottom",
-                transform=ax.get_xaxis_transform(), zorder=10)
+        ax.axvline(
+            r2_x, color="#1a73e8", linestyle="-", alpha=0.45, linewidth=1.6, zorder=1
+        )
+        ax.text(
+            r2_x,
+            0.05,
+            "  Round 2 begins",
+            color="#1a73e8",
+            fontsize=10,
+            fontweight="bold",
+            va="bottom",
+            transform=ax.get_xaxis_transform(),
+            zorder=10,
+        )
 
     # Both runs' smoothed trajectories on normalized x
-    palette = {"sequential_seed42": "#c0392b",   # red
-               "shuffled_seed42":   "#1f77b4"}   # blue
+    palette = {
+        "sequential_seed42": "#c0392b",  # red
+        "shuffled_seed42": "#1f77b4",
+    }  # blue
     for r in runs:
         sm = smooth(r["acc_lens"], 200)
         x = np.arange(len(r["acc_lens"])) / r["total_steps"]
-        x_sm = x[len(x) - len(sm):]
+        x_sm = x[len(x) - len(sm) :]
         color = palette.get(r["name"], "#444444")
-        ax.plot(x_sm, sm, color=color, linewidth=2.2,
-                label=r["name"], alpha=0.95, zorder=5)
+        ax.plot(
+            x_sm, sm, color=color, linewidth=2.2, label=r["name"], alpha=0.95, zorder=5
+        )
 
     # Domain labels at top (only sequential's pattern is meaningful)
     ymax = max(r["acc_lens"].max() * 1.10 for r in runs)
@@ -332,24 +388,38 @@ def fig_trajectories_with_shading(runs, out):
             continue
         x_mid = (s0 + s1) / (2 * seq_total)
         domain = SEGMENT_ORDER[i].split("/")[-1]
-        ax.text(x_mid, ymax * 0.97, domain, ha="center", va="top",
-                fontsize=9, alpha=0.85,
-                fontweight="bold" if i >= 5 else "normal",
-                color=DOMAIN_SHADE_COLORS[domain])
+        ax.text(
+            x_mid,
+            ymax * 0.97,
+            domain,
+            ha="center",
+            va="top",
+            fontsize=9,
+            alpha=0.85,
+            fontweight="bold" if i >= 5 else "normal",
+            color=DOMAIN_SHADE_COLORS[domain],
+        )
 
-    ax.axhline(y=1.0, color="#888888", linestyle=":", alpha=0.6, linewidth=1,
-               label="random init baseline (acc_len=1.0)")
+    ax.axhline(
+        y=1.0,
+        color="#888888",
+        linestyle=":",
+        alpha=0.6,
+        linewidth=1,
+        label="random init baseline (acc_len=1.0)",
+    )
 
     ax.set_xlim(0, 1)
     ax.set_ylim(0.5, ymax)
     ax.set_xlabel("Normalized trainer-step progress (0 = run start, 1 = run end)")
     ax.set_ylabel("Smoothed acc_len (window=200)")
-    ax.set_title("Sequential vs Shuffled — same-image trajectory comparison\n"
-                 "(background colors = sequential's domain pattern; "
-                 "shuffled's traffic is uniform mix at every step)")
+    ax.set_title(
+        "Sequential vs Shuffled — same-image trajectory comparison\n"
+        "(background colors = sequential's domain pattern; "
+        "shuffled's traffic is uniform mix at every step)"
+    )
     # Legend on the right margin so it never crashes into the curves.
-    ax.legend(loc="center left", bbox_to_anchor=(1.01, 0.5), fontsize=10,
-              frameon=False)
+    ax.legend(loc="center left", bbox_to_anchor=(1.01, 0.5), fontsize=10, frameon=False)
     plt.savefig(out / "04_trajectories_with_seq_shading.png", bbox_inches="tight")
     plt.close()
 
@@ -363,20 +433,33 @@ def fig_forgetting_3way(runs, out):
     x = np.arange(5)
     for i, r in enumerate(runs):
         delta = r["end_AL"][5:] - r["end_AL"][:5]
-        bars = ax.bar(x + (i - (n - 1) / 2) * w, delta, w,
-                      label=r["name"], color=palette[i], alpha=0.85,
-                      edgecolor="black", linewidth=0.5)
+        bars = ax.bar(
+            x + (i - (n - 1) / 2) * w,
+            delta,
+            w,
+            label=r["name"],
+            color=palette[i],
+            alpha=0.85,
+            edgecolor="black",
+            linewidth=0.5,
+        )
         for j, d in enumerate(delta):
-            ax.text(x[j] + (i - (n - 1) / 2) * w,
-                    d + (0.05 if d > 0 else -0.10),
-                    f"{d:+.2f}",
-                    ha="center", fontsize=8, fontweight="bold")
+            ax.text(
+                x[j] + (i - (n - 1) / 2) * w,
+                d + (0.05 if d > 0 else -0.10),
+                f"{d:+.2f}",
+                ha="center",
+                fontsize=8,
+                fontweight="bold",
+            )
     ax.axhline(0, color="black", linewidth=0.8)
     ax.set_xticks(x)
     ax.set_xticklabels(DOMAINS, fontsize=11)
     ax.set_ylabel("Δ end-of-segment acc_len (R2 − R1)")
-    ax.set_title("Catastrophic Forgetting Per Domain Across Runs\n"
-                 "(positive = retained+improved, negative = forgot)")
+    ax.set_title(
+        "Catastrophic Forgetting Per Domain Across Runs\n"
+        "(positive = retained+improved, negative = forgot)"
+    )
     ax.legend(loc="best")
     plt.savefig(out / "03_forgetting_delta_per_run.png")
     plt.close()
@@ -396,7 +479,9 @@ def write_summary(runs, out):
             r1 = r["end_AL"][:5]
             r2 = r["end_AL"][5:]
             d = r2 - r1
-            f.write(f"  R1 mean: {r1.mean():.3f},  R2 mean: {r2.mean():.3f},  ΔR2-R1 mean: {d.mean():+.3f}\n\n")
+            f.write(
+                f"  R1 mean: {r1.mean():.3f},  R2 mean: {r2.mean():.3f},  ΔR2-R1 mean: {d.mean():+.3f}\n\n"
+            )
         # Cross-run highlights
         f.write("=== Cross-Run Forgetting Comparison (R2-R1 per domain) ===\n")
         f.write(f"{'domain':15s}")
@@ -415,10 +500,16 @@ def write_summary(runs, out):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--runs", nargs="+",
-                    default=["sequential_seed42", "shuffled_seed42", "sequential_seed43"])
-    ap.add_argument("--out", type=Path,
-                    default=Path("experiments/Aurora-demo1/figures/comparison_runs"))
+    ap.add_argument(
+        "--runs",
+        nargs="+",
+        default=["sequential_seed42", "shuffled_seed42", "sequential_seed43"],
+    )
+    ap.add_argument(
+        "--out",
+        type=Path,
+        default=Path("experiments/Aurora-demo1/figures/comparison_runs"),
+    )
     args = ap.parse_args()
 
     setup_style()

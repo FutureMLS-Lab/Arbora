@@ -19,47 +19,60 @@ Usage:
 
 Outputs PNGs into <BACKUP_DIR>/figures/.
 """
-import sys
-import re
 import csv
 import datetime
+import re
+import sys
 from pathlib import Path
-import matplotlib.pyplot as plt
+
 import matplotlib as mpl
+import matplotlib.pyplot as plt
 import numpy as np
 
-
 SEGMENTS = [
-    "round1/math", "round1/code", "round1/commonsense", "round1/finance", "round1/chat",
-    "round2/math", "round2/code", "round2/commonsense", "round2/finance", "round2/chat",
+    "round1/math",
+    "round1/code",
+    "round1/commonsense",
+    "round1/finance",
+    "round1/chat",
+    "round2/math",
+    "round2/code",
+    "round2/commonsense",
+    "round2/finance",
+    "round2/chat",
 ]
 DOMAINS = ["math", "code", "commonsense", "finance", "chat"]
 DOMAIN_COLORS = {
-    "math": "#1f77b4", "code": "#ff7f0e", "commonsense": "#2ca02c",
-    "finance": "#d62728", "chat": "#9467bd",
+    "math": "#1f77b4",
+    "code": "#ff7f0e",
+    "commonsense": "#2ca02c",
+    "finance": "#d62728",
+    "chat": "#9467bd",
 }
 
 
 def setup_style():
-    mpl.rcParams.update({
-        "figure.dpi": 110,
-        "savefig.dpi": 300,
-        "savefig.bbox": "tight",
-        "font.family": "DejaVu Sans",
-        "font.size": 12,
-        "axes.titlesize": 15,
-        "axes.titleweight": "bold",
-        "axes.labelsize": 13,
-        "axes.spines.top": False,
-        "axes.spines.right": False,
-        "axes.grid": True,
-        "grid.alpha": 0.25,
-        "grid.linestyle": "--",
-        "legend.fontsize": 11,
-        "legend.frameon": False,
-        "xtick.labelsize": 11,
-        "ytick.labelsize": 11,
-    })
+    mpl.rcParams.update(
+        {
+            "figure.dpi": 110,
+            "savefig.dpi": 300,
+            "savefig.bbox": "tight",
+            "font.family": "DejaVu Sans",
+            "font.size": 12,
+            "axes.titlesize": 15,
+            "axes.titleweight": "bold",
+            "axes.labelsize": 13,
+            "axes.spines.top": False,
+            "axes.spines.right": False,
+            "axes.grid": True,
+            "grid.alpha": 0.25,
+            "grid.linestyle": "--",
+            "legend.fontsize": 11,
+            "legend.frameon": False,
+            "xtick.labelsize": 11,
+            "ytick.labelsize": 11,
+        }
+    )
 
 
 def find_backup_dir(arg=None):
@@ -170,8 +183,7 @@ def parse_segment_step_ranges_ts(step_ts, segs):
     return ranges, segs[-1][2] - segs[0][1]
 
 
-def end_of_segment_metrics(acc_lens, seg_ranges, frac=0.10,
-                           step_ts=None, segs=None):
+def end_of_segment_metrics(acc_lens, seg_ranges, frac=0.10, step_ts=None, segs=None):
     """Mean acc_len in the last 15% of segment time (skipping last 5% as
     transition margin). When step_ts and segs are given, windowing is by time
     inside [start_unix, end_unix]; otherwise by step index inside seg_ranges.
@@ -210,32 +222,62 @@ def smooth(arr, window):
 
 # ================== FIGURES ==================
 
+
 def fig1_full_trajectory(steps, acc_lens, seg_ranges, fig_dir):
     fig, ax = plt.subplots(figsize=(15, 5.5))
     cmap = plt.cm.tab20
     for i, (s0, s1) in enumerate(seg_ranges):
         d = SEGMENTS[i].split("/")[1]
         ax.axvspan(s0, s1, alpha=0.12 if i < 5 else 0.22, color=DOMAIN_COLORS[d])
-    ax.plot(steps, acc_lens, color="#9aa0a6", linewidth=0.4, alpha=0.55, label="raw (per step)")
+    ax.plot(
+        steps,
+        acc_lens,
+        color="#9aa0a6",
+        linewidth=0.4,
+        alpha=0.55,
+        label="raw (per step)",
+    )
     sm = smooth(acc_lens, 200)
-    ax.plot(steps[len(steps) - len(sm):], sm, color="#c0392b", linewidth=2.0, label="smoothed (window=200)")
+    ax.plot(
+        steps[len(steps) - len(sm) :],
+        sm,
+        color="#c0392b",
+        linewidth=2.0,
+        label="smoothed (window=200)",
+    )
     # Segment labels at top
     ymax = max(acc_lens.max() * 1.10, 4.2)
     for i, (s0, s1) in enumerate(seg_ranges):
-        ax.text((s0 + s1) / 2, ymax * 0.98, SEGMENTS[i].split("/")[-1],
-                ha="center", va="top", fontsize=9, alpha=0.85,
-                fontweight="bold" if i >= 5 else "normal",
-                color="#1a73e8" if i >= 5 else "#5f6368")
+        ax.text(
+            (s0 + s1) / 2,
+            ymax * 0.98,
+            SEGMENTS[i].split("/")[-1],
+            ha="center",
+            va="top",
+            fontsize=9,
+            alpha=0.85,
+            fontweight="bold" if i >= 5 else "normal",
+            color="#1a73e8" if i >= 5 else "#5f6368",
+        )
         if i > 0:
             ax.axvline(s0, color="black", linestyle=":", alpha=0.30, linewidth=0.7)
     # Round1 / Round2 dividers
     r2_start = seg_ranges[5][0]
     ax.axvline(r2_start, color="#1a73e8", linestyle="-", alpha=0.40, linewidth=1.5)
-    ax.text(r2_start, ymax * 0.05, "  Round 2 begins", color="#1a73e8",
-            fontsize=11, fontweight="bold", va="bottom")
+    ax.text(
+        r2_start,
+        ymax * 0.05,
+        "  Round 2 begins",
+        color="#1a73e8",
+        fontsize=11,
+        fontweight="bold",
+        va="bottom",
+    )
     ax.set_xlabel("Trainer step")
     ax.set_ylabel("acc_len")
-    ax.set_title("Phase 3: acc_len Trajectory Across 10 Sequential Segments (240K Requests)")
+    ax.set_title(
+        "Phase 3: acc_len Trajectory Across 10 Sequential Segments (240K Requests)"
+    )
     ax.legend(loc="lower right")
     ax.set_ylim(0, ymax)
     # Clip x-axis to the last actually-segmented step (TSV may have extra
@@ -250,9 +292,16 @@ def fig2_per_segment_box(acc_lens, seg_ranges, fig_dir):
     seg_data = [acc_lens[s0:s1] for s0, s1 in seg_ranges]
     fig, ax = plt.subplots(figsize=(13, 5.5))
     cmap = plt.cm.tab20
-    bp = ax.boxplot(seg_data, showfliers=False, patch_artist=True, widths=0.65,
-                    boxprops=dict(linewidth=1), medianprops=dict(color="black", linewidth=1.6),
-                    whiskerprops=dict(linewidth=1), capprops=dict(linewidth=1))
+    bp = ax.boxplot(
+        seg_data,
+        showfliers=False,
+        patch_artist=True,
+        widths=0.65,
+        boxprops=dict(linewidth=1),
+        medianprops=dict(color="black", linewidth=1.6),
+        whiskerprops=dict(linewidth=1),
+        capprops=dict(linewidth=1),
+    )
     for patch, i in zip(bp["boxes"], range(10)):
         d = SEGMENTS[i].split("/")[1]
         patch.set_facecolor(DOMAIN_COLORS[d])
@@ -261,9 +310,23 @@ def fig2_per_segment_box(acc_lens, seg_ranges, fig_dir):
     ax.set_xticklabels(labels, fontsize=10)
     # Round dividers
     ax.axvline(5.5, color="#1a73e8", linestyle="-", alpha=0.40, linewidth=1.5)
-    ax.text(5.5, ax.get_ylim()[1] * 0.95, "  ← Round 1 | Round 2 →",
-            color="#1a73e8", fontsize=11, fontweight="bold", ha="center")
-    ax.axhline(y=1.0, color="#c0392b", linestyle="--", alpha=0.6, linewidth=1, label="random init baseline (acc_len=1.0)")
+    ax.text(
+        5.5,
+        ax.get_ylim()[1] * 0.95,
+        "  ← Round 1 | Round 2 →",
+        color="#1a73e8",
+        fontsize=11,
+        fontweight="bold",
+        ha="center",
+    )
+    ax.axhline(
+        y=1.0,
+        color="#c0392b",
+        linestyle="--",
+        alpha=0.6,
+        linewidth=1,
+        label="random init baseline (acc_len=1.0)",
+    )
     ax.set_ylabel("acc_len")
     ax.set_title("Per-Segment acc_len Distribution: Domain Shifts Cause High Variance")
     ax.legend(loc="upper left")
@@ -276,18 +339,42 @@ def fig3_forgetting_comparison(end_al, fig_dir):
     r1 = end_al[:5]
     r2 = end_al[5:]
     delta = r2 - r1
-    fig, (ax_bar, ax_delta) = plt.subplots(1, 2, figsize=(14, 5.5),
-                                           gridspec_kw={"width_ratios": [2.0, 1.0]})
+    fig, (ax_bar, ax_delta) = plt.subplots(
+        1, 2, figsize=(14, 5.5), gridspec_kw={"width_ratios": [2.0, 1.0]}
+    )
     # Left: paired bars
     x = np.arange(5)
     w = 0.38
-    b1 = ax_bar.bar(x - w / 2, r1, w, label="Round 1 (first exposure)",
-                     color="#5f9ea0", alpha=0.85, edgecolor="black", linewidth=0.5)
-    b2 = ax_bar.bar(x + w / 2, r2, w, label="Round 2 (after seeing 4 other domains)",
-                     color="#d4a017", alpha=0.85, edgecolor="black", linewidth=0.5)
+    b1 = ax_bar.bar(
+        x - w / 2,
+        r1,
+        w,
+        label="Round 1 (first exposure)",
+        color="#5f9ea0",
+        alpha=0.85,
+        edgecolor="black",
+        linewidth=0.5,
+    )
+    b2 = ax_bar.bar(
+        x + w / 2,
+        r2,
+        w,
+        label="Round 2 (after seeing 4 other domains)",
+        color="#d4a017",
+        alpha=0.85,
+        edgecolor="black",
+        linewidth=0.5,
+    )
     for i in range(5):
         ax_bar.text(i - w / 2, r1[i] + 0.05, f"{r1[i]:.2f}", ha="center", fontsize=10)
-        ax_bar.text(i + w / 2, r2[i] + 0.05, f"{r2[i]:.2f}", ha="center", fontsize=10, fontweight="bold")
+        ax_bar.text(
+            i + w / 2,
+            r2[i] + 0.05,
+            f"{r2[i]:.2f}",
+            ha="center",
+            fontsize=10,
+            fontweight="bold",
+        )
     ax_bar.set_xticks(x)
     ax_bar.set_xticklabels(DOMAINS, fontsize=11)
     ax_bar.set_ylabel("End-of-segment acc_len (last 10% of steps)")
@@ -296,20 +383,31 @@ def fig3_forgetting_comparison(end_al, fig_dir):
     ax_bar.set_ylim(0, max(r1.max(), r2.max()) * 1.20)
     # Right: delta bars
     colors = ["#2ca02c" if d > 0 else "#d62728" for d in delta]
-    ax_delta.barh(DOMAINS, delta, color=colors, alpha=0.85, edgecolor="black", linewidth=0.5)
+    ax_delta.barh(
+        DOMAINS, delta, color=colors, alpha=0.85, edgecolor="black", linewidth=0.5
+    )
     for i, d in enumerate(delta):
-        ax_delta.text(d, i, f"  {d:+.2f}",
-                      va="center",
-                      ha="left" if d > 0 else "right",
-                      fontweight="bold", fontsize=11)
+        ax_delta.text(
+            d,
+            i,
+            f"  {d:+.2f}",
+            va="center",
+            ha="left" if d > 0 else "right",
+            fontweight="bold",
+            fontsize=11,
+        )
     ax_delta.axvline(0, color="black", linewidth=0.8)
     ax_delta.set_xlabel("Δ acc_len (R2 − R1)")
     ax_delta.set_title("Δ: positive = retained\n+ continued learning")
     ax_delta.invert_yaxis()
     pad = max(abs(delta.min()), abs(delta.max())) * 1.4
     ax_delta.set_xlim(-pad, pad)
-    plt.suptitle("Forgetting Analysis (key result for paper)",
-                 fontsize=16, fontweight="bold", y=1.00)
+    plt.suptitle(
+        "Forgetting Analysis (key result for paper)",
+        fontsize=16,
+        fontweight="bold",
+        y=1.00,
+    )
     plt.savefig(fig_dir / "03_forgetting_R1_vs_R2.png")
     plt.close()
 
@@ -322,21 +420,55 @@ def fig4_segment_durations(timeline_csv, fig_dir):
     fig, ax = plt.subplots(figsize=(11, 5))
     x = np.arange(5)
     w = 0.38
-    ax.bar(x - w / 2, r1_dur, w, label="Round 1", color="#5f9ea0", alpha=0.85, edgecolor="black", linewidth=0.5)
-    ax.bar(x + w / 2, r2_dur, w, label="Round 2", color="#d4a017", alpha=0.85, edgecolor="black", linewidth=0.5)
+    ax.bar(
+        x - w / 2,
+        r1_dur,
+        w,
+        label="Round 1",
+        color="#5f9ea0",
+        alpha=0.85,
+        edgecolor="black",
+        linewidth=0.5,
+    )
+    ax.bar(
+        x + w / 2,
+        r2_dur,
+        w,
+        label="Round 2",
+        color="#d4a017",
+        alpha=0.85,
+        edgecolor="black",
+        linewidth=0.5,
+    )
     for i in range(5):
-        ax.text(i - w / 2, r1_dur[i] + 0.5, f"{r1_dur[i]:.1f}m", ha="center", fontsize=9)
-        ax.text(i + w / 2, r2_dur[i] + 0.5, f"{r2_dur[i]:.1f}m", ha="center", fontsize=9, fontweight="bold")
+        ax.text(
+            i - w / 2, r1_dur[i] + 0.5, f"{r1_dur[i]:.1f}m", ha="center", fontsize=9
+        )
+        ax.text(
+            i + w / 2,
+            r2_dur[i] + 0.5,
+            f"{r2_dur[i]:.1f}m",
+            ha="center",
+            fontsize=9,
+            fontweight="bold",
+        )
         speedup = (r1_dur[i] - r2_dur[i]) / r1_dur[i] * 100
         if abs(speedup) > 1:
-            ax.text(i, max(r1_dur[i], r2_dur[i]) + 4,
-                    f"{speedup:+.0f}%",
-                    ha="center", fontsize=10, fontweight="bold",
-                    color="#2ca02c" if speedup > 0 else "#d62728")
+            ax.text(
+                i,
+                max(r1_dur[i], r2_dur[i]) + 4,
+                f"{speedup:+.0f}%",
+                ha="center",
+                fontsize=10,
+                fontweight="bold",
+                color="#2ca02c" if speedup > 0 else "#d62728",
+            )
     ax.set_xticks(x)
     ax.set_xticklabels(DOMAINS, fontsize=11)
     ax.set_ylabel("Segment wall-clock duration (min)")
-    ax.set_title("Per-Domain Wall-Clock Duration: R2 ≤ R1 ⇒ Spec Decoding Helping at Inference")
+    ax.set_title(
+        "Per-Domain Wall-Clock Duration: R2 ≤ R1 ⇒ Spec Decoding Helping at Inference"
+    )
     ax.legend(loc="upper right")
     ax.set_ylim(0, max(durations) * 1.18)
     plt.savefig(fig_dir / "04_segment_durations.png")
@@ -353,12 +485,28 @@ def fig5_recovery_dynamics(steps, acc_lens, seg_ranges, fig_dir):
         seg_x = np.arange(n) / n  # normalized 0..1 within segment
         seg_y = acc_lens[s0:s1]
         sm = smooth(seg_y, max(50, n // 30))
-        ax.plot(seg_x[len(seg_x) - len(sm):], sm,
-                color=palette[i], linewidth=2.2, label=f"round2/{dom}", alpha=0.92)
+        ax.plot(
+            seg_x[len(seg_x) - len(sm) :],
+            sm,
+            color=palette[i],
+            linewidth=2.2,
+            label=f"round2/{dom}",
+            alpha=0.92,
+        )
         # End-of-segment marker
-        ax.plot([1.0], [seg_y[-100:].mean()], "o", color=palette[i], markersize=10,
-                markeredgecolor="black", markeredgewidth=0.8, zorder=10)
-    ax.axhline(y=1.0, color="#c0392b", linestyle="--", alpha=0.5, label="random init baseline")
+        ax.plot(
+            [1.0],
+            [seg_y[-100:].mean()],
+            "o",
+            color=palette[i],
+            markersize=10,
+            markeredgecolor="black",
+            markeredgewidth=0.8,
+            zorder=10,
+        )
+    ax.axhline(
+        y=1.0, color="#c0392b", linestyle="--", alpha=0.5, label="random init baseline"
+    )
     ax.set_xlabel("Normalized segment progress (0 = segment start, 1 = end)")
     ax.set_ylabel("Smoothed acc_len")
     ax.set_title("Round 2 Within-Segment Recovery: Same-Domain Reactivation Speed")
@@ -384,7 +532,11 @@ def write_summary(steps, acc_lens, seg_ranges, end_al, total_seconds, fig_dir):
             f.write(f"  {seg:25s}: {e:.3f}\n")
         f.write("\nForgetting analysis (R2 - R1 same-domain end-of-segment AL):\n")
         for dom, d, a, b in zip(DOMAINS, delta, r1, r2):
-            sign = "RETAINED+IMPROVED" if d > 0.05 else "STABLE" if abs(d) <= 0.05 else "FORGOT"
+            sign = (
+                "RETAINED+IMPROVED"
+                if d > 0.05
+                else "STABLE" if abs(d) <= 0.05 else "FORGOT"
+            )
             f.write(f"  {dom:15s}: R1={a:.3f}  R2={b:.3f}  Δ={d:+.3f}  [{sign}]\n")
         f.write(f"\nMean R1 end AL: {r1.mean():.3f}\n")
         f.write(f"Mean R2 end AL: {r2.mean():.3f}\n")
@@ -406,11 +558,16 @@ def main():
     segs = load_segments(backup_dir / "traffic_timeline.csv")
     if step_ts is not None:
         seg_ranges, total_seconds = parse_segment_step_ranges_ts(step_ts, segs)
-        end_al = end_of_segment_metrics(acc_lens, seg_ranges, step_ts=step_ts, segs=segs)
+        end_al = end_of_segment_metrics(
+            acc_lens, seg_ranges, step_ts=step_ts, segs=segs
+        )
         print(f"Timing: per-step timestamps from TSV (exact mapping)")
     else:
-        print("WARN: TSV missing timestamps; falling back to global-rate mapping. "
-              "Re-extract with `grep -E ... | nl` (no -o).", file=sys.stderr)
+        print(
+            "WARN: TSV missing timestamps; falling back to global-rate mapping. "
+            "Re-extract with `grep -E ... | nl` (no -o).",
+            file=sys.stderr,
+        )
         seg_ranges, total_seconds = parse_segment_step_ranges_legacy(segs, steps[-1])
         end_al = end_of_segment_metrics(acc_lens, seg_ranges)
     print(f"Total: {steps[-1]} steps, {total_seconds}s. Segment step ranges:")

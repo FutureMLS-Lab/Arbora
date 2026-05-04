@@ -34,20 +34,19 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-
 DOMAIN_COLORS = {
-    "math":        "#FFB3BA",
-    "code":        "#BAFFC9",
+    "math": "#FFB3BA",
+    "code": "#BAFFC9",
     "commonsense": "#BAE1FF",
-    "finance":     "#FFFFBA",
-    "chat":        "#E0BBE4",
+    "finance": "#FFFFBA",
+    "chat": "#E0BBE4",
 }
 EVAL_LINE_COLORS = {
-    "math":        "tab:red",
-    "code":        "tab:green",
+    "math": "tab:red",
+    "code": "tab:green",
     "commonsense": "tab:blue",
-    "finance":     "tab:olive",
-    "chat":        "tab:purple",
+    "finance": "tab:olive",
+    "chat": "tab:purple",
 }
 
 
@@ -58,7 +57,9 @@ def load_csv(path: Path) -> list[dict]:
         return list(csv.DictReader(f))
 
 
-def smooth(xs: np.ndarray, ys: np.ndarray, window: int) -> tuple[np.ndarray, np.ndarray]:
+def smooth(
+    xs: np.ndarray, ys: np.ndarray, window: int
+) -> tuple[np.ndarray, np.ndarray]:
     """Centered moving average with reflect padding. window=1 → no smoothing."""
     if window <= 1 or len(ys) < window:
         return xs, ys
@@ -95,14 +96,27 @@ def main() -> int:
     ap.add_argument("--timeline-csv", type=Path, required=True)
     ap.add_argument("--baseline-static-csv", type=Path, default=None)
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--eval-domains", nargs="*",
-                    default=["math", "code", "commonsense", "finance", "chat"])
-    ap.add_argument("--select-checkpoints", default="4",
-                    help="Number of frozen-eval checkpoints to plot, or comma-list of names")
-    ap.add_argument("--smooth-window", type=int, default=200,
-                    help="Moving-average window for live trace")
-    ap.add_argument("--focus-eval", default="math",
-                    help="Eval domain to use as the primary line layer (others lighter)")
+    ap.add_argument(
+        "--eval-domains",
+        nargs="*",
+        default=["math", "code", "commonsense", "finance", "chat"],
+    )
+    ap.add_argument(
+        "--select-checkpoints",
+        default="4",
+        help="Number of frozen-eval checkpoints to plot, or comma-list of names",
+    )
+    ap.add_argument(
+        "--smooth-window",
+        type=int,
+        default=200,
+        help="Moving-average window for live trace",
+    )
+    ap.add_argument(
+        "--focus-eval",
+        default="math",
+        help="Eval domain to use as the primary line layer (others lighter)",
+    )
     args = ap.parse_args()
 
     # --- Live trace ---
@@ -112,15 +126,19 @@ def main() -> int:
         return 1
     req_idx = np.array([int(r["req_idx"]) for r in live])
     al_live = np.array([float(r["accept_length"]) for r in live])
-    t_live = np.array([float(r["t_unix"]) if r["t_unix"] not in ("", "None") else np.nan
-                       for r in live])
+    t_live = np.array(
+        [
+            float(r["t_unix"]) if r["t_unix"] not in ("", "None") else np.nan
+            for r in live
+        ]
+    )
 
     # --- Traffic timeline ---
     timeline = load_csv(args.timeline_csv)
     seg_bounds: list[tuple[str, float, float]] = []
     for row in timeline:
         try:
-            seg = row["segment"]              # e.g. "round1/math"
+            seg = row["segment"]  # e.g. "round1/math"
             t0 = float(row["start_unix"])
             t1 = float(row["end_unix"])
         except (KeyError, ValueError):
@@ -148,7 +166,9 @@ def main() -> int:
     # --- Frozen eval ---
     frozen = load_csv(args.frozen_csv)
     # group: iter_name -> eval_domain -> list of AL values across reps
-    frozen_grouped: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
+    frozen_grouped: dict[str, dict[str, list[float]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
     for r in frozen:
         if r.get("eval") not in args.eval_domains:
             continue
@@ -159,11 +179,16 @@ def main() -> int:
         frozen_grouped[r["iter_name"]][r["eval"]].append(al)
     iters_sorted = sorted(frozen_grouped.keys(), key=iter_step)
     chosen = parse_select_checkpoints(args.select_checkpoints, iters_sorted)
-    print(f"Selected {len(chosen)} frozen checkpoints to plot: {chosen}", file=sys.stderr)
+    print(
+        f"Selected {len(chosen)} frozen checkpoints to plot: {chosen}", file=sys.stderr
+    )
 
     # --- Static baselines (2-tier): baseline_round1 (120K) + baseline_round1_2 (240K) ---
     # Drawn as horizontal reference lines per eval. round1 is dashed, round1_2 is dotted.
-    static_baselines: dict[str, dict[str, float]] = {"baseline_round1": {}, "baseline_round1_2": {}}
+    static_baselines: dict[str, dict[str, float]] = {
+        "baseline_round1": {},
+        "baseline_round1_2": {},
+    }
     if args.baseline_static_csv and args.baseline_static_csv.exists():
         for r in load_csv(args.baseline_static_csv):
             ckpt = r.get("ckpt", "")
@@ -183,15 +208,30 @@ def main() -> int:
         ax.axvspan(lo, hi, alpha=0.25, color=c, zorder=0)
         # Label at midpoint, top
         midx = (lo + hi) / 2
-        ax.text(midx, ax.get_ylim()[1] * 0.97 if ax.get_ylim()[1] > 1 else 3.0,
-                domain, ha="center", va="top", fontsize=8,
-                color="black", alpha=0.7, weight="bold")
+        ax.text(
+            midx,
+            ax.get_ylim()[1] * 0.97 if ax.get_ylim()[1] > 1 else 3.0,
+            domain,
+            ha="center",
+            va="top",
+            fontsize=8,
+            color="black",
+            alpha=0.7,
+            weight="bold",
+        )
 
     # Live training trace (smoothed)
     al_avg = float(np.mean(al_live))
     xs, ys = smooth(req_idx.astype(float), al_live, args.smooth_window)
-    ax.plot(xs, ys, color="tab:blue", linewidth=1.5, alpha=0.9,
-            label=f"Training (live, avg={al_avg:.3f})", zorder=2)
+    ax.plot(
+        xs,
+        ys,
+        color="tab:blue",
+        linewidth=1.5,
+        alpha=0.9,
+        label=f"Training (live, avg={al_avg:.3f})",
+        zorder=2,
+    )
 
     # Frozen eval traces: one line per (selected checkpoint, eval domain).
     # In the reference figure each "step_X" is a single line on the focus eval.
@@ -206,23 +246,41 @@ def main() -> int:
             color = EVAL_LINE_COLORS.get(d, "gray")
             lw = 2.0 if d == args.focus_eval else 1.0
             alpha = 0.95 if d == args.focus_eval else 0.5
-            ax.axhline(avg, color=color, linewidth=lw, alpha=alpha, linestyle="--",
-                       label=f"Eval {ck}/{d} (avg={avg:.3f})")
+            ax.axhline(
+                avg,
+                color=color,
+                linewidth=lw,
+                alpha=alpha,
+                linestyle="--",
+                label=f"Eval {ck}/{d} (avg={avg:.3f})",
+            )
 
     # Offline shuffle baseline reference lines (2-tier).
     # round1 (120K) — dashed, round1_2 (240K) — dotted.
     for d, al in static_baselines["baseline_round1"].items():
-        ax.axhline(al, color=EVAL_LINE_COLORS.get(d, "black"),
-                   linestyle="--", linewidth=1.5, alpha=0.7,
-                   label=f"offline shuffle 120K (=round1) on {d} = {al:.3f}")
+        ax.axhline(
+            al,
+            color=EVAL_LINE_COLORS.get(d, "black"),
+            linestyle="--",
+            linewidth=1.5,
+            alpha=0.7,
+            label=f"offline shuffle 120K (=round1) on {d} = {al:.3f}",
+        )
     for d, al in static_baselines["baseline_round1_2"].items():
-        ax.axhline(al, color=EVAL_LINE_COLORS.get(d, "black"),
-                   linestyle=":", linewidth=2.0, alpha=0.85,
-                   label=f"offline shuffle 240K (=round1+round2) on {d} = {al:.3f}")
+        ax.axhline(
+            al,
+            color=EVAL_LINE_COLORS.get(d, "black"),
+            linestyle=":",
+            linewidth=2.0,
+            alpha=0.85,
+            label=f"offline shuffle 240K (=round1+round2) on {d} = {al:.3f}",
+        )
 
     ax.set_xlabel("Request Index")
     ax.set_ylabel("Acceptance Length")
-    ax.set_title("Aurora online speculator: per-request AL during sequential domain shifts")
+    ax.set_title(
+        "Aurora online speculator: per-request AL during sequential domain shifts"
+    )
     ax.legend(loc="upper left", bbox_to_anchor=(1.0, 1.0), fontsize=8)
     ax.grid(True, alpha=0.3)
     fig.tight_layout()

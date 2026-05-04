@@ -60,9 +60,8 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-import numpy as np
 import matplotlib.pyplot as plt
-
+import numpy as np
 
 DOMAIN_ORDER = ["math", "code", "commonsense", "finance", "chat"]
 TRANSITIONS = ["R1→R2", "R2→R3", "R3→R4"]
@@ -70,7 +69,7 @@ TRANSITIONS = ["R1→R2", "R2→R3", "R3→R4"]
 # Bin-kind → human-readable units shown on plot ylabel.
 BIN_KIND_LABELS = {
     "reqs_1000": "last / first 1 000 reqs of segment",
-    "pct_1":     "last / first 1% of segment (≈240 reqs @ PER_SEG=24K)",
+    "pct_1": "last / first 1% of segment (≈240 reqs @ PER_SEG=24K)",
 }
 
 
@@ -120,14 +119,16 @@ def compute_drops(seg_data: dict[int, dict]) -> dict[str, list[dict]]:
             continue
         rows = []
         for ra, rb, label in zip([0, 1, 2], [1, 2, 3], TRANSITIONS):
-            end_prior  = seg_data[segs[ra]]["last"]
+            end_prior = seg_data[segs[ra]]["last"]
             start_next = seg_data[segs[rb]]["first"]
-            rows.append({
-                "transition": label,
-                "end_prior":  end_prior,
-                "start_next": start_next,
-                "drop":       end_prior - start_next,
-            })
+            rows.append(
+                {
+                    "transition": label,
+                    "end_prior": end_prior,
+                    "start_next": start_next,
+                    "drop": end_prior - start_next,
+                }
+            )
         out[domain] = rows
     return out
 
@@ -139,21 +140,26 @@ def write_csv(drops: dict[str, list[dict]], out_path: Path) -> None:
         w.writerow(["domain", "transition", "end_prior", "start_next", "drop"])
         for domain in DOMAIN_ORDER:
             for row in drops.get(domain, []):
-                w.writerow([
-                    domain, row["transition"],
-                    f"{row['end_prior']:.4f}",
-                    f"{row['start_next']:.4f}",
-                    f"{row['drop']:+.4f}",
-                ])
+                w.writerow(
+                    [
+                        domain,
+                        row["transition"],
+                        f"{row['end_prior']:.4f}",
+                        f"{row['start_next']:.4f}",
+                        f"{row['drop']:+.4f}",
+                    ]
+                )
     print(f"  CSV: {out_path}")
 
 
 def print_table(drops: dict[str, list[dict]], bin_kind: str) -> None:
     print(f"=== bin_kind = {bin_kind} ===")
-    print(f"{'domain':<12} | "
-          f"{'end_R1':>6} {'start_R2':>8} {'ΔR1→R2':>8} | "
-          f"{'end_R2':>6} {'start_R3':>8} {'ΔR2→R3':>8} | "
-          f"{'end_R3':>6} {'start_R4':>8} {'ΔR3→R4':>8}")
+    print(
+        f"{'domain':<12} | "
+        f"{'end_R1':>6} {'start_R2':>8} {'ΔR1→R2':>8} | "
+        f"{'end_R2':>6} {'start_R3':>8} {'ΔR2→R3':>8} | "
+        f"{'end_R3':>6} {'start_R4':>8} {'ΔR3→R4':>8}"
+    )
     print("-" * 105)
     for domain in DOMAIN_ORDER:
         rows = drops.get(domain, [])
@@ -161,29 +167,45 @@ def print_table(drops: dict[str, list[dict]], bin_kind: str) -> None:
             continue
         parts = [f"{domain:<12}"]
         for r in rows:
-            parts.append(f"{r['end_prior']:>6.3f} {r['start_next']:>8.3f} {r['drop']:>+8.3f}")
+            parts.append(
+                f"{r['end_prior']:>6.3f} {r['start_next']:>8.3f} {r['drop']:>+8.3f}"
+            )
         print(" | ".join(parts))
 
 
-def plot_grouped_bars(drops: dict[str, list[dict]], out_path: Path,
-                       bin_kind: str) -> None:
+def plot_grouped_bars(
+    drops: dict[str, list[dict]], out_path: Path, bin_kind: str
+) -> None:
     fig, ax = plt.subplots(figsize=(10, 5))
 
     domains_present = [d for d in DOMAIN_ORDER if d in drops]
     n_dom = len(domains_present)
-    n_tr  = len(TRANSITIONS)
+    n_tr = len(TRANSITIONS)
     bar_w = 0.8 / n_tr
     x = np.arange(n_dom)
 
     for i, label in enumerate(TRANSITIONS):
         vals = [drops[d][i]["drop"] for d in domains_present]
         offsets = x + (i - (n_tr - 1) / 2.0) * bar_w
-        ax.bar(offsets, vals, width=bar_w, label=label,
-               alpha=0.85, edgecolor="white", linewidth=0.7)
+        ax.bar(
+            offsets,
+            vals,
+            width=bar_w,
+            label=label,
+            alpha=0.85,
+            edgecolor="white",
+            linewidth=0.7,
+        )
         for off, v in zip(offsets, vals):
-            ax.text(off, v + 0.012 * np.sign(v) + 0.005,
-                    f"{v:+.2f}", ha="center", va="bottom" if v >= 0 else "top",
-                    fontsize=8, alpha=0.9)
+            ax.text(
+                off,
+                v + 0.012 * np.sign(v) + 0.005,
+                f"{v:+.2f}",
+                ha="center",
+                va="bottom" if v >= 0 else "top",
+                fontsize=8,
+                alpha=0.9,
+            )
 
     unit_label = BIN_KIND_LABELS.get(bin_kind, bin_kind)
     ax.axhline(0, color="black", linewidth=0.5, alpha=0.4)
@@ -191,8 +213,10 @@ def plot_grouped_bars(drops: dict[str, list[dict]], out_path: Path,
     ax.set_xticklabels(domains_present)
     ax.set_ylabel(f"AL drop  (end_prior_round − start_next_round)\n[{unit_label}]")
     ax.set_xlabel("domain")
-    ax.set_title(f"phase6_4round_codereuse: live AL re-entry drops per round transition\n"
-                 f"bin_kind = {bin_kind}  (positive = forgetting after 4 segments away)")
+    ax.set_title(
+        f"phase6_4round_codereuse: live AL re-entry drops per round transition\n"
+        f"bin_kind = {bin_kind}  (positive = forgetting after 4 segments away)"
+    )
     ax.legend(loc="upper right", fontsize=10, title="round transition")
     ax.grid(axis="y", linestyle=":", alpha=0.3)
 
@@ -203,14 +227,27 @@ def plot_grouped_bars(drops: dict[str, list[dict]], out_path: Path,
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--csv", type=Path, required=True,
-                    help="al_segment_bins.csv from al_segment_bins.py")
-    ap.add_argument("--out-prefix", type=Path, required=True,
-                    help="output path prefix; produces <prefix>__<bin_kind>.{csv,png}")
-    ap.add_argument("--bin-kinds", nargs="+", default=["reqs_1000", "pct_1"],
-                    help="which binnings to process (default: both)")
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    ap.add_argument(
+        "--csv",
+        type=Path,
+        required=True,
+        help="al_segment_bins.csv from al_segment_bins.py",
+    )
+    ap.add_argument(
+        "--out-prefix",
+        type=Path,
+        required=True,
+        help="output path prefix; produces <prefix>__<bin_kind>.{csv,png}",
+    )
+    ap.add_argument(
+        "--bin-kinds",
+        nargs="+",
+        default=["reqs_1000", "pct_1"],
+        help="which binnings to process (default: both)",
+    )
     args = ap.parse_args()
 
     if not args.csv.exists():
@@ -230,10 +267,14 @@ def main() -> int:
         print()
         print_table(drops, bin_kind)
         suffix = f"__{bin_kind}"
-        write_csv(drops, args.out_prefix.with_name(args.out_prefix.name + suffix + ".csv"))
-        plot_grouped_bars(drops,
-                          args.out_prefix.with_name(args.out_prefix.name + suffix + ".png"),
-                          bin_kind)
+        write_csv(
+            drops, args.out_prefix.with_name(args.out_prefix.name + suffix + ".csv")
+        )
+        plot_grouped_bars(
+            drops,
+            args.out_prefix.with_name(args.out_prefix.name + suffix + ".png"),
+            bin_kind,
+        )
         n_ok += 1
 
     if n_ok == 0:

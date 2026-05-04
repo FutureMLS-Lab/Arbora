@@ -82,10 +82,7 @@ class OnlineSDBenchmarker(Benchmarker):
                 if not q:
                     continue
                 questions.append({"question": q})
-                if (
-                    self.num_samples is not None
-                    and len(questions) >= self.num_samples
-                ):
+                if self.num_samples is not None and len(questions) >= self.num_samples:
                     break
 
         labels = [None] * len(questions)

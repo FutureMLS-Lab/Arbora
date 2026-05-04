@@ -31,10 +31,13 @@ def find_final_iter(run_dir: Path) -> Path | None:
     the subdir naming pattern (could be iter_N, step_N, ckpt_N, ...) — sort by the
     last contiguous run of digits in the name; fall back to mtime."""
     import re
+
     ckpts_root = run_dir / "checkpoints"
     if not ckpts_root.exists():
         return None
-    candidates = [p for p in ckpts_root.iterdir() if p.is_dir() and (p / "config.json").exists()]
+    candidates = [
+        p for p in ckpts_root.iterdir() if p.is_dir() and (p / "config.json").exists()
+    ]
     if not candidates:
         return None
 
@@ -46,24 +49,51 @@ def find_final_iter(run_dir: Path) -> Path | None:
     return sorted(candidates, key=_step)[-1]
 
 
-def run_eval(repo_root: Path, target: str, draft: Path, eval_jsonl: Path,
-             out_json: Path, ttt: int, gpu: int, port_offset: int) -> bool:
+def run_eval(
+    repo_root: Path,
+    target: str,
+    draft: Path,
+    eval_jsonl: Path,
+    out_json: Path,
+    ttt: int,
+    gpu: int,
+    port_offset: int,
+) -> bool:
     """Returns True on success."""
     out_json.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
-        "torchrun", "--standalone", "--nproc_per_node", "1",
+        "torchrun",
+        "--standalone",
+        "--nproc_per_node",
+        "1",
         f"--master_port={29500 + port_offset}",
-        str(repo_root / "experiments" / "draft-demo2" / "analysis" / "eval_per_token_accept.py"),
-        "--target", target,
-        "--draft", str(draft),
-        "--eval-jsonl", str(eval_jsonl),
-        "--train-domain", "math",
-        "--eval-domain", "math",
-        "--num-prompts", "200",
-        "--max-new-tokens", "256",
-        "--ttt-length", str(ttt),
-        "--seed", "42",
-        "--out", str(out_json),
+        str(
+            repo_root
+            / "experiments"
+            / "draft-demo2"
+            / "analysis"
+            / "eval_per_token_accept.py"
+        ),
+        "--target",
+        target,
+        "--draft",
+        str(draft),
+        "--eval-jsonl",
+        str(eval_jsonl),
+        "--train-domain",
+        "math",
+        "--eval-domain",
+        "math",
+        "--num-prompts",
+        "200",
+        "--max-new-tokens",
+        "256",
+        "--ttt-length",
+        str(ttt),
+        "--seed",
+        "42",
+        "--out",
+        str(out_json),
     ]
     env = {**__import__("os").environ, "CUDA_VISIBLE_DEVICES": str(gpu)}
     print("Running:", " ".join(cmd))
@@ -77,11 +107,19 @@ def run_eval(repo_root: Path, target: str, draft: Path, eval_jsonl: Path,
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--checkpoints-root", type=Path, required=True,
-                    help="experiments/Aurora-demo1/checkpoints")
+    ap.add_argument(
+        "--checkpoints-root",
+        type=Path,
+        required=True,
+        help="experiments/Aurora-demo1/checkpoints",
+    )
     ap.add_argument("--out", type=Path, required=True, help="output PNG")
-    ap.add_argument("--out-dir", type=Path, default=None,
-                    help="dir for per-snapshot JSON dumps (default: checkpoints_root/../results/alpha_k)")
+    ap.add_argument(
+        "--out-dir",
+        type=Path,
+        default=None,
+        help="dir for per-snapshot JSON dumps (default: checkpoints_root/../results/alpha_k)",
+    )
     ap.add_argument("--target", default="Qwen/Qwen3-4B")
     ap.add_argument("--eval-jsonl", type=Path, required=True)
     ap.add_argument("--ttt-length", type=int, default=5)
@@ -93,7 +131,8 @@ def main() -> int:
 
     # Discover final snapshots: pick the seed=42 sequential run, exclude smoke.
     candidates = [
-        c for c in args.checkpoints_root.glob("sequential_seed*")
+        c
+        for c in args.checkpoints_root.glob("sequential_seed*")
         if "smoke" not in c.name
     ]
     targets = {}
@@ -103,7 +142,9 @@ def main() -> int:
     chosen = next((c for c in candidates if c.name.endswith("_seed42")), candidates[0])
     final = find_final_iter(chosen)
     if final is None:
-        print(f"WARN: no checkpoint subdir under {chosen}/checkpoints/", file=sys.stderr)
+        print(
+            f"WARN: no checkpoint subdir under {chosen}/checkpoints/", file=sys.stderr
+        )
         return 1
     targets["sequential"] = (chosen, final)
 
@@ -115,8 +156,16 @@ def main() -> int:
     alpha_data = {}
     for i, (base, (run_dir, final_iter)) in enumerate(targets.items()):
         out_json = out_dir / f"{run_dir.name}__final.json"
-        ok = run_eval(repo_root, args.target, final_iter, args.eval_jsonl,
-                      out_json, args.ttt_length, gpu=i % 8, port_offset=i)
+        ok = run_eval(
+            repo_root,
+            args.target,
+            final_iter,
+            args.eval_jsonl,
+            out_json,
+            args.ttt_length,
+            gpu=i % 8,
+            port_offset=i,
+        )
         if not ok or not out_json.exists():
             continue
         try:

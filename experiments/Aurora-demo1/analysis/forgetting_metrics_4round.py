@@ -64,8 +64,9 @@ def iter_step(name: str) -> int:
     return int(m.group(1)) if m else 0
 
 
-def bootstrap_ci(values: list[float], n_boot: int = 1000, alpha: float = 0.05,
-                 seed: int = 42) -> tuple[float, float, float]:
+def bootstrap_ci(
+    values: list[float], n_boot: int = 1000, alpha: float = 0.05, seed: int = 42
+) -> tuple[float, float, float]:
     if len(values) == 0:
         return float("nan"), float("nan"), float("nan")
     if len(values) == 1:
@@ -73,23 +74,46 @@ def bootstrap_ci(values: list[float], n_boot: int = 1000, alpha: float = 0.05,
     rng = np.random.default_rng(seed)
     arr = np.array(values, dtype=float)
     means = rng.choice(arr, size=(n_boot, arr.size), replace=True).mean(axis=1)
-    return float(arr.mean()), float(np.quantile(means, alpha / 2)), float(np.quantile(means, 1 - alpha / 2))
+    return (
+        float(arr.mean()),
+        float(np.quantile(means, alpha / 2)),
+        float(np.quantile(means, 1 - alpha / 2)),
+    )
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--frozen-csv", type=Path, required=True,
-                    help="ingest_event_log output (frozen-checkpoint AL × eval × snapshot)")
+    ap.add_argument(
+        "--frozen-csv",
+        type=Path,
+        required=True,
+        help="ingest_event_log output (frozen-checkpoint AL × eval × snapshot)",
+    )
     ap.add_argument("--timeline-csv", type=Path, required=True)
-    ap.add_argument("--baseline-static-csv", type=Path, default=None,
-                    help="optional offline-shuffle baselines (ckpt,eval,AL_mean)")
+    ap.add_argument(
+        "--baseline-static-csv",
+        type=Path,
+        default=None,
+        help="optional offline-shuffle baselines (ckpt,eval,AL_mean)",
+    )
     ap.add_argument("--out", type=Path, required=True, help="markdown summary path")
     ap.add_argument("--bootstrap", type=int, default=1000)
-    ap.add_argument("--domains", nargs="*", default=["math", "code", "commonsense", "finance", "chat"])
-    ap.add_argument("--anchor-domain", default="code",
-                    help="domain whose prompts repeat across rounds; excluded from aggregate CI")
-    ap.add_argument("--max-rounds", type=int, default=4,
-                    help="number of synthetic rounds to compute peak/end/return for")
+    ap.add_argument(
+        "--domains",
+        nargs="*",
+        default=["math", "code", "commonsense", "finance", "chat"],
+    )
+    ap.add_argument(
+        "--anchor-domain",
+        default="code",
+        help="domain whose prompts repeat across rounds; excluded from aggregate CI",
+    )
+    ap.add_argument(
+        "--max-rounds",
+        type=int,
+        default=4,
+        help="number of synthetic rounds to compute peak/end/return for",
+    )
     args = ap.parse_args()
 
     timeline = load_csv(args.timeline_csv)
@@ -117,7 +141,7 @@ def main() -> int:
     occ_count: dict[str, int] = defaultdict(int)
     for row in timeline:
         try:
-            seg = row["segment"]              # "round1/math"
+            seg = row["segment"]  # "round1/math"
             t0 = float(row["start_unix"])
             t1 = float(row["end_unix"])
         except (KeyError, ValueError):
@@ -165,21 +189,26 @@ def main() -> int:
         out.sort(key=lambda x: iter_step(x[0]))
         return out
 
-    md: list[str] = ["# Forgetting metrics (4-round)", "",
-                     f"Source frozen csv: `{args.frozen_csv}`",
-                     f"Timeline: `{args.timeline_csv}`",
-                     f"Anchor domain (excluded from aggregate CI): `{args.anchor_domain}`",
-                     ""]
+    md: list[str] = [
+        "# Forgetting metrics (4-round)",
+        "",
+        f"Source frozen csv: `{args.frozen_csv}`",
+        f"Timeline: `{args.timeline_csv}`",
+        f"Anchor domain (excluded from aggregate CI): `{args.anchor_domain}`",
+        "",
+    ]
 
     # Segment occurrence map (which prompt-path each slot pulled from).
-    md += ["## Segment occurrence map",
-           "",
-           "Each cell shows which prompt-path file (`round1/` or `round2/`) the "
-           "Rth occurrence of the domain pulled from. A domain whose row is "
-           "constant across columns is **anchored** — same prompts every round.",
-           "",
-           "| domain | " + " | ".join(f"R{r} src" for r in rounds) + " |",
-           "|---|" + "|".join(["---"] * len(rounds)) + "|"]
+    md += [
+        "## Segment occurrence map",
+        "",
+        "Each cell shows which prompt-path file (`round1/` or `round2/`) the "
+        "Rth occurrence of the domain pulled from. A domain whose row is "
+        "constant across columns is **anchored** — same prompts every round.",
+        "",
+        "| domain | " + " | ".join(f"R{r} src" for r in rounds) + " |",
+        "|---|" + "|".join(["---"] * len(rounds)) + "|",
+    ]
     for d in args.domains:
         cells = [seg_src.get((r, d), "—") for r in rounds]
         md.append(f"| {d} | " + " | ".join(cells) + " |")
@@ -187,15 +216,24 @@ def main() -> int:
 
     # Per-round peak/end/return table.
     summary: dict[str, dict[str, float]] = {}
-    md += ["## Per-round peak / end / return (AL on each domain's own eval)",
-           "",
-           "| domain | " + " | ".join(
-               sum(([f"peak_R{r}", f"end_R{r}"] + ([f"return_R{r}"] if r > 1 else [])
-                    for r in rounds), [])
-           ) + " |"]
-    md.append("|---|" + "|".join(
-        ["---:"] * sum(3 if r > 1 else 2 for r in rounds)
-    ) + "|")
+    md += [
+        "## Per-round peak / end / return (AL on each domain's own eval)",
+        "",
+        "| domain | "
+        + " | ".join(
+            sum(
+                (
+                    [f"peak_R{r}", f"end_R{r}"] + ([f"return_R{r}"] if r > 1 else [])
+                    for r in rounds
+                ),
+                [],
+            )
+        )
+        + " |",
+    ]
+    md.append(
+        "|---|" + "|".join(["---:"] * sum(3 if r > 1 else 2 for r in rounds)) + "|"
+    )
 
     for d in args.domains:
         per_round: dict[int, dict[str, float]] = {}
@@ -235,17 +273,21 @@ def main() -> int:
     md.append("")
 
     # Cross-round forgetting + recovery.
-    md += ["## Cross-round forgetting & recovery",
-           "",
-           "- `forgetting_R1→Rr` = peak_R1 − return_Rr (positive → AL on D dropped between rounds)",
-           "- `recovery_Rr` = peak_Rr − return_Rr (positive → re-training climbed back up)",
-           "- `cumulative_recovery` = peak_R4 − return_R2 (does the model keep climbing late?)",
-           "",
-           "| domain | " + " | ".join(
-               [f"f_R1→R{r}" for r in rounds if r > 1] +
-               [f"rec_R{r}" for r in rounds if r > 1] +
-               ["cum_rec"]
-           ) + " |"]
+    md += [
+        "## Cross-round forgetting & recovery",
+        "",
+        "- `forgetting_R1→Rr` = peak_R1 − return_Rr (positive → AL on D dropped between rounds)",
+        "- `recovery_Rr` = peak_Rr − return_Rr (positive → re-training climbed back up)",
+        "- `cumulative_recovery` = peak_R4 − return_R2 (does the model keep climbing late?)",
+        "",
+        "| domain | "
+        + " | ".join(
+            [f"f_R1→R{r}" for r in rounds if r > 1]
+            + [f"rec_R{r}" for r in rounds if r > 1]
+            + ["cum_rec"]
+        )
+        + " |",
+    ]
     md.append("|---|" + "|".join(["---:"] * (2 * (len(rounds) - 1) + 1)) + "|")
 
     cross: dict[str, dict[str, float]] = {}
@@ -276,7 +318,9 @@ def main() -> int:
         cum_rec = peak_r4 - ret_r2
         cells.append(f"{cum_rec:+.3f}")
         md.append(f"| {d} | " + " | ".join(cells) + " |")
-        cross[d] = dict(forgetting=f_vals, recovery=rec_vals, cumulative_recovery=cum_rec)
+        cross[d] = dict(
+            forgetting=f_vals, recovery=rec_vals, cumulative_recovery=cum_rec
+        )
     md.append("")
 
     # Aggregate bootstrap CI across non-anchor domains.
@@ -294,7 +338,9 @@ def main() -> int:
             if not vals:
                 continue
             m, lo, hi = bootstrap_ci(vals, n_boot=args.bootstrap)
-            md.append(f"- **{label}**: mean={m:+.3f}  95% CI=[{lo:+.3f}, {hi:+.3f}]  (n={len(vals)})")
+            md.append(
+                f"- **{label}**: mean={m:+.3f}  95% CI=[{lo:+.3f}, {hi:+.3f}]  (n={len(vals)})"
+            )
         for r in rounds:
             if r == 1:
                 continue
@@ -304,25 +350,31 @@ def main() -> int:
             if not vals:
                 continue
             m, lo, hi = bootstrap_ci(vals, n_boot=args.bootstrap)
-            md.append(f"- **{label}**: mean={m:+.3f}  95% CI=[{lo:+.3f}, {hi:+.3f}]  (n={len(vals)})")
+            md.append(
+                f"- **{label}**: mean={m:+.3f}  95% CI=[{lo:+.3f}, {hi:+.3f}]  (n={len(vals)})"
+            )
         cum_vals = [cross[d]["cumulative_recovery"] for d in non_anchor]
         cum_vals = [v for v in cum_vals if v == v]
         if cum_vals:
             m, lo, hi = bootstrap_ci(cum_vals, n_boot=args.bootstrap)
-            md.append(f"- **cumulative_recovery (peak_R4 − return_R2)**: mean={m:+.3f}  "
-                      f"95% CI=[{lo:+.3f}, {hi:+.3f}]  (n={len(cum_vals)})")
+            md.append(
+                f"- **cumulative_recovery (peak_R4 − return_R2)**: mean={m:+.3f}  "
+                f"95% CI=[{lo:+.3f}, {hi:+.3f}]  (n={len(cum_vals)})"
+            )
     md.append("")
 
     # Anchor-domain section (code).
-    md += [f"## Anchor domain (`{args.anchor_domain}`) — saturation, not generalization",
-           "",
-           f"All 4 occurrences of `{args.anchor_domain}` in this run read the SAME prompt file. "
-           f"`peak_{args.anchor_domain}_Rr` for r > 1 therefore measures how much AL the draft "
-           "extracts from re-exposure to identical prompts — over-fit / saturation, **not** "
-           "generalization to fresh code data. Compare to non-anchor domains' `recovery_Rr` "
-           "for an apples-to-apples view of whether re-exposure to **the same domain with new "
-           "prompts** yields a similar climb.",
-           ""]
+    md += [
+        f"## Anchor domain (`{args.anchor_domain}`) — saturation, not generalization",
+        "",
+        f"All 4 occurrences of `{args.anchor_domain}` in this run read the SAME prompt file. "
+        f"`peak_{args.anchor_domain}_Rr` for r > 1 therefore measures how much AL the draft "
+        "extracts from re-exposure to identical prompts — over-fit / saturation, **not** "
+        "generalization to fresh code data. Compare to non-anchor domains' `recovery_Rr` "
+        "for an apples-to-apples view of whether re-exposure to **the same domain with new "
+        "prompts** yields a similar climb.",
+        "",
+    ]
     if args.anchor_domain in summary:
         flat = summary[args.anchor_domain]
         cur = cross.get(args.anchor_domain, {})
@@ -343,7 +395,9 @@ def main() -> int:
             v = cur.get("recovery", {}).get(r)
             if v is not None and v == v:
                 rows.append(f"| recovery_R{r} (same prompts) | {v:+.3f} |")
-        rows.append(f"| cumulative_recovery | {cur.get('cumulative_recovery', float('nan')):+.3f} |")
+        rows.append(
+            f"| cumulative_recovery | {cur.get('cumulative_recovery', float('nan')):+.3f} |"
+        )
         md += rows
     md.append("")
 

@@ -37,10 +37,18 @@ from pathlib import Path
 #   * optional spec_ prefix (request_logger emits 'spec_accept_length' in the
 #     pinned commit 0f2df937; older builds use bare 'accept_length').
 KEYS = {
-    "accept_length": re.compile(r"['\"]?(?:spec_)?accept[_ ]length['\"]?[\s=:,]+([0-9]+\.?[0-9]*)"),
-    "output_tokens": re.compile(r"['\"]?(?:output[_ ]tokens|completion_tokens|num_output_tokens)['\"]?[\s=:,]+([0-9]+)"),
-    "prompt_tokens": re.compile(r"['\"]?(?:prompt[_ ]tokens|input_tokens|num_input_tokens)['\"]?[\s=:,]+([0-9]+)"),
-    "latency_s":     re.compile(r"['\"]?(?:e2e_latency|latency)['\"]?[\s=:,]+([0-9]+\.?[0-9]*)"),
+    "accept_length": re.compile(
+        r"['\"]?(?:spec_)?accept[_ ]length['\"]?[\s=:,]+([0-9]+\.?[0-9]*)"
+    ),
+    "output_tokens": re.compile(
+        r"['\"]?(?:output[_ ]tokens|completion_tokens|num_output_tokens)['\"]?[\s=:,]+([0-9]+)"
+    ),
+    "prompt_tokens": re.compile(
+        r"['\"]?(?:prompt[_ ]tokens|input_tokens|num_input_tokens)['\"]?[\s=:,]+([0-9]+)"
+    ),
+    "latency_s": re.compile(
+        r"['\"]?(?:e2e_latency|latency)['\"]?[\s=:,]+([0-9]+\.?[0-9]*)"
+    ),
 }
 
 # Scheduler periodic stat lines also contain `accept_length` substrings (e.g.
@@ -56,7 +64,7 @@ AGGREGATE_MARKERS = (
     "#token",
     "#queue-req",
     "gen throughput",
-    "prefill",     # SGLang prefill stats
+    "prefill",  # SGLang prefill stats
     "decode batch",
 )
 # (Filter is applied inline in main() — see the n_aggregate_skipped /
@@ -97,14 +105,21 @@ def parse_ts(line: str, fallback_unix: float) -> float:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--log", type=Path, required=True,
-                    help="SGLang server log file (the one that --log-requests writes to). "
-                         "In our setup this is the file run.sh sets via SGLANG_LOG.")
+    ap.add_argument(
+        "--log",
+        type=Path,
+        required=True,
+        help="SGLang server log file (the one that --log-requests writes to). "
+        "In our setup this is the file run.sh sets via SGLANG_LOG.",
+    )
     ap.add_argument("--out", type=Path, required=True, help="Output CSV path")
-    ap.add_argument("--fallback-mtime", action="store_true",
-                    help="If timestamps cannot be parsed from log lines, use file mtime "
-                         "as a uniform fallback (all rows get the same t_unix; req_idx "
-                         "is still ordered).")
+    ap.add_argument(
+        "--fallback-mtime",
+        action="store_true",
+        help="If timestamps cannot be parsed from log lines, use file mtime "
+        "as a uniform fallback (all rows get the same t_unix; req_idx "
+        "is still ordered).",
+    )
     args = ap.parse_args()
 
     if not args.log.exists():
@@ -153,35 +168,66 @@ def main() -> int:
                 m = KEYS[k].search(line)
                 if m:
                     try:
-                        row[k] = float(m.group(1)) if "." in m.group(1) else int(m.group(1))
+                        row[k] = (
+                            float(m.group(1)) if "." in m.group(1) else int(m.group(1))
+                        )
                     except ValueError:
                         pass
             rows.append(row)
             req_idx += 1
 
-    print(f"  filtered {n_aggregate_skipped} aggregate-stat lines, "
-          f"{n_no_finish_marker_skipped} lines without output_tokens marker", file=sys.stderr)
+    print(
+        f"  filtered {n_aggregate_skipped} aggregate-stat lines, "
+        f"{n_no_finish_marker_skipped} lines without output_tokens marker",
+        file=sys.stderr,
+    )
 
     if not rows:
-        print(f"FATAL: scanned {n_lines} lines, found 0 requests with accept_length. "
-              f"Check that SGLang log level was 2 and that the regex matches your "
-              f"SGLang version's request log format.", file=sys.stderr)
+        print(
+            f"FATAL: scanned {n_lines} lines, found 0 requests with accept_length. "
+            f"Check that SGLang log level was 2 and that the regex matches your "
+            f"SGLang version's request log format.",
+            file=sys.stderr,
+        )
         # Still write an empty CSV so downstream scripts can detect emptiness explicitly.
         args.out.parent.mkdir(parents=True, exist_ok=True)
         with args.out.open("w", newline="") as f:
-            csv.DictWriter(f, fieldnames=["req_idx", "t_unix", "accept_length",
-                                          "output_tokens", "prompt_tokens", "latency_s"]).writeheader()
+            csv.DictWriter(
+                f,
+                fieldnames=[
+                    "req_idx",
+                    "t_unix",
+                    "accept_length",
+                    "output_tokens",
+                    "prompt_tokens",
+                    "latency_s",
+                ],
+            ).writeheader()
         return 2
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with args.out.open("w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=list(rows[0].keys()) if rows else
-                                          ["req_idx", "t_unix", "accept_length",
-                                           "output_tokens", "prompt_tokens", "latency_s"])
+        w = csv.DictWriter(
+            f,
+            fieldnames=(
+                list(rows[0].keys())
+                if rows
+                else [
+                    "req_idx",
+                    "t_unix",
+                    "accept_length",
+                    "output_tokens",
+                    "prompt_tokens",
+                    "latency_s",
+                ]
+            ),
+        )
         w.writeheader()
         w.writerows(rows)
 
-    print(f"Wrote {len(rows)} rows from {n_lines} log lines → {args.out}", file=sys.stderr)
+    print(
+        f"Wrote {len(rows)} rows from {n_lines} log lines → {args.out}", file=sys.stderr
+    )
     if rows:
         first, last = rows[0]["accept_length"], rows[-1]["accept_length"]
         print(f"  AL trajectory: first={first:.3f}  last={last:.3f}", file=sys.stderr)

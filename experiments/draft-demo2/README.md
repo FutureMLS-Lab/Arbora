@@ -24,7 +24,7 @@
 
 ## 1.2) 一键统计你当前数据目录里各数据集 vocab 指标（按 demo2 代码口径）
 
-> 用于回答“哪些数据集要看 vocab、各自 unique token 和 top-32k 覆盖率是多少”。  
+> 用于回答“哪些数据集要看 vocab、各自 unique token 和 top-32k 覆盖率是多少”。
 > 请优先复用 demo2 已有分析脚本，避免字段口径写错导致 `unique=0 / tokens=0`。
 
 ```bash

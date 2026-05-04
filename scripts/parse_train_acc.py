@@ -15,11 +15,11 @@ import sys
 from pathlib import Path
 
 import matplotlib
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import matplotlib.ticker as ticker
 import numpy as np
-
 
 COLORS = ["#2563eb", "#dc2626", "#16a34a", "#f59e0b", "#8b5cf6", "#ec4899", "#0891b2"]
 
@@ -54,13 +54,15 @@ def parse_log(log_path):
 
             global_step = epoch * (steps_per_epoch or total_in_epoch) + step_in_epoch
 
-            data.append({
-                "epoch": epoch,
-                "step_in_epoch": step_in_epoch,
-                "global_step": global_step,
-                "loss": loss,
-                "acc": acc,
-            })
+            data.append(
+                {
+                    "epoch": epoch,
+                    "step_in_epoch": step_in_epoch,
+                    "global_step": global_step,
+                    "loss": loss,
+                    "acc": acc,
+                }
+            )
 
     return data
 
@@ -75,7 +77,9 @@ def print_table(data):
     print(f"  {'-'*5} {'-'*8} {'-'*8}-+-{'-'*8}-{'-'*8}")
 
     for d in data:
-        print(f"  {d['epoch']:>5} {d['step_in_epoch']:>8} {d['global_step']:>8} | {d['loss']:>8.3f} {d['acc']:>8.3f}")
+        print(
+            f"  {d['epoch']:>5} {d['step_in_epoch']:>8} {d['global_step']:>8} | {d['loss']:>8.3f} {d['acc']:>8.3f}"
+        )
 
     # Summary per epoch (last valid entry of each epoch, skip acc=0 anomalies)
     print(f"\n  Per-epoch summary:")
@@ -86,7 +90,9 @@ def print_table(data):
             epochs_data[ep] = d
     for epoch in sorted(epochs_data.keys()):
         d = epochs_data[epoch]
-        print(f"    Epoch {epoch}: loss={d['loss']:.3f}, acc={d['acc']:.3f} (step {d['global_step']})")
+        print(
+            f"    Epoch {epoch}: loss={d['loss']:.3f}, acc={d['acc']:.3f} (step {d['global_step']})"
+        )
 
 
 def plot_training_curves(data, fig_dir):
@@ -103,16 +109,26 @@ def plot_training_curves(data, fig_dir):
     accs = [d["acc"] for d in valid]
 
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(16, 6))
-    fig.suptitle("Draft Model Training Curves (averaged across 7 TTT positions)",
-                 fontsize=14, fontweight="bold", y=1.02)
+    fig.suptitle(
+        "Draft Model Training Curves (averaged across 7 TTT positions)",
+        fontsize=14,
+        fontweight="bold",
+        y=1.02,
+    )
 
     # Loss curve
     ax1.plot(steps, losses, color=COLORS[0], linewidth=1.2, alpha=0.7)
     # Smoothed
     if len(losses) > 10:
         window = min(20, len(losses) // 5)
-        smoothed = np.convolve(losses, np.ones(window)/window, mode="valid")
-        ax1.plot(steps[window-1:], smoothed, color=COLORS[1], linewidth=2.0, label=f"smoothed (window={window})")
+        smoothed = np.convolve(losses, np.ones(window) / window, mode="valid")
+        ax1.plot(
+            steps[window - 1 :],
+            smoothed,
+            color=COLORS[1],
+            linewidth=2.0,
+            label=f"smoothed (window={window})",
+        )
         ax1.legend()
     ax1.set_xlabel("Global Step")
     ax1.set_ylabel("Loss")
@@ -124,8 +140,14 @@ def plot_training_curves(data, fig_dir):
     ax2.plot(steps, accs, color=COLORS[2], linewidth=1.2, alpha=0.7)
     if len(accs) > 10:
         window = min(20, len(accs) // 5)
-        smoothed = np.convolve(accs, np.ones(window)/window, mode="valid")
-        ax2.plot(steps[window-1:], smoothed, color=COLORS[3], linewidth=2.0, label=f"smoothed (window={window})")
+        smoothed = np.convolve(accs, np.ones(window) / window, mode="valid")
+        ax2.plot(
+            steps[window - 1 :],
+            smoothed,
+            color=COLORS[3],
+            linewidth=2.0,
+            label=f"smoothed (window={window})",
+        )
         ax2.legend()
     ax2.set_xlabel("Global Step")
     ax2.set_ylabel("Accuracy (avg over 7 positions)")
@@ -140,7 +162,9 @@ def plot_training_curves(data, fig_dir):
         for d in data:
             if d["step_in_epoch"] == 0 and d["epoch"] > 0:
                 for ax in [ax1, ax2]:
-                    ax.axvline(x=d["global_step"], color="gray", linestyle=":", alpha=0.4)
+                    ax.axvline(
+                        x=d["global_step"], color="gray", linestyle=":", alpha=0.4
+                    )
 
     plt.tight_layout()
     path = str(Path(fig_dir) / "training_curves.png")
@@ -152,7 +176,9 @@ def plot_training_curves(data, fig_dir):
 def main():
     parser = argparse.ArgumentParser(description="Parse training metrics from log")
     parser.add_argument("log_file", help="Path to training log file")
-    parser.add_argument("-o", "--output-dir", default=None, help="Output directory for figures")
+    parser.add_argument(
+        "-o", "--output-dir", default=None, help="Output directory for figures"
+    )
     args = parser.parse_args()
 
     if not Path(args.log_file).exists():
@@ -166,7 +192,9 @@ def main():
         print("No training metrics found in log.")
         sys.exit(1)
 
-    print(f"Found {len(data)} data points across {len(set(d['epoch'] for d in data))} epochs")
+    print(
+        f"Found {len(data)} data points across {len(set(d['epoch'] for d in data))} epochs"
+    )
     print(f"Note: acc is averaged across all 7 TTT positions (acc_0~acc_6).")
     print(f"      For per-position acc, re-run training with --report-to tensorboard.")
 

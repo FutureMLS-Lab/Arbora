@@ -32,13 +32,19 @@ import json
 from pathlib import Path
 
 import matplotlib
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
 TRAIN_ORDER = [
-    "chat", "code", "commonsense", "finance", "math",
-    "mixed", "mix_no_math",
+    "chat",
+    "code",
+    "commonsense",
+    "finance",
+    "math",
+    "mixed",
+    "mix_no_math",
 ]
 EVAL_ORDER = ["chat", "code", "commonsense", "finance", "math"]
 
@@ -59,9 +65,9 @@ def load_alpha_cells(alpha_dir: Path):
 
 def load_bench_accept_lengths(bench_dir: Path):
     """Re-use build_matrix to read sglang-reported accept_length for each cell."""
-    from build_matrix import (  # type: ignore
-        build_matrix, effective_train_order as bench_order, load_results,
-    )
+    from build_matrix import build_matrix
+    from build_matrix import effective_train_order as bench_order  # type: ignore
+    from build_matrix import load_results
 
     results = load_results(bench_dir)
     train_order = bench_order(results)
@@ -79,8 +85,14 @@ def plot_alpha_curves(cells, key: str, out_path: Path, title: str, train_order=N
     """N rows × 5 cols small-multiples of α_k decay."""
     train_order = train_order or effective_train_order(cells)
     nrows, ncols = len(train_order), len(EVAL_ORDER)
-    fig, axes = plt.subplots(nrows, ncols, figsize=(3 * ncols, 2.2 * nrows),
-                             sharex=True, sharey=True, squeeze=False)
+    fig, axes = plt.subplots(
+        nrows,
+        ncols,
+        figsize=(3 * ncols, 2.2 * nrows),
+        sharex=True,
+        sharey=True,
+        squeeze=False,
+    )
     for i, t in enumerate(train_order):
         for j, e in enumerate(EVAL_ORDER):
             ax = axes[i, j]
@@ -105,10 +117,17 @@ def plot_alpha_curves(cells, key: str, out_path: Path, title: str, train_order=N
 def write_sanity_csv(cells, bench_al, out_path: Path):
     with out_path.open("w", newline="") as f:
         w = csv.writer(f)
-        w.writerow([
-            "train", "eval", "theoretical_AL", "bench_AL",
-            "abs_diff", "rel_diff_pct", "n_positions",
-        ])
+        w.writerow(
+            [
+                "train",
+                "eval",
+                "theoretical_AL",
+                "bench_AL",
+                "abs_diff",
+                "rel_diff_pct",
+                "n_positions",
+            ]
+        )
         for (t, e), c in sorted(cells.items()):
             theo = c.get("theoretical_accept_length")
             bench = bench_al.get((t, e))
@@ -117,17 +136,31 @@ def write_sanity_csv(cells, bench_al, out_path: Path):
                 continue
             diff = theo - bench
             rel = 100 * diff / bench if bench else 0.0
-            w.writerow([t, e, f"{theo:.4f}", f"{bench:.4f}",
-                        f"{diff:+.4f}", f"{rel:+.2f}",
-                        c.get("n_positions")])
+            w.writerow(
+                [
+                    t,
+                    e,
+                    f"{theo:.4f}",
+                    f"{bench:.4f}",
+                    f"{diff:+.4f}",
+                    f"{rel:+.2f}",
+                    c.get("n_positions"),
+                ]
+            )
 
 
 def plot_bootstrap(cells, out_path: Path, K: int = 7, train_order=None):
     """Show cond α_k mean + coarse CI (binomial) per cell as a small-multiples."""
     train_order = train_order or effective_train_order(cells)
     nrows, ncols = len(train_order), len(EVAL_ORDER)
-    fig, axes = plt.subplots(nrows, ncols, figsize=(3 * ncols, 2.2 * nrows),
-                             sharex=True, sharey=True, squeeze=False)
+    fig, axes = plt.subplots(
+        nrows,
+        ncols,
+        figsize=(3 * ncols, 2.2 * nrows),
+        sharex=True,
+        sharey=True,
+        squeeze=False,
+    )
     for i, t in enumerate(train_order):
         for j, e in enumerate(EVAL_ORDER):
             ax = axes[i, j]
@@ -140,9 +173,8 @@ def plot_bootstrap(cells, out_path: Path, K: int = 7, train_order=None):
                 # pre-P0/P1 json files (they won't be around anymore in the
                 # current pipeline, but don't crash if encountered).
                 alphas = c.get("alpha_k_cond_fr_parallel") or c.get("alpha_k_cond")
-                totals = (
-                    c.get("alpha_k_cond_fr_parallel_totals")
-                    or c.get("alpha_k_cond_totals")
+                totals = c.get("alpha_k_cond_fr_parallel_totals") or c.get(
+                    "alpha_k_cond_totals"
                 )
                 if alphas is None or totals is None:
                     alphas, totals = [], []
@@ -153,14 +185,19 @@ def plot_bootstrap(cells, out_path: Path, K: int = 7, train_order=None):
                         continue
                     # Wilson-ish 95% CI for binomial proportion
                     se = np.sqrt(max(a * (1 - a), 1e-8) / n)
-                    xs.append(k); ys.append(a)
+                    xs.append(k)
+                    ys.append(a)
                     lo.append(max(0.0, a - 1.96 * se))
                     hi.append(min(1.0, a + 1.96 * se))
                 if xs:
-                    ax.errorbar(xs, ys,
-                                yerr=[np.array(ys) - np.array(lo),
-                                      np.array(hi) - np.array(ys)],
-                                fmt="o-", color="#16a34a", capsize=3)
+                    ax.errorbar(
+                        xs,
+                        ys,
+                        yerr=[np.array(ys) - np.array(lo), np.array(hi) - np.array(ys)],
+                        fmt="o-",
+                        color="#16a34a",
+                        capsize=3,
+                    )
                     ax.set_ylim(0, 1)
             if i == 0:
                 ax.set_title(e)
@@ -177,12 +214,18 @@ def plot_bootstrap(cells, out_path: Path, K: int = 7, train_order=None):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("alpha_dir", help="dir containing <train>__<eval>.json files")
-    ap.add_argument("--bench-dir",
-                    default="experiments/draft-demo2/results/matrix",
-                    help="dir with bench_eagle3 JSONL results for sanity check")
+    ap.add_argument(
+        "--bench-dir",
+        default="experiments/draft-demo2/results/matrix",
+        help="dir with bench_eagle3 JSONL results for sanity check",
+    )
     ap.add_argument("--out-dir", default="experiments/draft-demo2/figures")
-    ap.add_argument("--bootstrap-ci", type=float, default=95,
-                    help="currently only 95 is used (binomial CI)")
+    ap.add_argument(
+        "--bootstrap-ci",
+        type=float,
+        default=95,
+        help="currently only 95 is used (binomial CI)",
+    )
     args = ap.parse_args()
 
     alpha_dir = Path(args.alpha_dir)
@@ -195,7 +238,8 @@ def main():
     print(f"loaded {len(cells)} α_k cells from {alpha_dir}; rows = {train_order}")
 
     plot_alpha_curves(
-        cells, "alpha_k_uncond",
+        cells,
+        "alpha_k_uncond",
         out_dir / "per_token_accept_rate.png",
         "Per-token accept rate (demo1 bug fix)\n"
         "top-1 match between draft.argmax and target.argmax at TTT step k, "
@@ -203,14 +247,16 @@ def main():
         train_order=train_order,
     )
     plot_alpha_curves(
-        cells, "alpha_k_cond",
+        cells,
+        "alpha_k_cond",
         out_dir / "per_token_accept_rate_conditional.png",
         "Conditional per-token accept rate\n"
         "probability draft is still correct at step k, given steps 0..k-1 were all correct",
         train_order=train_order,
     )
-    plot_bootstrap(cells, out_dir / "per_token_accept_rate_95CI.png",
-                   train_order=train_order)
+    plot_bootstrap(
+        cells, out_dir / "per_token_accept_rate_95CI.png", train_order=train_order
+    )
 
     bench_al = load_bench_accept_lengths(bench_dir) if bench_dir.exists() else {}
     write_sanity_csv(cells, bench_al, out_dir / "accept_length_theo_vs_bench.csv")

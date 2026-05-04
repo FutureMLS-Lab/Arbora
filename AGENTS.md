@@ -707,4 +707,3 @@ python experiments/<exp>/analysis/vocab_coverage_matrix.py --alpha-dir results/a
 5. **全量开跑后 30 分钟内人工检查**：grep loss / metric 看是否非零、是否在合理量级。任何异常立刻 cancel，不要让坏 run 烧 GPU 时长。
 6. **回填 §10 事故表**：每次踩坑写一行进事故表（症状 + 根因 + 修法），避免下次重复踩。
 7. **每次大变更 commit + push**：参照 §13.7（写完即提交）。
-
