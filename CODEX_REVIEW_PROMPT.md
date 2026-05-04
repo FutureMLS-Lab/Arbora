@@ -1,186 +1,268 @@
-# Codex 接手 Prompt（Aurora-demo1 Phase 6 review）
+# Codex 接手 Prompt — review my fixes for Copilot's PR comments
 
-针对当前 phase6 实验的 review 任务。原 Phase 2 smoke debug 已完成，本次焦点是
-**审查 phase6 代码、文档、analysis 脚本**，给出"可以提交 full / 不能提交 full"
-的判定。
+GitHub Copilot 在 PR `claude/phase6-experiment-handoff-vhQTe → main` 上 review 了
+28/63 文件，开了 **10 条 comment**。我（Claude）逐条核实并落了修复，commit 到
+3 个 fix commit（`6ca086c` / `81980f3` / `8b31932`）。**你（Codex）的任务是
+独立 review 我的 fix 是否到位**——既要 verify Copilot 的诊断对不对，也要看我的
+fix 有没有过度 / 不够 / 引入新问题。
 
 ---
 
 ## 你的角色
-你是 **ML 实验设计 + 代码 review 工程师**。目标是在 4round_codereuse full
-（~30h GPU）启动**之前**最后一次审查代码与设计的 correctness，避免上次踩的
-同类 footgun（如 `AURORA_SEGMENT_TIMEOUT_SEC=1800` 默认值不够 full mode 用，
-导致 job 83528 在 segment 0 timeout 死）。
 
-## 当前真实状态（必须先认清）
+你是 **代码 review 工程师 + reproducibility auditor**。仓库正在收尾投 EMNLP
+（2026-05-25 deadline）。冻结线：`specforge/core/`、`scripts/train_eagle3.py`、
+`_run_aurora_core.sh`、`vendor/aurora/` 不动。其它都可以审 + 提建议。
 
-**Smoke 已通过**：
-- 83487 codetwice (6 段 × 1K req) ~28 min ✓
-- 83488 4round_codereuse (20 段 × 1K req) ~67 min ✓
-- 6/6 + 20/20 段 exit=0；timeline 行数对；code 锚点正确
-  （codetwice：seg 1+2 都 = round1/code；4round：seg 1/6/11/16 都 = round1/code）
-- `al_segment_bins.py` + `forgetting_metrics_4round.py` 都跑通，CSV + PNG 产出齐
-
-**第一轮 full 失败**：
-- 83528 4round full：segment 0 timeout exit=124 dt=1800s（默认 timeout 30 min
-  对 PER_SEG=24K @ ~7 reqs/s = ~57 min/seg 必然超时）
-- 已 commit `e0839a0` 修复：`_run_aurora_core.sh` 默认 14400s (4h)
-- 已 commit `61e64f5` 修复：phase6_4round_codereuse bench `--time` 8h → 16h
-- 83529 已 scancel，等用户重提两个 full
-
-**重提后预期**：
-- 4round full ~30h + codetwice full ~10h（h2002 上串行）→ 总 wall ~40h
-- 出来后跑 snapshot bench → al_segment_bins (default pct=1 / reqs=1000) →
-  forgetting_metrics_4round.md
-
-## 你要 review 的代码范围
-
-| 文件 | 用途 |
-|---|---|
-| `experiments/Aurora-demo1/run_phase6_codetwice.sh` | 6-seg traffic：math, code, code, cs, fin, chat（双 code 暴露）|
-| `experiments/Aurora-demo1/run_phase6_4round_codereuse.sh` | 20-seg traffic：4 轮 × 5 domain，每轮 code = round1/code（锚点）|
-| `experiments/Aurora-demo1/snapshot_bench_phase6_codetwice.sh` | bench wave for codetwice |
-| `experiments/Aurora-demo1/snapshot_bench_phase6_4round_codereuse.sh` | bench wave for 4round（`--time` 已 8h→16h）|
-| `experiments/Aurora-demo1/analysis/forgetting_metrics_4round.py` | 4-round 版 forgetting metrics（occurrence-based R 索引、cross-round 指标、anchor caveat）|
-| `experiments/Aurora-demo1/analysis/al_segment_bins.py` | segment 内 AL 分桶（pct + reqs）+ 双图（cumulative-x、单一原点、无 std band、无段边界 anchor 延伸）|
-| `experiments/Aurora-demo1/_run_aurora_core.sh` | 三处 patch：(1) deterministic LOG_FILE = `aurora_<run_tag>_trainer.log` + 写 trainer_log_path.txt；(2) cleanup 阶段 auto-extract `acc_len_per_step.tsv`；(3) `AURORA_SEGMENT_TIMEOUT_SEC` 默认 1800s → 14400s |
-| `experiments/Aurora-demo1/README.md` | §7.8 完整 phase6 文档（七个子章节）+ §7.0.1 / §7.3.4 / §7.4.2 / §8.1 / §8.2 / §8.4 / §10.bis 各处更新 |
-
-## 你要做的事（按优先级）
-
-### P0（必须修才能提交 full）
-
-1. **找类似 `1800s` 的 footgun**——扫所有 `:-NUMBER` 默认值、`#SBATCH --time=NN`、
-   硬编码 wait/timeout，看跟 phase6 4round（**2x sequential** 规模）冲突的还有没有。
-   重点：
-   - `AURORA_CALLBACK_MAX_WAIT=1800` —— smoke 实测 ~120-180s，full 不该差异大
-   - `AURORA_SGLANG_MAX_WAIT=900` —— smoke 实测 ~250s，full 不该差异大
-   - `AURORA_SGLANG_START_RETRIES=3` —— 失败重试次数足够吗
-   - `_run_aurora_core.sh` cleanup `sleep 60` —— 4round 60K step trainer drain 60s 够不够
-   - `--time=72:00:00` —— 4round full ~30h，~2x headroom，应该够
-   - bench `--time` —— 已修但再 sanity（codetwice 8h vs 实际 ~2.25h，4round 16h vs 实际 ~7.5h）
-
-2. **al_segment_bins.py 语义 review**：
-   - bin 算法对 PER_SEGMENT 不齐整时是不是正确（比如 PER_SEG=1000, bin_pct=3
-     → bin width = 30 reqs，最后一个 bin 不齐整怎么处理）
-   - bin 中点 vs bin 边缘 vs bin 范围在 CSV 里的对应关系（`bin_start_req`,
-     `bin_end_req`, `bin_start_pct`, `bin_end_pct`）
-   - 段间 timeline gap（一段 done 到下段 start 之间 trainer 仍在跑 step，
-     这些 step 应该映射到哪段？现在用 `step_ts ∈ [t_start, t_end]` 闭区间）
-   - 4round 的 4 个 code segment 在图上确实可视区分（同色 + alpha 渐变 0.10/0.16/0.22/0.28
-     + 上标 code¹ code² code³ code⁴）
-
-3. **forgetting_metrics_4round.py 语义 review**：
-   - "occurrence-based" R 索引是否正确处理 4round 的 code 锚点：
-     - domain `code` 出现 4 次都用 round1/code.jsonl，所以 `seg_src` 列应该是
-       `round1, round1, round1, round1`
-     - domain `math` 出现 4 次轮换 prompt path，应该是
-       `round1, round2, round1, round2`
-   - cross-round 指标公式（`forgetting_R1→Rr = peak_R1 - return_Rr`,
-     `recovery_Rr = peak_Rr - return_Rr`, `cumulative_recovery = peak_R4 - return_R2`）
-     的语义是不是讲得通，正负号是不是有错
-   - anchor domain caveat 段落内容是否清晰（reader 不要把 code saturation
-     误读成 generalization）；bootstrap CI 默认排除 `--anchor-domain code` 是否生效
-
-### P1（应做，不阻塞 full 提交）
-
-1. **README 与代码的一致性**：
-   - §7.8.5 plot 描述对齐当前 `al_segment_bins.py` 实际行为：
-     `cumulative-x`、单一原点 ylim=(0,ymax)、无 std 阴影、无段边界 anchor 延伸、
-     缩写 `cs`/`fin`、上标 `code¹ code²`、灰色 raw + 红线 + 空心 marker
-   - §7.8.4 / §7.8.4.bis 监控命令真的能跑（路径名对、grep pattern 能命中）
-   - §7.3.4 / §7.4.2 / §8.2 / §10.bis 关于 auto-extract 行为的描述
-
-2. **trainer log + acc_len_per_step.tsv pipeline**：
-   - `_run_aurora_core.sh` cleanup 阶段 `grep | nl > acc_tsv || true` 防御
-     `set -o pipefail` 是否正确（0-match 时不让整个 cleanup fail）
-   - `LOG_FILE`（uppercase env，trainer log）与 `$log_file`（lowercase local，
-     wrapper SBATCH log）两个变量分别承载什么 —— 文档里讲清楚没有
-
-3. **snapshot bench glob `phase6_<shape>_seed*`**：
-   - 是否正确**跳过** smoke run（smoke run_tag = `phase6_<shape>_smoke_seed42_<jobid>`，
-     不匹配 `phase6_<shape>_seed*`，因为中间多了 `_smoke_`）
-   - full 完成后如果有 `_FINAL_<ts>` backup 目录，glob 会不会把 backup 也算进去
-     重复 bench
-   - 如果用户改 RUN_NAME 自定义后缀，glob 是否还能命中
-
-### P2（nice-to-have）
-
-1. **disk / quota** sanity：4round full default 420GB，磁盘 824T avail 无 quota ✓；
-   本地清理 1.3T 老 ckpts 是否值得
-2. **可读性**：README §7.8 子章节编号能否更清晰（目前 §7.8.1–7.8.7 + §7.8.4.bis）
-3. **forgetting_metrics_4round.py max-rounds**：默认 `--max-rounds 4` 硬编码
-   是否合理；未来 6-round shape 是不是要加自动检测
+判定输出按 4 段：
+- 🔴 **P0**：fix 不到位 / 引入新 bug，**必须**再改
+- 🟡 P1：fix 思路对但实现可改进 / 还有遗漏 case
+- 🟢 P2：style / 代码质量建议
+- ▶ **总判定**：10 条 comment 是否都已合理处理（每条 PASS / PARTIAL / FAIL + 一句话理由）
 
 ---
 
-## 输出要求（必须遵守）
-按四段输出：
-- 🔴 **P0**（必须修才能提交 full）
-- 🟡 P1（建议修，提交后再补也行）
-- 🟢 P2（nice-to-have）
-- ▶ **提交 full 前的 go/no-go 判定**（一行结论：可以提 / 不可以提 + 理由）
+## Context — 这次改动的所有相关 commit
 
-每个结论都要带文件:行号证据：
-- `experiments/Aurora-demo1/_run_aurora_core.sh:Lx-Ly`
-- `experiments/Aurora-demo1/analysis/al_segment_bins.py:Lx-Ly`
-- `experiments/Aurora-demo1/README.md:Lx-Ly`
+| commit | scope | 改了什么 |
+|---|---|---|
+| `6ca086c` | `fix(docs)` | README clone URL / AGENTS index row / Aurora-demo1 README + Outline 里 compare_codetwice + frozen_eval_trajectory CLI 例子 |
+| `81980f3` | `fix(analysis)` | start_al_round_progression_4round.py plot_starts/plot_deltas single-window crash + frozen_eval_trajectory.py ckpt→seg fragility warning |
+| `8b31932` | `fix(snapshot_bench)` | 两个 phase6 bench 脚本加 fail-fast：未转 hf/ ckpt 直接报 fatal 不 silent skip |
 
-## 范围约束
-- 只动 `experiments/Aurora-demo1/`（wrapper、analysis、bench 脚本、README）
-- 优先做"代码语义 review"和"defaults sanity"，**不要重写**已工作的代码
+```bash
+# 看完整 diff
+git log --oneline 729ffab..8b31932
+git diff 729ffab..8b31932
+```
+
+---
+
+## Copilot 的 10 条 comment（与我的 fix）
+
+每条格式：**[Copilot 诊断] → [我的核实] → [fix 落点]**。
+你的工作：核实 [我的核实] 是否站得住，[fix 落点] 是否真解决问题且没引入回归。
+
+### 1. README clone URL `SpecForge-1` ≠ origin
+
+- Copilot：clone URL 写 `ryanw0608/SpecForge-1.git`，但 origin 是
+  `ryanw0608/domain-shift-forgetting.git`，外部 clone 会失败
+- 我：`git remote -v` 验证 origin 确实是后者。Fix：URL 改对
+- 落点：`README.md:62`
+- 你检查：URL 改对了？quickstart 里其它命令（`cd`、`git checkout`）有没有连带需要改的引用？
+
+### 2. AGENTS.md key-docs 索引行描述过时
+
+- Copilot：索引行说 root README 是 "phase 1-3 历史 ... 仅作 reference"，但 root
+  README 已重写为 paper / repro overview，索引把 reader 引偏
+- 我：核对索引 vs 当前 root README 内容，描述确实过时
+- 落点：`AGENTS.md:36`（`README.md`（仓库根）那一行）
+- 你检查：新描述（"仓库级 paper / reproduction 总览：thesis、headline figures、quickstart、SpecForge prereq 背景"）跟 root README §1-§9 实际章节匹配吗
+
+### 3. Aurora-demo1 README §3.6 compare_codetwice CLI 错
+
+- Copilot：例子用 `--codetwice <run_dir> --4round <run_dir> --out`，脚本实际
+  `--codetwice-csv <al_segment_bins.csv> --fourround-csv ... --out`
+- 我：`grep add_argument experiments/Aurora-demo1/analysis/compare_codetwice_vs_4round_anchor.py`
+  验证 line 93-95 确实是 `--codetwice-csv` / `--fourround-csv` / `--out`
+- 落点：`experiments/Aurora-demo1/README.md:289-292`
+- 你检查：改后的命令 user 直接 copy-paste 能跑吗（注意 csv 路径在
+  `results/<run>/al_segment_bins.csv` 而不是 `figures/<run>/al_segment_bins.csv`）
+
+### 4. README §3.6 frozen_eval_trajectory `--out` 错
+
+- Copilot：例子用 `--out <png>`，脚本实际 `--out-prefix`（写出 `<prefix>.png` + `<prefix>.csv`）
+- 我：`grep add_argument experiments/Aurora-demo1/analysis/frozen_eval_trajectory.py`
+  line 93 确认 `--out-prefix`
+- 落点：`experiments/Aurora-demo1/README.md:298`
+- 你检查：改后的命令省去了 `.png` 扩展名（变成 prefix），符合脚本 line 159
+  `out_csv = args.out_prefix.with_suffix(".csv")` 的预期？
+
+### 5. Outline.md §5.5 Source 同 #3 错
+
+- 同 #3，CLI 错
+- 落点：`experiments/Aurora-demo1/Outline.md`（§5.5 Fig 15 那一段 Source line）
+- 你检查：和 README §3.6 的命令保持一致？两边都对？
+
+### 6. ⚠️ frozen_eval_trajectory.py ckpt→seg 假设脆弱
+
+- Copilot：line 140-156 的 ckpt→seg 用"按 ckpt 索引等分"假设 ckpts 在 segments
+  上均匀分布，但 trainer step rate 跨 domain 非均匀，可能误标。
+- 我：核实是真 fragile（math 长 reasoning 多 trainer step；chat 短 token 少
+  trainer step），但当前 paper 数据 empirically 36/6 = 6, 120/20 = 6 都对，
+  数据 verified
+- 我**没**做的：refactor 成 step→time→segment 正解（需要 parse `iter_<N>` step
+  number + `acc_len_per_step.tsv` timestamps + `traffic_timeline.csv` 窗口）
+  ——估算 1 天工作量
+- 我做的：加 runtime warning + TODO 注释说明正解
+- 落点：`experiments/Aurora-demo1/analysis/frozen_eval_trajectory.py:133-159`
+- **你重点 review 这一条**：
+  - (a) 我的 fragile 判断对吗？trainer step rate 真的非均匀到能影响 ckpt→seg 标签？
+  - (b) 当前 paper 数据 36/6 + 120/20 真的没 mis-label？建议你用
+    `acc_len_per_step.tsv` + `traffic_timeline.csv` 做一次 spot-check，看
+    iter_<N> step 落在哪个 segment 的时间窗里 vs 我的 even-split 标签是否一致
+  - (c) 如果 spot-check 显示当前 paper 数据有 mis-label：**P0 必修**
+    （deadline 紧也要修，因为 paper 数字会错）。spot-check 显示一致：warning
+    版方案 OK，refactor 留 TODO
+  - (d) 如果你判 P0，给出最小工作量的 step-based 重写——尽量不要重写整个
+    `assign_seg_to_ckpt` 逻辑，只在 `seg_of_iter` 那段改
+
+### 7. start_al_round_progression_4round.py plot_starts 单 window crash
+
+- Copilot：`plt.subplots(1, len(windows), ...)` 当 `len(windows)==1` 返回单
+  Axes 不是 array，后面 `for ax, W in zip(axes, windows)` crash
+- 我：核实 matplotlib 行为如此。Fix：紧跟 `plt.subplots` 加
+  `axes = np.atleast_1d(axes)` 把单 Axes wrap 成 1D array
+- 落点：`experiments/Aurora-demo1/analysis/start_al_round_progression_4round.py:172`
+- 你检查：
+  - `np.atleast_1d` 用法对吗（matplotlib 文档 standard pattern？）
+  - `numpy as np` 已经 import 了吗（line 49 - 是）
+  - 复盘默认 windows = `240, 1000, 2400`（3 个，不触发 bug），单 window 是
+    `--windows 240` 之类的 ad-hoc 调用——fix 没有 regression？
+
+### 8. plot_deltas 同 #7
+
+- 完全同 #7，同样是 `plt.subplots` + `for ax, W in zip(axes, windows)` 模式
+- 落点：`experiments/Aurora-demo1/analysis/start_al_round_progression_4round.py:201`
+- 你检查：fix 跟 plot_starts 完全对称？
+
+### 9. snapshot_bench_codetwice 默默跳过未转 ckpt
+
+- Copilot：脚本要求 `iter_dir/hf/config.json` 存在才生成 cell（因为 bench 装载
+  HF 转换后的 draft），但通过 `[[ ... ]] || continue` 默默跳过未转 ckpt——
+  partial DCP→HF conversion 会产 truncated `frozen_eval_trajectory.csv`
+  且不报错
+- 我：核实是真 silent skip。Fix：在主循环 **之前**加 pre-loop validation——
+  enumerate 所有 `iter_*`，列出缺 `hf/config.json` 的，FAIL 并提示
+  `python tools/patch_eagle3_hf.py --run-dir <run_dir>`
+- 落点：`experiments/Aurora-demo1/snapshot_bench_phase6_codetwice.sh:72-83`
+- 你检查：
+  - validation 真在主循环之前？bash 顺序对吗
+  - 如果 `aurora_ckpt_root/iter_*` 整个不存在（glob 不展开），bash 默认行为是
+    把 `iter_*` 当字符串保留，`[[ -d "$iter_dir" ]] || continue` 跳过——验证
+    在 0 ckpt 情况下不会假阳性 FAIL
+  - "FATAL ... missing hf/ conversion" 错误信息是否清楚足以让 user 知道下一步
+  - 多个 run_dir（如同时有 seed42 + seed43）的 unconverted 都列出还是只列第一个
+    遇到的？我的实现是 per run_dir，每次进入 run_dir loop body 重置 unconverted
+    数组——这个粒度对吗
+
+### 10. snapshot_bench_4round_codereuse 同 #9
+
+- 完全同 #9 模式
+- 落点：`experiments/Aurora-demo1/snapshot_bench_phase6_4round_codereuse.sh:71-83`
+- 你检查：fix 跟 codetwice 脚本完全对称？
+
+---
+
+## 我没碰但你应该顺便看的（可能被 Copilot 遗漏）
+
+PR 改了 28/63 文件。Copilot 只 review 了 28 个，**剩下 35 个文件没 review**。
+你要不要在以下范围扫一眼有没有类似 `--out` vs `--out-prefix` / 默默 skip /
+单 window crash 的同类 bug：
+
+- `experiments/Aurora-demo1/analysis/al_segment_bins.py`（`fix(analysis)` 没动它）
+- `experiments/Aurora-demo1/analysis/anchor_start_al_at_multiple_windows.py`
+  （也是 `plt.subplots(1, len(...))` 模式？同样可能有单 window bug）
+- `experiments/Aurora-demo1/analysis/live_al_round_drops_4round.py`
+- `experiments/Aurora-demo1/analysis/live_al_round_progression_4round.py`
+- `experiments/Aurora-demo1/analysis/forgetting_metrics_4round.py`
+- `experiments/Aurora-demo1/analysis/plot_phase3_results.py`
+- `experiments/Aurora-demo1/analysis/sequential_trajectory.py`
+- `experiments/Aurora-demo1/analysis/compare_runs.py`
+- `experiments/Aurora-demo1/tools/patch_eagle3_hf.py`
+- `experiments/Aurora-demo1/tools/ingest_event_log.py`
+- `experiments/Aurora-demo1/snapshot_bench_wave.sh`（generic 版本，不是 phase6 专用）
+- `experiments/Aurora-demo1/static_refs_bench.sh`
+- `experiments/Aurora-demo1/_run_aurora_core.sh`（**冻结线，只能审不能改**）
+
+特别关注：
+- **CLI 文档不一致**：是否还有别的脚本 README 例子 vs `argparse` 名字对不上
+- **`plt.subplots(1, N, ...)` + `for ax in axes` 模式**：所有 analysis 脚本扫一遍
+- **silent skip + 后续 truncated output**：snapshot_bench_wave.sh / 任何
+  `for ... do; ... || continue; ... done` + 仅靠"产出了≥1 个 cell"判定健康
+
+---
+
+## 范围约束（必须遵守）
+
+- **不要改代码**——你只产出 review 报告。任何 P0/P1 修复留给我执行
+- 不要碰 `vendor/aurora/`（vendor，pin 在固定 commit，不改）
+- 不要碰 `_run_aurora_core.sh` / `specforge/core/` / `scripts/train_eagle3.py`
+  （冻结线，paper 复现性靠它们没改）
 - 不要碰 demo2 主流程
-- vendor `_sglang` fork、Aurora 源码不动
+- 评论里给 file:Lx-Ly 行号证据，不要含糊
 
 ## 建议先跑的命令
 
 ```bash
 cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
 
-# 1) 看最近 phase6 commits（理清改了什么）
-git log --oneline -20 -- experiments/Aurora-demo1/
+# 0) 确认在正确 commit
+git log --oneline -5    # 应看到 8b31932 / 81980f3 / 6ca086c 在顶
 
-# 2) 列所有 :- 默认值 + SBATCH --time + 硬编码超时数字（footgun 候选名单）
-grep -rnE ':-[0-9]+|SBATCH --time|timeout.*[0-9]{3,}' \
-    experiments/Aurora-demo1/*.sh \
-    experiments/Aurora-demo1/_run_aurora_core.sh \
-    experiments/Aurora-demo1/analysis/*.py 2>/dev/null
+# 1) 看 fix commit 的完整 diff
+git show 6ca086c
+git show 81980f3
+git show 8b31932
 
-# 3) 静态健康
-bash -n experiments/Aurora-demo1/run_phase6_codetwice.sh
-bash -n experiments/Aurora-demo1/run_phase6_4round_codereuse.sh
+# 2) 静态 syntax check（我已跑过，重复一遍 sanity）
 bash -n experiments/Aurora-demo1/snapshot_bench_phase6_codetwice.sh
 bash -n experiments/Aurora-demo1/snapshot_bench_phase6_4round_codereuse.sh
-bash -n experiments/Aurora-demo1/_run_aurora_core.sh
-python -c "import ast; [ast.parse(open(f).read()) for f in [
-    'experiments/Aurora-demo1/analysis/al_segment_bins.py',
-    'experiments/Aurora-demo1/analysis/forgetting_metrics_4round.py',
-]]; print('python OK')"
+python -m py_compile experiments/Aurora-demo1/analysis/start_al_round_progression_4round.py
+python -m py_compile experiments/Aurora-demo1/analysis/frozen_eval_trajectory.py
 
-# 4) smoke 验证产物（已跑成的 run，sanity check）
-RUN487=experiments/Aurora-demo1/results/phase6_codetwice_smoke_seed42_83487
-RUN488=experiments/Aurora-demo1/results/phase6_4round_codereuse_smoke_seed42_83488
-wc -l $RUN487/traffic_timeline.csv $RUN488/traffic_timeline.csv
-wc -l $RUN487/al_segment_bins.csv $RUN488/al_segment_bins.csv
-ls experiments/Aurora-demo1/figures/phase6_codetwice_smoke/ \
-   experiments/Aurora-demo1/figures/phase6_4round_codereuse_smoke/
+# 3) #6 spot-check（重要！判 P0/P1 看这个）
+RUN=experiments/Aurora-demo1/results/phase6_codetwice_seed42
+TSV=$RUN/acc_len_per_step.tsv
+TIMELINE=$RUN/traffic_timeline.csv
+# 取 ckpt iter_<N> 的 N（trainer step），从 TSV 找 step N 的 timestamp，
+# 跟 TIMELINE 的 segment window 对照，验证 36/6 = 6 ckpts/seg 是否成立
+ls experiments/Aurora-demo1/checkpoints/phase6_codetwice_seed42/checkpoints/iter_* | head -10
+head -5 $TSV
+cat $TIMELINE
+
+# 4) 反向找类似 CLI 不一致的同类 bug
+grep -rE 'add_argument\(\s*"--out"' experiments/Aurora-demo1/analysis/
+grep -rE 'add_argument\(\s*"--out-prefix"' experiments/Aurora-demo1/analysis/
+# 然后在 README / Outline 里看引用是否对齐
+
+# 5) 反向找 plt.subplots(1, len(...)) 模式
+grep -rnE 'plt\.subplots\(1,\s*len\(' experiments/Aurora-demo1/analysis/
+# 每一处都看后面是否 atleast_1d
 ```
 
-## 已知 footgun 与已应用修复（review 时检查这些是否真的修好了，并找类似的）
+---
 
-| 已修 footgun | commit | 检查方法 |
-|---|---|---|
-| `AURORA_SEGMENT_TIMEOUT_SEC=1800` 对 full 不够（导致 83528 segment 0 timeout exit=124） | `e0839a0` | `grep AURORA_SEGMENT_TIMEOUT_SEC experiments/Aurora-demo1/_run_aurora_core.sh` 期望看到 `:-14400` |
-| 4round bench `--time=08:00:00` 对 1200 cells 不够 | `61e64f5` | `grep "SBATCH --time" experiments/Aurora-demo1/snapshot_bench_phase6_4round_codereuse.sh` 期望 `16:00:00` |
-| trainer log 时间戳命名不固定（要 timestamp glob 找） | (early phase6) | `grep LOG_FILE= experiments/Aurora-demo1/_run_aurora_core.sh` 期望看到 `aurora_${run_tag}_trainer.log` 确定性命名 |
-| `acc_len_per_step.tsv` 必须手 grep（README §7.3.4 老 recipe 指 SBATCH log，0 行） | (early phase6) | `_run_aurora_core.sh` cleanup 段是否有 `grep ... \| nl > acc_tsv` 自动抽取 |
-| `commonsense` label 在窄 band 里和邻居重叠 | (UI iter) | al_segment_bins.py 是否有 DOMAIN_SHORT 缩写 map（`cs` / `fin`）|
-| 红色 ±std 阴影冗余 | (UI iter) | al_segment_bins.py 是否还在 `fill_between(... color="#c0392b")` |
-| baseline y=0 与 x 轴叠在一起 | (UI iter) | al_segment_bins.py 是否还有 `axhline(y=0, ...)` 或 `set_ylim(-...)` |
-| 段内红线两端水平延伸看着像 shelf | (UI iter) | al_segment_bins.py plot 段内是否还在 `concatenate([[seg_start_x], xs_mid, [seg_end_x]])` |
+## 输出格式
 
-**核心模式**：phase6_4round 是 sequential 的 2x（10→20 段）。**凡是按 sequential
-校准过的默认值都要看一眼**。timeout 和 bench `--time` 是两个明显例子，其它
-（callback/sglang max wait、startup retries、startup heartbeat）都是 segment-count-agnostic
-的，应该没问题。但 review 时**必须把所有 `:-NUMBER` 默认值都过一遍**，找出
-"针对 sequential 偏小、对 4round 偏紧"的隐患。
+```
+# Codex Review of fix commits 6ca086c → 8b31932
+
+## 🔴 P0（必须再改）
+- (空 / 列条目，每条带 file:Lx-Ly + 一段证据 + 建议改法)
+
+## 🟡 P1（建议再改）
+- ...
+
+## 🟢 P2（nice-to-have）
+- ...
+
+## ▶ Per-comment verdict
+| # | Copilot comment | Claude fix | Verdict | 一句话 |
+|---|---|---|---|---|
+| 1 | clone URL | URL change | PASS | url 与 origin 对齐 |
+| 2 | AGENTS row | desc rewrite | PASS / PARTIAL / FAIL | ... |
+| ... | | | | |
+| 10 | snapshot_bench 4round fail-fast | pre-loop validation | PASS / PARTIAL / FAIL | ... |
+
+## ▶ 漏网之鱼（Copilot 没看的 35 文件里发现的同类问题）
+- ...
+
+## ▶ 总判定
+- 10 条 PR comment 处理状态：N PASS / M PARTIAL / K FAIL
+- 是否可以 merge：YES / NO + 一句话理由
+```
+
+**核心原则**：你的 review 服务于 paper deadline（5/25），所以只升级到 P0 真正
+影响 paper 数字 / 复现性的问题。code style / nice-to-have / 未来可改
+都归 P2，**不阻塞 merge**。
