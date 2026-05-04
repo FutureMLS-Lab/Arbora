@@ -76,7 +76,7 @@
 | 4 | SSH 跑分析 / 可视化脚本 | `python analysis/*.py`、`scripts/visualize_results.py`、`tools/parse_sglang_log.py`、`tools/ingest_event_log.py` | **不问，直接做** |
 | 5 | SSH 跑只读 .py 工具 | `tools/track_sequential_job.py`、`tools/monitor_aurora_run.py`、`tools/doctor_aurora_demo1.py`（只 print rm 建议不真删） | **不问，直接做** |
 | 6 | SSH 服务器侧 `git add figures/* && git commit && git push` | 提交跑出来的图 | **不问，直接做** |
-| 7 | 跑训练 / bench / `sbatch` / `scancel` / 起后台进程 / 起 `python train_*.py` | 任何会消耗 GPU 时长的事 | ❌ **绝对不做，user 自己来** |
+| 7 | 跑训练 / bench / `sbatch` / `scancel` / 起后台进程 / 起 `python train_*.py` | 任何会消耗 GPU 时长的事 | ❌ **绝对不做，user 自己来**（即便是 user 临时授权一次，也要先做 §0.5.1 资源检查并把 `--cpus-per-task` / `--mem` 数字明确报给 user 确认）|
 | 8 | 删文件（`rm` / `git rm` / 服务器或本地）| 任何破坏性操作 | ⚠️ **先问 user** |
 
 **Push 策略**：档 2 和档 6 都是 commit-then-push。**绝不只 commit 不 push**——本地 commit 服务器拉不到等于没改，服务器 commit 本地拉不到看不到图。例外：user 明说"先看看不要 push"。
@@ -98,11 +98,37 @@ ssh gpupcy2 "tail -60 /data/home/chuyi2024/rw/speculative-decoding/SpecForge/exp
 # 跑分析脚本（specforge env，Claude 手跑必须显式 conda activate）
 ssh gpupcy2 'cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge && source /data/home/chuyi2024/miniconda3/etc/profile.d/conda.sh && conda activate specforge && python experiments/Aurora-demo1/analysis/<script>.py <args>'
 
+# 提交 sbatch 前必查节点资源（详见 §0.5.1）
+ssh gpupcy2 "bash /data/home/chuyi2024/rw/speculative-decoding/gpustat.sh"
+
 # 提交服务器侧跑出来的 figure（注意 results/ 是 gitignored，只 add figures/）
 ssh gpupcy2 "cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge && git add experiments/<exp>/figures/<run_tag>/ && git commit -m 'figs(<run_tag>): ...' && git push"
 ```
 
 跑长命令（>2 分钟）时给 Bash 工具显式传 `timeout`（最大 600000 ms），或者用 `nohup ... &` + `tail -f` 模式。
+
+### §0.5.1 提交 sbatch 前必查可用资源  *[REUSABLE 模板，节点名 PROJECT-SPECIFIC]*
+
+GPU 节点（`gpuh2001` / `gpuh2002`）有时被其他 user co-tenant：他们的 job 不占 GPU 但占 CPU / RAM。**直接抄默认 `--cpus-per-task=192 --mem=1900G` 会被 SLURM 拒绝**（资源不足→无限 PD），或者抢走 co-tenant 资源造成事故。
+
+**Pre-sbatch 检查流程（任何 sbatch 前都跑）**：
+
+```bash
+ssh gpupcy2 "bash /data/home/chuyi2024/rw/speculative-decoding/gpustat.sh"
+```
+
+输出含每个节点的 `占用/总计 CPU` 和正在跑的 job 列表。看目标节点（默认 `gpuh2001` / `gpuh2002`）的 CPU 行：
+
+| gpustat 显示 | 含义 | 推荐参数 |
+|---|---|---|
+| `192/192`（满）| 节点 CPU 已全部分配，但 GPU 可能仍空 | 等节点空再投，**不要抢**——SLURM 会无限 PD |
+| `0/192`（全空） | 节点完全空闲 | `--cpus-per-task=192 --mem=1900G` |
+| `120/192`（co-tenant 占了 120c）| 剩 72c | `--cpus-per-task=72 --mem=1200G`（留 700G 给 co-tenant 的 job 不被挤）|
+| `<X>/192`（任意 X > 0）| 一般规则：用 `192-X` core，RAM 按比例（不超过 `1900 × (192-X)/192` 再向下取整到 100G）| 不确定就**问 user**，不要瞎猜 |
+
+**Bench wave 类轻量 job**（`--gres=gpu:8 --cpus-per-task=72 --mem=1200G` 已是常用值，commit `e86255c`）—— 这个组合本身就是为 co-tenant 场景设计的，64-72c / 1000-1200G RAM 不会被挤掉。
+
+**Claude 不主动 sbatch（档 7）**——但若 user 临时授权，必须先把上面的查询跑过、把 `--cpus-per-task` / `--mem` 数字明确报给 user 确认后才提交。**不确定时一律问**。
 
 ## §0.6 GPU 节点离线模式（关键约束）  *[REUSABLE]*
 
