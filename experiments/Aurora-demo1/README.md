@@ -416,7 +416,28 @@ exit 0。任何 acc_len 行真的没产生（trainer crash 早期）才 0-match�
 | 9 | summary.txt path bug | 多 run summary 互相覆盖 | 写到 `figures/<run>/`（commit `ad12974`） |
 | 10 | Bench wave `--time` 估算偏小 | 老注释 "3 min/wave" 基于旧 EVAL_N，实测 ~17 min/wave | codetwice=20h / 4round=60h（详见 §3.5） |
 | 11 | DP=2 vendor convert_to_hf no-prune mode 双 bug | 见 §4.2 | `tools/patch_eagle3_hf.py` |
-| 12 | seed=43 shuffled (84544) seg 6 cache-flush race | SGLang `scheduler_update_weights_mixin.py:72` `AssertionError: Cache flush failed after updating weights`，`update_weights` 与 in-flight request 的 `cache_flush` 竞争 | seed=42 同代码通过 → race condition；重提 job 84833。若再次失败：fork patch in-flight drain（详见 Outline §5.2 footnote 三条修复路线）|
+| 12 | seed=43 shuffled (84544) seg 6 cache-flush race | SGLang `scheduler_update_weights_mixin.py:72` `AssertionError: Cache flush failed after updating weights`，`update_weights` 与 in-flight request 的 `cache_flush` 竞争 | seed=42 同代码通过 → race condition；重提 job 84833（修复策略见 §5.2.1） |
+
+### 5.2.1 SGLang weight-update cache-flush race — 修复策略
+
+Job 84544 的失败模式：seg 6 trainer 推送新权重，SGLang scheduler 调用
+`scheduler_update_weights_mixin.update_weights` → `cache_flush`，但 KV cache 仍持有
+in-flight request（`#running-req: 1`），`cache_flush` 检查条件 fail 触发
+`AssertionError`。seed=42 同 commit 同时序通过——race condition 时序窗口窄。
+
+**修复路线**（job 84833 若再次失败按优先级落地）：
+
+1. **Root-cause patch** (优先)：在 `vendor/aurora/_sglang/.../scheduler_update_weights_mixin.py`
+   的 `update_weights` 路径加入 in-flight request drain——更新权重前 await 所有
+   `running-req` 完成或显式 abort，再执行 `cache_flush`。落地为 `vendor/aurora/_sglang`
+   fork 的 patch（不动上游 sglang main）。
+2. **Trainer-side 同步**：在 Aurora trainer callback 端，weight push 前发送
+   `pause-serving` 信号，等 SGLang ack 后再推；scheduler 端不需改，靠 protocol 协调。
+3. **保守 retry**：cache_flush AssertionError 单次不致命，给 scheduler 加一次
+   bounded retry（间隔 100ms），失败次数累计才 abort segment。
+
+**不接受 "single-seed only" 作为最终方案**——cross-seed 完整覆盖是 paper 复现性
+baseline 要求。Outline §5.2.1 cross-seed table 必须 4/4 都跑出来。
 
 ### 5.3 已经被否的假设（避免重跑）
 
@@ -425,6 +446,9 @@ exit 0。任何 acc_len 行真的没产生（trainer crash 早期）才 0-match�
 - **trainer DP=4（8-GPU full）**：调试期间风险太高，未尝试
 - **revert `13d8c6b`**："从 AL 跌幅检测段边界"实验性改动；residual 比 timestamp-based
   大 10× → 回滚
+- **Per-token α_k metric**：原计划用 bench wave 输出每 K-th 位置的 accept rate
+  ([0,1] per pos) 做细粒度 ablation。本轮没跑——live-AL drop + frozen-eval AL 已经
+  够覆盖 RQ1/2/3，α_k 收益边际，不进 paper。Outline §4.3 metrics 表已对应去掉这一行。
 
 ---
 
