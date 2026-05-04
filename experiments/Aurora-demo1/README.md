@@ -45,7 +45,7 @@ training-serving 闭环，量化两个待研究的问题：
 | Phase 6 (变体) frozen-eval 分析 4round → Outline §5.4.3.g | ✅ | Fig 17；4 轮 cross-round saturating + partial forget pattern（详见 §5.4.3.g）|
 | **Fig 15 决定性对比图** + 师兄 EMNLP confirm | ✅ | `figures/phase6_anchor_isolation_comparison.png`：codetwice drop +0.022 vs 4round drop +0.388 = 18× ratio |
 | **Cross-seed (seed=43) 验证 ✅** | ✅ | codetwice (84541) + 4round (84542) + sequential (84543) 三个完成。**isolation drop**: codetwice +0.024 (vs +0.022)，4round +0.396 (vs +0.388)，**ratio 16.5× (vs 18×)**——主 claim cross-seed robust |
-| seed=43 shuffled (84544) | 🔄 R | ~10h 总，剩几小时 |
+| seed=43 shuffled | 🔁 重提 | 首次 (84544) seg 6 因 SGLang vendor `scheduler_update_weights_mixin.py:72` cache-flush race 中断；同代码 seed=42 通过，符合 race 特征。已重新提交（同样 `AURORA_SEGMENTS_DIR=...aurora_segments_shuffled` + `RUN_NAME=shuffled` + `sbatch run_aurora_sequential.sh full 43`）。如再次复现，paper 写 "single-seed only (shuffled)"——主 RQ1 已由 sequential cross-seed 覆盖。详见 Outline §5.2 末 footnote |
 
 **详细数字 / figure 位置 / per-experiment finding 全部移到 `Outline.md` §5**（按
 chronological 顺序整理）。本表只跟踪 SLURM job 状态。

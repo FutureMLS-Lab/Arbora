@@ -1,9 +1,12 @@
 # Paper Outline: Domain-shift Forgetting in Online Speculative Decoding
 
 > **Status (2026-05-04)**：所有 seed=42 训练 + 4 类 traffic-shape 实验 done；seed=43
-> cross-seed replicate **3/4 完成**（codetwice / 4round / sequential ✅，shuffled R）。
-> Paper headline figure (Fig 15) cross-seed ratio 18× (seed=42) / 16.5× (seed=43)
-> 一致，主 claim robust。Phase 3 sequential R2−R1 跨 seed Δ = 0.000（**完美 reproducible**）。
+> cross-seed replicate **3/4 完成**（codetwice / 4round / sequential ✅）。shuffled
+> seed=43 首次 (job 84544) 在 seg 6 因 SGLang vendor `scheduler_update_weights_mixin.py:72`
+> `Cache flush failed after updating weights` race 中断，**已重新提交**（同样 sbatch
+> 命令；另见 §5.2 末尾 footnote）。Paper headline figure (Fig 15) cross-seed
+> ratio 18× (seed=42) / 16.5× (seed=43) 一致，主 claim robust。Phase 3 sequential
+> R2−R1 跨 seed Δ = 0.000（**完美 reproducible**）。
 > **所有 AL 数值统一用 trainer 约定**（floor=0，不含 bonus token；frozen-eval 原始
 > SGLang 值已减 1 转成 trainer 约定）。师兄 2026-05-02 confirm 走 EMNLP。
 
@@ -173,6 +176,14 @@ shuffle 的 static draft"——RQ1 的 baseline 对照 + 验证 forgetting 存�
 
 5/5 domain 都 RETAINED+IMPROVED，per-domain Δ 跨 seed 差 ≤ 0.04（math R1
 3.088/3.073，R2 3.505/3.504）→ Phase 3 sequential 主结论 cross-seed **完美一致**。
+
+> **Cross-seed shuffled (re-running)**：首次 seed=43 shuffled (job 84544) 在第 6 段
+> 因 SGLang vendor weight-update path 的 cache-flush race 中断 (`scheduler_update_weights_mixin.py:72`：
+> `AssertionError: Cache flush failed after updating weights`，`#running-req: 1`)。seed=42
+> 同代码路径下完成无碍，符合 race 特征。**已重新提交**（仍走 `AURORA_SEGMENTS_DIR=cache/dataset/aurora_segments_shuffled`
+> + `RUN_NAME=shuffled` + `sbatch run_aurora_sequential.sh full 43`）。如再次复现，
+> 改走 §5.2 footnote 方案：fall back to "single-seed only (shuffled)" 标注，主 RQ1
+> claim 已由 sequential cross-seed 覆盖。
 
 ---
 
