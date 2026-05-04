@@ -581,11 +581,15 @@ MODIFIED：
 | bench wave codetwice 360 cells | 9h09m（job 83828）| ~16h | ✓ |
 | bench wave 4round 1200 cells | 30h+（job 83989）| ~53h | **必须 split**（FILTER_ITER 各半，~30h 每半）|
 
-### §10.3 Job log（待填）
+### §10.3 Job log
 
 | Date | Job ID | Run tag | Status | 备注 |
 |---|---|---|---|---|
-| 2026-05-05 | TBD | phase7_llama_sequential_smoke_seed42 | PENDING | smoke 10×1K，下载完成后投递 |
+| 2026-05-05 06:12 | 85081 | phase7_llama_sequential_smoke_seed42_85081 | FAILED 3:01 | sglang patch 部分 apply（§10.4 bug 1）|
+| 2026-05-05 06:39 | 85088 | phase7_llama_sequential_smoke_seed42_85088 | FAILED 2:32 | draft fp16 vs target bf16 dtype mismatch（§10.4 bug 2）|
+| 2026-05-05 06:46 | 85089 | phase7_llama_sequential_smoke_seed42_85089 | COMPLETED 35:25 | smoke 通过；10/10 segs exit=0；12 ckpts；end-of-train AL=0.85 |
+| 2026-05-05 07:47 | 85090 | phase7_llama_sequential_seed42 | RUNNING @ gpuh2001 | full 10×24K，~16h ETA；auto_resubmit 包装 |
+| 2026-05-05 07:49 | 85091 | phase7_llama_codetwice_seed42 | RUNNING @ gpuh2002 | full 6×24K，~10h ETA；auto_resubmit 包装 |
 
 ### §10.4 Bug fix table（追加在 §5 上下文之后）
 
