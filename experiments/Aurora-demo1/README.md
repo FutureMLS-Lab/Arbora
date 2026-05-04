@@ -589,8 +589,8 @@ MODIFIED：
 
 ### §10.4 Bug fix table（追加在 §5 上下文之后）
 
-按 §5 风格记录 Phase 7 期间踩坑。空表 = 还没遇到。
+按 §5 风格记录 Phase 7 期间踩坑。
 
 | Date | Bug | Fix commit | 影响 |
 |---|---|---|---|
-| — | — | — | — |
+| 2026-05-05 | Llama smoke 85081 fail：`launch_server.py: error: unrecognized arguments: --enable-spec-training-mooncake`（trainer 启动 165s 后 sglang server 立即退出，整个 job FAILED elapsed=3:01）。Root cause：vendor `_sglang/python/sglang/srt/speculative/spec_training_info.py` 早期 partial patch 残留（4月27 untracked），导致 `git apply --check` 因新文件冲突失败，setup_aurora.sh fall through 到 WARN 但没真正 apply patch；server_args.py 的 `--enable-spec-training-mooncake` 等参数注册都没生效 | TBD（setup_aurora.sh 加 auto-recover：从 patch 抽 `+++ b/` 路径，删除 untracked 同名再重试 apply）| Llama smoke 第 1 次 FAIL；fix 后 server-side 手动重 apply patch 成功，准备重投 |

@@ -101,8 +101,33 @@ if [[ -f "$PATCH_PATH" ]]; then
     if git apply --check "$PATCH_PATH" 2>/dev/null; then
         git apply "$PATCH_PATH"
         echo "Patch applied"
+    elif git apply --reverse --check "$PATCH_PATH" 2>/dev/null; then
+        echo "Patch already applied; skipping"
     else
-        if git apply --reverse --check "$PATCH_PATH" 2>/dev/null; then
+        # Phase 7 found a partial-apply state where new files (e.g. spec_training_info.py)
+        # exist as UNTRACKED but file modifications were reset. `git apply --check` fails
+        # because the patch tries to create files that already exist; `--reverse --check`
+        # fails because the modifications aren't there to reverse. Auto-recover by
+        # extracting new-file paths from the patch, removing matching untracked files,
+        # and retrying. Real conflicts (e.g. local edits to patched files) still WARN.
+        echo "Patch fails initial check; attempting auto-recover from partial-apply state..."
+        new_files=$(grep '^+++ b/' "$PATCH_PATH" | sed 's|^+++ b/||')
+        cleaned=0
+        for nf in $new_files; do
+            if [[ -f "$nf" ]] && ! git ls-files --error-unmatch "$nf" >/dev/null 2>&1; then
+                # File exists AND is not tracked by git → leftover from a prior partial apply.
+                # Safe to remove (the patch is about to re-create it identically).
+                rm -f "$nf"
+                cleaned=$((cleaned + 1))
+            fi
+        done
+        if [[ $cleaned -gt 0 ]]; then
+            echo "  removed $cleaned untracked file(s) left from partial apply; retrying..."
+        fi
+        if git apply --check "$PATCH_PATH" 2>/dev/null; then
+            git apply "$PATCH_PATH"
+            echo "Patch applied (after auto-recover)"
+        elif git apply --reverse --check "$PATCH_PATH" 2>/dev/null; then
             echo "Patch already applied; skipping"
         else
             echo "WARN: patch neither applies cleanly nor is already applied; manual inspection needed:"
