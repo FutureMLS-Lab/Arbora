@@ -276,11 +276,28 @@ run_aurora_core() {
     local results_dir="$exp_dir/results/${run_tag}"
     local log_file="$exp_dir/logs/aurora_${run_tag}_${SLURM_JOB_ID:-$$}.log"
 
+    # --- Phase 7: optional RESUME mode ---
+    # When RESUME_FROM_TIMELINE=1 AND traffic_timeline.csv exists with completed
+    # rows (exit_code=0 in column 6), skip those segments and append-only to
+    # existing artifacts — bypasses the idempotence guard / archive logic
+    # entirely. Used by tools/auto_resubmit.sh to recover from SLURM walltime
+    # / NODE_FAIL / preemption without throwing away done work.
+    local resuming=0 resume_skip=0
+    if [[ "${RESUME_FROM_TIMELINE:-0}" == "1" ]]; then
+        resuming=1
+        if [[ -f "$results_dir/traffic_timeline.csv" ]]; then
+            resume_skip=$(awk -F, 'NR>1 && NF>=6 && $6==0 {c++} END {print c+0}' "$results_dir/traffic_timeline.csv")
+        fi
+        echo "[resume] RESUME_FROM_TIMELINE=1: $resume_skip completed segments found in $results_dir/traffic_timeline.csv" >&2
+    fi
+
     # --- Idempotence guard: any prior artifact blocks rerun ---
     # CRITICAL: scratch_draft_model/ MUST be in this list. If a prior run died
     # AFTER trainer materialized the random-init scratch but BEFORE landing any
     # checkpoint, rerunning would silently REUSE that scratch as init — breaking
     # the "fresh random init from this seed" contract for every subsequent run.
+    # Skipped entirely on RESUME (we want to keep existing checkpoints / scratch).
+    if [[ "$resuming" -eq 0 ]]; then
     local stale_paths=()
     if [[ -d "$out_dir/checkpoints" ]] && [[ -n "$(ls -A "$out_dir/checkpoints" 2>/dev/null)" ]]; then
         stale_paths+=("$out_dir/checkpoints")
@@ -343,6 +360,7 @@ run_aurora_core() {
         [[ -d "$results_dir" ]]  && mv "$results_dir"  "$results_dir.bak.$stamp"  && echo "  $results_dir → $results_dir.bak.$stamp" >&2
         [[ -f "$log_file" ]]     && mv "$log_file"     "$log_file.bak.$stamp"     && echo "  $log_file → $log_file.bak.$stamp" >&2
     fi
+    fi  # /resuming==0 (skip idempotence guard on resume)
     mkdir -p "$out_dir" "$results_dir"
     cd "$repo_root"
 
@@ -352,15 +370,21 @@ run_aurora_core() {
     # appends a row, so a user just `tail -f`'s this file to see exactly where
     # the run is (or where it hung).
     local timeline_live="$results_dir/traffic_timeline_live.csv"
-    : > "$timeline_live"
-    echo "seg_idx,segment,jsonl,ts_unix,status,detail" > "$timeline_live"
+    if [[ "$resuming" -eq 0 ]] || [[ ! -f "$timeline_live" ]]; then
+        : > "$timeline_live"
+        echo "seg_idx,segment,jsonl,ts_unix,status,detail" > "$timeline_live"
+    fi
     _emit_live_phase() {
         # Args: status (string), detail (string)
         # seg_idx=-1 means startup/teardown phase (not a traffic segment).
         local _ts; _ts=$(date +%s)
         echo "-1,_phase,_,${_ts},${1},${2}" >> "$timeline_live"
     }
-    _emit_live_phase "startup_begin" "host=$(hostname),mode=$MODE,seed=$SEED,run_tag=$run_tag"
+    if [[ "$resuming" -eq 1 ]]; then
+        _emit_live_phase "resume_begin" "host=$(hostname),resume_skip=$resume_skip,run_tag=$run_tag"
+    else
+        _emit_live_phase "startup_begin" "host=$(hostname),mode=$MODE,seed=$SEED,run_tag=$run_tag"
+    fi
 
     # --- Conda + HF + inductor cache ---
     eval "$(/data/home/chuyi2024/miniconda3/bin/conda shell.bash hook)"
@@ -751,12 +775,21 @@ run_aurora_core() {
     # so monitoring works during startup. Do NOT recreate it here — that would
     # erase startup phase rows and confuse `tail -f`.
     local timeline_file="$results_dir/traffic_timeline.csv"
-    echo "seg_idx,segment,jsonl,start_unix,end_unix,exit_code,n_samples" > "$timeline_file"
-    _emit_live_phase "traffic_loop_begin" "n_segments=$(echo "$TRAFFIC_SEQ" | wc -w),per_segment=${PER_SEGMENT}"
+    if [[ "$resuming" -eq 0 ]] || [[ ! -f "$timeline_file" ]]; then
+        echo "seg_idx,segment,jsonl,start_unix,end_unix,exit_code,n_samples" > "$timeline_file"
+    fi
+    _emit_live_phase "traffic_loop_begin" "n_segments=$(echo "$TRAFFIC_SEQ" | wc -w),per_segment=${PER_SEGMENT},resume_skip=${resume_skip}"
 
     # We're under `set -euo pipefail`. To capture send_requests' exit code while
     # ALWAYS writing the timeline row (even on failure), wrap in if/then/else.
+    # On RESUME, the loop fast-forwards past the first $resume_skip segments
+    # (those are already exit_code=0 in $timeline_file).
     for seg in $TRAFFIC_SEQ; do
+        if [[ "$seg_idx" -lt "$resume_skip" ]]; then
+            echo "[resume] skipping seg $seg_idx ($seg) — already done"
+            seg_idx=$((seg_idx + 1))
+            continue
+        fi
         local seg_path="$segments_dir/${seg}.jsonl"
         local seg_safe="${seg//\//_}"
         local start_ts=$(date +%s)
