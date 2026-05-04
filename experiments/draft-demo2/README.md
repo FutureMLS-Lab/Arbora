@@ -497,7 +497,7 @@ mixed→math 相对"最好的非 math specialist"（finance→math = 2.53）领�
 
 > **H1 成立（95% 的优势来自训练数据中有 math）**。mixed 的 math 高分不是"多域混合带来的通用泛化"，而是实实在在来自训练集里那 10K math 样本的监督信号。
 >
-> **Deployment 含义**：做 domain-aware draft 时，**必须在训练数据里包含目标 domain**，不能指望"混合大杂烩"替代。但好消息是——§3.9 已证 vocab 变量基本无影响，所以**要加新 domain，只需扩训练数据，不用改 vocab mapping**。这就是师兄说的"继续 train 摆脱 vocab 问题"这条路——实证成立。
+> **Deployment 含义**：做 domain-aware draft 时，**必须在训练数据里包含目标 domain**，不能指望"混合大杂烩"替代。但好消息是——§3.9 已证 vocab 变量基本无影响，所以**要加新 domain，只需扩训练数据，不用改 vocab mapping**——"继续 train 摆脱 vocab 问题"这条路实证成立。
 
 ---
 
@@ -834,7 +834,7 @@ sbatch --dependency=afterok:<bench_id> experiments/draft-demo2/eval_alpha.sh    
 
 ## 14) v2 实验呈现版（汇报用，3 句话讲清楚）
 
-> 当你要把 v2 的 motivation / 设置 / 结果讲给师兄、合作者、或 paper 第一版 draft 时，直接用这节。
+> 当你要把 v2 的 motivation / 设置 / 结果讲给 advisor、合作者、或 paper 第一版 draft 时，直接用这节。
 
 ### 14.1 Motivation（一段话）
 

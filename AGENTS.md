@@ -5,9 +5,9 @@
 
 - **§0**（**Quick start**）：项目边界、双向 git 工作流、Claude 权限分级、SSH 操作手册、当前项目状态、关键文档索引。新 session 起步只看这一节就够开始干活。`§0.1 / §0.2` 是 project-specific（每次接入新项目要更新）；`§0.3–§0.7` 是 cross-project 通用模板（新项目直接复用）。
 - **Part A（§1–§3）**：hmt03 集群基础设施模板（SLURM 头部、conda、CUDA、NCCL、目录约定）。**完全跨项目通用**，新项目直接复用。
-- **Part B（§4–§12）**：以 **SpecForge / Aurora-demo1** 为已落地实例的训练 / bench / 评估 / α_k 命令、事故表、文件速查。**项目特有**——接入新项目时这部分要重写，但目录组织、wave 分发、preflight+smoke 等**模式**可以照搬。Aurora-demo1 自身的 phase 表 + 命令在 `experiments/Aurora-demo1/README.md`（1968 行），本文件 Part B 主要落 SpecForge draft-demo1/demo2 的命令模板。
+- **Part B（§4–§12）**：以 **SpecForge / Aurora-demo1** 为已落地实例的训练 / bench / 评估 / α_k 命令、事故表、文件速查。**项目特有**——接入新项目时这部分要重写，但目录组织、wave 分发、preflight+smoke 等**模式**可以照搬。Aurora-demo1 自身的 phase 表 + 命令在 `experiments/Aurora-demo1/README.md`，本文件 Part B 主要落 SpecForge draft-demo1/demo2 的命令模板。
 - **Part C（§13）**：AI Agent 操作纪律（长内容走工具参数、子代理收口、retry 换策略等）。**完全跨项目通用，一字不改**。
-- **Part D（§14）**：新项目接入流程模板 + 占位 stub。
+- **Part D（§14）**：新项目接入流程模板。
 
 ---
 
@@ -15,21 +15,21 @@
 
 ## §0.1 当前项目状态  *[PROJECT-SPECIFIC, 2026-05-04]*
 
-- **论文**：Domain-shift Forgetting in Online Speculative Decoding，**EMNLP submission**（师兄 2026-05-02 confirm 走 EMNLP）
+- **论文**：Domain-shift Forgetting in Online Speculative Decoding，**EMNLP submission**（投稿目标 2026-05-02 确认）
 - **主实验目录**：`experiments/Aurora-demo1/`
 - **主图（headline）**：`experiments/Aurora-demo1/figures/phase6_anchor_isolation_comparison.png` — codetwice (drop +0.022) vs 4round (drop +0.388) = **18× isolation drop ratio**，cross-seed 16.5×
 - **完成度**：seed=42 全套 ✅；seed=43 cross-seed replicate **3/4** ✅（codetwice / 4round / sequential）；shuffled seed=43 **正在重跑**（job 84833，gpuh2001，~10h 预计）
 - **当前主要工作**：写论文 / 整理 figure 索引 / 等 shuffled seed=43 完了补图 / debug 分析脚本
 - **不要做**：动训练 pipeline 核心逻辑（`specforge/core/`、`scripts/train_eagle3.py`、`_run_aurora_core.sh`）——已冻结，cross-seed reproducibility 靠它们没改。**收尾期不接受"顺便重构"**。
 
-> ⚠️ **Aurora 命名歧义**：本项目里 Aurora = `togethercomputer/aurora`（online speculator training framework，arXiv:2602.06932），**不是** §14.2 那个 Microsoft Aurora（Earth System foundation model）。后者是从未真正接入的占位章节，可以无视。
+> 本项目 "Aurora" 一词在仓库各处出现时一律指 `togethercomputer/aurora`（online speculator training framework，arXiv:2602.06932）——即本仓库 `experiments/Aurora-demo1/vendor/aurora/` 的 vendor。
 
 ## §0.2 关键文档索引  *[PROJECT-SPECIFIC]*
 
 | 文档 | 用途 | 何时读 |
 |---|---|---|
 | `experiments/Aurora-demo1/Outline.md` | paper 大纲 + 量化结果 + 完整 figure 索引 | 关于 paper 论点 / 数字 / 图位置——**真相之源** |
-| `experiments/Aurora-demo1/README.md` | phase 跟踪表 + 命令历史 + 事故记录（1968 行 ≈ 65k token，**必须 offset/limit 分段读**——先读顶 50 行的"当前进度"表） | 涉及 Aurora-demo1 跑过什么 / 怎么跑 / 踩过什么坑 |
+| `experiments/Aurora-demo1/README.md` | phase 跟踪表 + 常用命令 + bug 沉淀（~520 行）| 涉及 Aurora-demo1 跑过什么 / 怎么跑 / 踩过什么坑 |
 | 本文件 §1–§14 | 集群基础设施 + SpecForge 命令 + agent 纪律 | SLURM / sbatch / NCCL / 离线模式 / agent 元规则 |
 | `experiments/draft-demo2/README.md` | 6×5 cross-domain matrix（forgetting paper §5.1 prerequisite） | vocab-coverage / mix_no_math ablation / Outline Fig 1-2 |
 | `README.md`（仓库根） | SpecForge 上游 phase 1-3 历史（flash-v1/v2、flex-v2、draft-demo1） | 仅作 reference，paper 不直接引用 |
@@ -235,7 +235,7 @@ cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge
 | CPU / Mem | `--cpus-per-task=192`，`--mem=1900G` |
 | Conda 安装位置 | `/data/home/chuyi2024/miniconda3`（项目无关，env 名各项目自定）|
 | CUDA | `/usr/local/cuda-12.8` |
-| 项目根目录约定 | `/data/home/<user>/rw/<sub>/<project>`（SpecForge: `.../speculative-decoding/SpecForge`；Aurora: 见 §14.2 待填）|
+| 项目根目录约定 | `/data/home/<user>/rw/<sub>/<project>`（本项目: `.../speculative-decoding/SpecForge`）|
 
 > **关键差异**：**所有 GPU 节点（`gpuh2001` / `gpuh2002`）都无出网**，访问不到 `hf-mirror.com` 或任何外部 HF 资源；compute 节点上的脚本**必须**全部强制 HF 离线。只有登录节点能联网；模型 / 数据集 / pip 依赖必须先在登录节点上预热好（HF cache / conda env），GPU 节点才能命中。
 
@@ -644,45 +644,26 @@ python experiments/<exp>/analysis/vocab_coverage_matrix.py --alpha-dir results/a
 | 14 | 是否依赖 HF Hub | _填_ | 依赖则需先在登录节点预热 cache，gpuh2002 离线模式才能命中 |
 | 15 | 单 run 经验时长 | _填_ | 用于 `--time` 估算与 sbatch 时长设置 |
 
-### 14.2 Aurora — Microsoft Earth System（待接入，stub）
-
-> ⚠️ **命名歧义**：本节的 "Aurora" 指 **Microsoft 的 Earth System foundation model**（`microsoft/aurora`），是一个**从未真正接入**的占位章节。**本仓库已落地的 `experiments/Aurora-demo1/` 是另一个 Aurora**——`togethercomputer/aurora`（online speculator training framework，arXiv:2602.06932），见 §0.1 / §0.2。两者只是同名，**不要混淆**。
-
-- repo: <https://github.com/microsoft/aurora>
-- 用途：Foundation model for Earth System Forecasting（天气 / 气候建模）
-- 状态：**未接入**——本节是占位 + 接入预案，下一步动手时填实
-
-接入时与 SpecForge 的预期差异（用于提前规划）：
-
-| 维度 | SpecForge | Aurora（预期）|
-|---|---|---|
-| 模型类型 | LLM speculative decoding（draft + target）| Earth System foundation model（端到端预测）|
-| 数据格式 | jsonl 对话（`conversations` schema）| 大概率 NetCDF / Zarr / HDF5（多变量时空网格）|
-| 数据 IO | 文本 tokenize，CPU bound 后变 GPU bound | 多变量大文件 reader，**I/O bound**，可能要 prefetch / async loader 优化 |
-| 评估指标 | accept length / α_k / speedup | RMSE / ACC / CRPS / 时空一致性 / 极端事件命中 |
-| HF 依赖 | 强（target = Qwen3-4B 走 HF cache）| 可能弱或无（Aurora 自己发 checkpoint，不一定走 HF） |
-| 推理时延敏感性 | 高（speculative 加速本身就是目的）| 低（离线推理为主，关注精度与稳定性）|
-| 训练目标 | next-token + soft cross-entropy（teacher distillation）| 大概率 next-step 多变量回归（MSE / huber / weighted CRPS）|
-| 数据集大小级别 | jsonl 50K~120K 行（GB 级）| ERA5 等可达 TB 级，存储与读取策略要重新设计 |
-
-接入时**直接复用**（不需要重写）：
+### 14.2 接入新项目时**直接复用**的部分
 
 - Part A 全部（§1–§3：SLURM 模板 / conda 模板 / NCCL / 离线模式）
 - Part C 全部（§13：AI agent 操作纪律）
+- §0.3–§0.7（双向 git 工作流 / 权限分级 / SSH 手册 / GPU 离线模式 / 环境配置 / commit 规范）
 - "preflight + smoke" 两阶段验证范式（§9 / §11.7）
 - "wave 8 卡分发" 模板（§6）
 - "ckpt 命名按目录排序取最新，不硬编码 step" 原则（§4 / §11.5）
 - SLURM 僵尸 job 修复套路（§10）
 
-接入时**必须重写**（按 Aurora 实际情况）：
+### 14.3 接入新项目时**必须重写**的部分
 
-- §4 目录树（按 Aurora repo 实际结构 + 实验产出物结构）
-- §5 训练命令（按 Aurora 训练入口 + 它的 dataloader / optimizer / scheduler 选项）
-- §6 / §7 评估命令（Aurora 没有 bench_eagle3 / α_k 概念，按它的 forecast & verify 接口写）
-- §10 事故表（去掉 SpecForge 特有：`prompt-only loss=0`、`vocab mapping`、`accept_length≈1`；加 Aurora 特有：可能的 NetCDF 读卡顿、grid resolution mismatch、归一化失配等）
-- §12 关键文件速查（重新指向 Aurora 自己的训练 / 评估 / 数据准备脚本）
+- §0.1（当前项目状态）+ §0.2（关键文档索引）
+- §4 目录树（按新项目 repo 结构 + 实验产出物结构）
+- §5 训练命令（按新项目训练入口 + 必填参数）
+- §6 / §7 评估命令（按新项目 evaluation harness）
+- §10 事故表（清空旧条目，跑出来再回填）
+- §12 关键文件速查（重新指向新项目自己的脚本）
 
-### 14.3 推荐落地步骤（Aurora 或任何新项目）
+### 14.4 推荐落地步骤（任何新项目）
 
 1. **复制 AGENTS.md 到新项目 repo 根**，把 `# AGENTS.md ...` 标题留作通用名，不要换成项目专名（这样跨项目可以 diff 同步 Part A/C）。
 2. **填 §14.1 onboarding 清单**：登录节点上文字落地，未填完不动手。
@@ -691,14 +672,4 @@ python experiments/<exp>/analysis/vocab_coverage_matrix.py --alpha-dir results/a
 5. **全量开跑后 30 分钟内人工检查**：grep loss / metric 看是否非零、是否在合理量级。任何异常立刻 cancel，不要让坏 run 烧 GPU 时长。
 6. **回填 §10 事故表**：每次踩坑写一行进事故表（症状 + 根因 + 修法），避免下次重复踩。
 7. **每次大变更 commit + push**：参照 §13.7（写完即提交）。
-
-### 14.4 Aurora 接入时优先要确认的 3 个问题
-
-下次开 Aurora session 时，先查清楚下面三件事，再动手写脚本：
-
-1. **Aurora 的 checkpoint 是否走 HF Hub？** 若走，登录节点先 `huggingface-cli download` 预热到 `~/.cache/huggingface`；若不走，确认下载脚本在 gpuh2002 上是否可达（多半要在 gpuh2001 / 登录节点先拉好）。
-2. **训练数据有多大、什么格式？** ERA5 全量是 TB 级别，要先确认是用预切片小集合 demo 还是全量；如果是 NetCDF，确认 `xarray` / `netCDF4` / `zarr` 是否在 conda env 里、能否多 worker 读。
-3. **Aurora 自带的 evaluation harness 长什么样？** 看 repo 里是否有官方 evaluation 脚本（类似 SpecForge 的 `bench_eagle3.py`），优先用官方再 wrap，不要自己造轮子。
-
-确认完这三个后，§14.1 清单的 15 项基本能填齐，可以正式动手。
 
