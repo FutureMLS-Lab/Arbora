@@ -593,7 +593,8 @@ MODIFIED：
 | 2026-05-05 08:39 | 85092 | phase7_llama_codetwice_seed42 | COMPLETED 4:26:34 @ gpuh2002 | 30 ckpts (iter_0000501→0015001)；RESUME 后 5 段 + seg 0（85091）= 6/6 完整 |
 | 2026-05-05 13:35 | (dcp2hf) | phase7_llama_codetwice DCP→HF convert | DONE 30/30 OK | 每 ckpt 1.90GB safetensors, draft_vocab=32000 |
 | 2026-05-05 13:55 | 85700 | snapshot_bench_phase7_llama_codetwice | CANCELLED 25min in (1/300 fail cell `iter_0000501/code/rep=2`，port collision §10.4 bug 4) | scancel + resubmit patched (4e4db4f) |
-| 2026-05-05 14:33 | 85924 | snapshot_bench_phase7_llama_codetwice | COMPLETED 6:01:21 @ gpuh2002 | 38/38 waves，**0 failures**（patch 完全验证）；CSV `frozen_eval_trajectory_phase7_llama_codetwice.csv` 301 行 OK；iter_501/chat AL=1.338 (Phase 6 Qwen 同位置 1.2953) |
+| 2026-05-05 14:33 | 85924 | snapshot_bench_phase7_llama_codetwice | COMPLETED 6:01:21 @ gpuh2002 | 38/38 waves，**0 failures**；但发现 frozen_eval CSV 缺 seg 0 (round1/math) ckpt 行 → §10.4 bug 6 不只是 seg 0 缺 ckpt，**iter_501 step 是 85092 计的 step，对应 seg 1 中段，所有 ckpt 偏移半段**；frozen_eval_trajectory.png 6 段只画出 5 段 → 用户 catch 后判定不可用，archived |
+| 2026-05-05 23:42 | 86424 | phase7_llama_codetwice_seed42 (clean re-run) | RUNNING @ gpuh2002 | 因 §10.4 bug 6（trainer step counter 不跨 RESUME 携带导致 ckpt-segment 错位）clean rerun；旧数据 archived `.resume_partial.1777987338`；ETA ~4h |
 | 2026-05-05 15:43 | (dcp2hf) | phase7_llama_sequential DCP→HF convert | DONE 60/60 OK | 每 ckpt 1.90GB safetensors |
 | 2026-05-05 15:48 | 86046 | phase7_llama_4round_seed42 | RUNNING @ gpuh2001 | full 20×24K，~27h Llama ETA；auto_resubmit 包装 |
 | 2026-05-05 — | sequential bench wave | NOT REQUIRED | sequential 分析用 live AL（与 Phase 6 sequential 一致），bench wave 只 codetwice + 4round 跑（Fig 15 anchor 对比）|
@@ -616,20 +617,7 @@ MODIFIED：
 - 5 个 domain 全 RETAINED+IMPROVED，无 forgetting → 跨 target 该 RQ1 结论一致
 - Llama 在 code 上 R1 末段 AL=2.75（比 Qwen 1.96 高 +40%）→ 大模型 spec dec 在 code 上 ceiling 更高
 
-**Codetwice 跨 target 对比**（frozen-eval AL；Phase 7 seg 0 缺，仅 seg 1-5 可比）
-
-| seg | domain | Qwen code AL | Llama code AL | Δ |
-|---|---|---|---|---|
-| 1 | round1/code (1st 暴露) | 1.43 | 1.68 | **+0.25** |
-| 2 | round1/code (2nd 暴露) | 1.55 | 1.94 | **+0.39** |
-| 3 | round1/cs (code 衰减开始) | 1.36 (-0.19) | 1.51 (-0.43) | **Llama drop 大 2.3×** |
-| 4 | round1/finance | 1.43 (rebound) | 1.80 (rebound) | +0.37 |
-| 5 | round1/chat | 1.40 | 1.70 | +0.30 |
-
-观察：
-- Llama code-anchor peak 高（seg 2: 1.94 vs 1.55）但**段间衰减幅度也大**（0.43 vs 0.19）
-- 这暗示**Llama 对 domain shift 更敏感**，与"大模型记得多但忘得也多"直觉一致
-- Fig 15 anchor isolation comparison（4round vs codetwice 同 ckpt 段位的 code AL drop）需要等 4round 训完 + bench 完才能算
+**Codetwice 跨 target 对比** ⚠️ **WITHDRAWN**：原 Phase 7 codetwice 数据因 §10.4 bug 6（RESUME trainer step counter 不携带 → ckpt-segment 偏移）失效；clean re-run 86424 进行中（~4h ETA），完后用新数据重做对比。原始（错位）数据 archived 仅供 lesson reference。
 
 **4round + replay shape**：等 86046 训完（~10AM 5/6 Sydney）+ bench wave 跑完后填 §10.5 续。
 
@@ -644,4 +632,4 @@ MODIFIED：
 | 2026-05-05 | Llama codetwice 85091 seg 1 fail：seg 0 (round1/math) 干净 done，但段间切换时 SGLang server 死亡，seg 1 send_requests `Server not reachable after 300s` 退出 exit=1；trainer 跟着 die，整个 job FAILED elapsed=47:31。Root cause：与 Phase 6 §5.2.1 同一 SGLang cache-flush race（segment 切换时的内部 cleanup 偶发死锁，~10-20% 概率）。**这次是 Phase 7 第一次验证 auto_resubmit + RESUME_FROM_TIMELINE 工作正常**：auto_resubmit poll sacct → 检测 FAILED → 用 `RESUME_FROM_TIMELINE=1` 重投 85092 → 新 trainer 读 `traffic_timeline.csv` 看 seg 0 exit=0，resume_skip=1 直接跳过 seg 0 → 全新 sglang process restart 干净 → seg 1 重跑成功 | 不需要代码 fix（known race，自动恢复路径 已验证）| 损失 ~10min 切换开销，全程 user 0 介入 |
 | 2026-05-05 | snapshot bench wave 85700 wave 1 fail 1/8：cell `iter_0000501/code/rep=2/gpu=3` 报 `torch.distributed.DistNetworkError: ... port: 39841, useIpv6: false, code: -98, name: EADDRINUSE`，offline launch 被 SIGQUIT cascade kill (`exit code -9`)，online retry 在 GPU 节点失败因无外网。**Audit 后发现是 2 个随机端口**：(a) `MASTER_PORT`（torch.distributed rendezvous，未设则随机）(b) `nccl_port`（sglang server_args.py:5627 `get_free_port()` 当 `--nccl-port` 未指定）。`--port`+`dist_init_addr` 已是 `port + ZMQ_DELTA` 的确定偏移，安全。8 个 sglang 并行 boot 同时挑随机 → 偶发碰撞，每 wave ~1/8 概率 | `4e4db4f`（bench_eagle3.py 读 `NCCL_PORT_OVERRIDE` env 转为 `--nccl-port`；4 个 snapshot_bench_phase{6,7}_*.sh wrapper 都设 `MASTER_PORT=$((40000 + gpu * 1000))` + `NCCL_PORT_OVERRIDE=$((50000 + gpu * 100))`）。85700 scancel + 85924 重投 patched 版本 | 单 cell fail = 0.33% 数据点缺失，趋势图不破坏；user 选 cleanly 重投省 retry pass 复杂度。**Phase 6 codetwice/4round bench 也防御性 patch 了**（Qwen 短加载 ~10s 没踩到，Llama ~30s 长窗口才踩） |
 | 2026-05-05 | 分析脚本 `al_segment_bins.py` 对 phase7_llama_codetwice 报 "7 segments" 而 codetwice 只有 6 段：`load_segments` 没过滤 traffic_timeline.csv 里 RESUME 残留的 exit_code=1 行（85091 的 seg 1 fail row 与 85092 的 seg 1 retry row 共存）| `8058245`（3 处 `load_segments` + `per_seg_requests_from_timeline` 加 `exit_code != 0` 过滤）| 修后正确 6 segments；通用 fix 对所有 RESUME-recovered run 都对（Phase 6 没 RESUME 不受影响）|
-| 2026-05-05 | Phase 7 codetwice frozen_eval_trajectory 表从 seg 1 开始（缺 seg 0 round1/math 的 ckpt 数据）：85091 在 seg 0 跑完但 save_interval=500 还没到没存 ckpt，85092 RESUME 是**新开 trainer step 1**（trainer 状态不跨 RESUME 携带），首个 ckpt iter_0000501 落在 85092 seg 1 已开始后 | **不需 fix**（known design tradeoff of segment-level RESUME）。Fig 15 anchor 用 seg 1+2 的 code AL（都有），不影响关键分析。未来 RESUME 若要保留首段 ckpt，需要改 trainer 或 segment-bookend save | seg 0 frozen-eval 数据缺失，但 live AL 还在 acc_len_per_step.tsv 里完整。4round 86046 没 RESUME，clean coverage，无此问题 |
+| 2026-05-05 | **【SERIOUS】** Phase 7 codetwice frozen_eval_trajectory 表整列 seg 0 (round1/math) 缺失 + 所有 ckpt 偏移：85091 在 seg 0 跑完但 save_interval=500 没到没存 ckpt，85092 RESUME 时 trainer **新开 step 1**（不携带 85091 的 step counter），所以 iter_0000501 step 是 85092 自己的第 501 步 = 85092 seg 1 中段，**所有后续 ckpt 都比对应 segment 名晚半段**。我最初判定为"非阻塞 known tradeoff"是错的：(a) frozen_eval_trajectory.png 出图缺 seg 0；(b) §10.5 跨 target 对比表缺 math 列；(c) ckpt-段映射偏移污染 frozen-eval 趋势的 segment 边界判读 | clean re-run 86424（archived 旧数据 `.resume_partial.1777987338`）。未来 RESUME 应保留 trainer step counter（trainer-side fix，未实施）或 segment-bookend save | 旧 frozen-eval 数据 INVALID（live-AL 在 acc_len_per_step.tsv 完整无此问题）。Lesson: RESUME 路径要在分析层 surface 结构性影响，不能只算"少 1 个数据点"|
