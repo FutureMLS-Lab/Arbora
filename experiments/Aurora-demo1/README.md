@@ -594,7 +594,7 @@ MODIFIED：
 | 2026-05-05 13:35 | (dcp2hf) | phase7_llama_codetwice DCP→HF convert | DONE 30/30 OK | 每 ckpt 1.90GB safetensors, draft_vocab=32000 |
 | 2026-05-05 13:55 | 85700 | snapshot_bench_phase7_llama_codetwice | CANCELLED 25min in (1/300 fail cell `iter_0000501/code/rep=2`，port collision §10.4 bug 4) | scancel + resubmit patched (4e4db4f) |
 | 2026-05-05 14:33 | 85924 | snapshot_bench_phase7_llama_codetwice | COMPLETED 6:01:21 @ gpuh2002 | 38/38 waves，**0 failures**；但发现 frozen_eval CSV 缺 seg 0 (round1/math) ckpt 行 → §10.4 bug 6 不只是 seg 0 缺 ckpt，**iter_501 step 是 85092 计的 step，对应 seg 1 中段，所有 ckpt 偏移半段**；frozen_eval_trajectory.png 6 段只画出 5 段 → 用户 catch 后判定不可用，archived |
-| 2026-05-05 23:42 | 86424 | phase7_llama_codetwice_seed42 (clean re-run) | RUNNING @ gpuh2002 | 因 §10.4 bug 6（trainer step counter 不跨 RESUME 携带导致 ckpt-segment 错位）clean rerun；旧数据 archived `.resume_partial.1777987338`；ETA ~4h |
+| 2026-05-05 23:42 | 86424 | phase7_llama_codetwice_seed42 (clean re-run) | RUNNING @ gpuh2002 | clean rerun 因 §10.4 bug 6；旧 archived `.resume_partial.1777987338`；**fix 3 条件全 verified**: (1) `resume_skip=0` fresh ✓ (2) auto_resubmit `RESUBMIT_MODE=force_archive` 默认 + ATTACH_JOBID 接管运行中 job (commits `0b2ea44`+`fb6e58e`) ✓ (3) iter_0000501 mtime 1777988031 在 seg 0 窗口 [1777987531, 1777989670] ✓ |
 | 2026-05-05 15:43 | (dcp2hf) | phase7_llama_sequential DCP→HF convert | DONE 60/60 OK | 每 ckpt 1.90GB safetensors |
 | 2026-05-05 15:48 | 86046 | phase7_llama_4round_seed42 | RUNNING @ gpuh2001 | full 20×24K，~27h Llama ETA；auto_resubmit 包装 |
 | 2026-05-05 — | sequential bench wave | NOT REQUIRED | sequential 分析用 live AL（与 Phase 6 sequential 一致），bench wave 只 codetwice + 4round 跑（Fig 15 anchor 对比）|
