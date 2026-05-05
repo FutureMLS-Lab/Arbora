@@ -593,7 +593,10 @@ MODIFIED：
 | 2026-05-05 08:39 | 85092 | phase7_llama_codetwice_seed42 | COMPLETED 4:26:34 @ gpuh2002 | 30 ckpts (iter_0000501→0015001)；RESUME 后 5 段 + seg 0（85091）= 6/6 完整 |
 | 2026-05-05 13:35 | (dcp2hf) | phase7_llama_codetwice DCP→HF convert | DONE 30/30 OK | 每 ckpt 1.90GB safetensors, draft_vocab=32000 |
 | 2026-05-05 13:55 | 85700 | snapshot_bench_phase7_llama_codetwice | CANCELLED 25min in (1/300 fail cell `iter_0000501/code/rep=2`，port collision §10.4 bug 4) | scancel + resubmit patched (4e4db4f) |
-| 2026-05-05 14:33 | 85924 | snapshot_bench_phase7_llama_codetwice | PENDING @ h200 | 300 cells, MASTER_PORT + NCCL_PORT_OVERRIDE 都 per-GPU 隔离，预期 0 collision |
+| 2026-05-05 14:33 | 85924 | snapshot_bench_phase7_llama_codetwice | RUNNING @ gpuh2002 | 300 cells；patched per-GPU 端口隔离，1h+ 0 fail，验证 fix 生效 |
+| 2026-05-05 15:43 | (dcp2hf) | phase7_llama_sequential DCP→HF convert | DONE 60/60 OK | 每 ckpt 1.90GB safetensors |
+| 2026-05-05 15:48 | 86046 | phase7_llama_4round_seed42 | RUNNING @ gpuh2001 | full 20×24K，~27h Llama ETA；auto_resubmit 包装 |
+| 2026-05-05 — | sequential bench wave | NOT REQUIRED | sequential 分析用 live AL（与 Phase 6 sequential 一致），bench wave 只 codetwice + 4round 跑（Fig 15 anchor 对比）|
 
 ### §10.4 Bug fix table（追加在 §5 上下文之后）
 
