@@ -53,6 +53,18 @@ MAX_RESUBMITS="${MAX_RESUBMITS:-3}"
 POLL_INTERVAL="${POLL_INTERVAL:-300}"  # seconds between sacct polls (5min default)
 LOG_PREFIX="[auto_resubmit $(basename "$SBATCH_SCRIPT" .sh)/$MODE/seed${SEED}]"
 
+# RESUBMIT_MODE controls how we recover from a failed attempt:
+#   - "force_archive" (DEFAULT for Phase 7): on attempt 2+, pass FORCE=1 so
+#     _run_aurora_core.sh archives the partial run and restarts the trainer
+#     fresh. Loses time on the segments already done, BUT preserves the
+#     trainer step counter alignment with segment boundaries (critical for
+#     frozen_eval_trajectory analysis — see Phase 7 README §10.4 bug 6).
+#   - "resume": on attempt 2+, pass RESUME_FROM_TIMELINE=1 so the trainer
+#     skips done segments. SAVES time but RESETS trainer step counter on
+#     restart, causing iter_NNN labels to misalign with segment boundaries.
+#     OK for live-AL analysis, BAD for frozen_eval ckpt-segment mapping.
+RESUBMIT_MODE="${RESUBMIT_MODE:-force_archive}"
+
 build_export_str() {
     # Build --export=ALL,KEY1=V1,KEY2=V2,...
     local out="ALL"
@@ -60,7 +72,18 @@ build_export_str() {
         out="$out,$kv"
     done
     if [[ "${1:-0}" == "1" ]]; then
-        out="$out,RESUME_FROM_TIMELINE=1"
+        case "$RESUBMIT_MODE" in
+            force_archive)
+                out="$out,FORCE=1"
+                ;;
+            resume)
+                out="$out,RESUME_FROM_TIMELINE=1"
+                ;;
+            *)
+                echo "WARN: unknown RESUBMIT_MODE=$RESUBMIT_MODE; defaulting to force_archive" >&2
+                out="$out,FORCE=1"
+                ;;
+        esac
     fi
     echo "$out"
 }
@@ -73,7 +96,14 @@ while [[ $attempt -le $MAX_RESUBMITS ]]; do
 
     echo "$LOG_PREFIX attempt $attempt/$MAX_RESUBMITS — submitting with --export=$export_str"
     if [[ $is_resume -eq 1 ]]; then
-        echo "$LOG_PREFIX     (RESUME mode: will skip segments with exit_code=0 in traffic_timeline.csv)"
+        case "$RESUBMIT_MODE" in
+            force_archive)
+                echo "$LOG_PREFIX     (FORCE mode: archive partial + fresh restart, preserves ckpt-segment alignment)"
+                ;;
+            resume)
+                echo "$LOG_PREFIX     (RESUME mode: skip done segments; trainer step resets — DO NOT use for frozen-eval analysis)"
+                ;;
+        esac
     fi
 
     job_id=$(sbatch --parsable --export="$export_str" "$SBATCH_SCRIPT" "$MODE" "$SEED")
