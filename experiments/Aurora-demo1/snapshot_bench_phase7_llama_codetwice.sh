@@ -100,11 +100,15 @@ bench_one() {
     local n="${EVAL_N[$eval_d]}"
     [[ -n "$n" ]] || { echo "WARN: no EVAL_N for $eval_d" >&2; return 0; }
     echo "GPU=$gpu  run=$run_tag iter=$iter_name onlinesd:${n}:${eval_d} rep=$rep"
-    # Per-GPU MASTER_PORT range to avoid torch.distributed EADDRINUSE collisions
-    # when 8 sglang servers boot in parallel (each picks random rendezvous port).
-    # Phase 7 first bench wave (job 85700) hit this on iter_0000501 code rep2.
+    # Per-GPU port isolation to avoid EADDRINUSE collisions when 8 sglang
+    # servers boot in parallel. Phase 7 first bench wave (job 85700) hit this
+    # on iter_0000501 code rep2 (port 39841 collision). Two random ports to
+    # pin per process:
+    #   - MASTER_PORT (torch.distributed rendezvous, inherited via os.environ)
+    #   - NCCL_PORT_OVERRIDE → bench_eagle3.py forwards as sglang --nccl-port
     CUDA_VISIBLE_DEVICES="$gpu" \
     MASTER_PORT=$((40000 + gpu * 1000)) \
+    NCCL_PORT_OVERRIDE=$((50000 + gpu * 100)) \
     python benchmarks/bench_eagle3.py \
         --model-path unsloth/Meta-Llama-3.1-8B-Instruct \
         --speculative-draft-model-path "$iter_dir" \
