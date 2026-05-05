@@ -590,7 +590,9 @@ MODIFIED：
 | 2026-05-05 06:46 | 85089 | phase7_llama_sequential_smoke_seed42_85089 | COMPLETED 35:25 | smoke 通过；10/10 segs exit=0；12 ckpts；end-of-train AL=0.85 |
 | 2026-05-05 07:47 | 85090 | phase7_llama_sequential_seed42 | RUNNING @ gpuh2001 | full 10×24K，~16h ETA；auto_resubmit 包装 |
 | 2026-05-05 07:49 | 85091 | phase7_llama_codetwice_seed42 | FAILED 47:31 | seg 0 done，seg 1 SGLang race（§10.4 bug 3）→ auto_resubmit 触发 |
-| 2026-05-05 08:39 | 85092 | phase7_llama_codetwice_seed42 | RUNNING @ gpuh2002 | RESUME mode（resume_skip=1 跳过 seg 0）；剩 5 段 ~3.3h ETA |
+| 2026-05-05 08:39 | 85092 | phase7_llama_codetwice_seed42 | COMPLETED 4:26:34 @ gpuh2002 | 30 ckpts (iter_0000501→0015001)；RESUME 后 5 段 + seg 0（85091）= 6/6 完整 |
+| 2026-05-05 13:35 | (dcp2hf) | phase7_llama_codetwice DCP→HF convert | DONE 30/30 OK | 每 ckpt 1.90GB safetensors, draft_vocab=32000 |
+| 2026-05-05 13:55 | 85700 | snapshot_bench_phase7_llama_codetwice | PENDING @ h200 | 300 cells (30 ckpts × 5 eval × 2 reps), ~3-10h Llama ETA |
 
 ### §10.4 Bug fix table（追加在 §5 上下文之后）
 
