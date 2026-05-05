@@ -154,8 +154,13 @@ def parse_acc_len(tsv_path):
 
 
 def load_segments(timeline_csv):
+    """Filter exit_code != 0 to skip RESUME stale rows (Phase 7 codetwice 85091→85092)."""
     rows = list(csv.DictReader(open(timeline_csv)))
-    return [(r["segment"], int(r["start_unix"]), int(r["end_unix"])) for r in rows]
+    return [
+        (r["segment"], int(r["start_unix"]), int(r["end_unix"]))
+        for r in rows
+        if not (r.get("exit_code") or "").strip() or (r.get("exit_code") or "").strip() == "0"
+    ]
 
 
 def parse_segment_step_ranges_legacy(segs, total_steps):
