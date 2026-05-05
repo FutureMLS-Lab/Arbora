@@ -88,11 +88,43 @@ build_export_str() {
     echo "$out"
 }
 
+# ATTACH_JOBID lets us takeover monitoring of an already-running job
+# (e.g. one started by an earlier wrapper that we just killed). Skip the
+# initial sbatch on attempt 1 and just poll that job; if it fails, normal
+# resubmit logic kicks in for attempt 2+.
+ATTACH_JOBID="${ATTACH_JOBID:-}"
+
 attempt=1
 while [[ $attempt -le $MAX_RESUBMITS ]]; do
     is_resume=0
     [[ $attempt -gt 1 ]] && is_resume=1
     export_str=$(build_export_str $is_resume)
+
+    if [[ $attempt -eq 1 && -n "$ATTACH_JOBID" ]]; then
+        echo "$LOG_PREFIX attempt 1: ATTACH mode — monitoring existing job $ATTACH_JOBID (no initial sbatch)"
+        job_id="$ATTACH_JOBID"
+        # Poll loop below will handle terminal-state detection just like fresh submit.
+        # Skip the sbatch block.
+        echo "$LOG_PREFIX attached to job_id=$ATTACH_JOBID at $(date -Iseconds)"
+        # Inline the poll loop here (instead of duplicating)
+        while true; do
+            sleep "$POLL_INTERVAL"
+            state=$(sacct -j "$job_id" -X -n -o State 2>/dev/null | head -1 | tr -d '[:space:]' | sed 's/+$//')
+            if [[ -z "$state" ]]; then
+                continue
+            fi
+            case "$state" in
+                COMPLETED) echo "$LOG_PREFIX job $job_id state=COMPLETED at $(date -Iseconds)"; exit 0 ;;
+                FAILED|TIMEOUT|CANCELLED|NODE_FAIL|OUT_OF_MEMORY|PREEMPTED|BOOT_FAIL)
+                    echo "$LOG_PREFIX attached job $job_id terminal state=$state — will resubmit fresh per RESUBMIT_MODE=$RESUBMIT_MODE"
+                    break ;;
+                PENDING|RUNNING|COMPLETING|REQUEUED|SUSPENDED|RESIZING) continue ;;
+                *) echo "$LOG_PREFIX attached job $job_id unknown state=$state — continuing"; continue ;;
+            esac
+        done
+        attempt=$((attempt + 1))
+        continue
+    fi
 
     echo "$LOG_PREFIX attempt $attempt/$MAX_RESUBMITS — submitting with --export=$export_str"
     if [[ $is_resume -eq 1 ]]; then
