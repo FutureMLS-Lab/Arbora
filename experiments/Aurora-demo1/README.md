@@ -598,6 +598,41 @@ MODIFIED：
 | 2026-05-05 15:48 | 86046 | phase7_llama_4round_seed42 | RUNNING @ gpuh2001 | full 20×24K，~27h Llama ETA；auto_resubmit 包装 |
 | 2026-05-05 — | sequential bench wave | NOT REQUIRED | sequential 分析用 live AL（与 Phase 6 sequential 一致），bench wave 只 codetwice + 4round 跑（Fig 15 anchor 对比）|
 
+### §10.5 Cross-target findings（preliminary — 2026-05-05，4round 还在跑）
+
+**Sequential 跨 target 对比**（live-AL end-of-segment AL，trainer 内部 floor=0 convention）
+
+| Domain | Qwen3-4B (Phase 6 seed=43) R1 | R2 | Δ R2-R1 | Llama-3.1-8B (Phase 7 seed=42) R1 | R2 | Δ R2-R1 |
+|---|---|---|---|---|---|---|
+| math | 3.088 | 3.505 | +0.417 | 2.860 | 3.454 | **+0.594** |
+| code | 1.958 | 2.247 | +0.289 | 2.752 | 3.109 | **+0.357** |
+| commonsense | 2.135 | 2.391 | +0.256 | 1.778 | 2.082 | **+0.304** |
+| finance | 1.737 | 1.937 | +0.200 | 1.786 | 2.056 | **+0.270** |
+| chat | 1.738 | 1.884 | +0.145 | 1.843 | 2.044 | **+0.201** |
+| **Mean** | 2.131 | 2.393 | **+0.262** | 2.204 | 2.549 | **+0.345** |
+
+观察：
+- Llama mean R2 (2.55) > Qwen mean R2 (2.39)，R2-R1 改善幅度 Llama (+0.345) 也更大（**+0.083 vs Qwen**）
+- 5 个 domain 全 RETAINED+IMPROVED，无 forgetting → 跨 target 该 RQ1 结论一致
+- Llama 在 code 上 R1 末段 AL=2.75（比 Qwen 1.96 高 +40%）→ 大模型 spec dec 在 code 上 ceiling 更高
+
+**Codetwice 跨 target 对比**（frozen-eval AL；Phase 7 seg 0 缺，仅 seg 1-5 可比）
+
+| seg | domain | Qwen code AL | Llama code AL | Δ |
+|---|---|---|---|---|
+| 1 | round1/code (1st 暴露) | 1.43 | 1.68 | **+0.25** |
+| 2 | round1/code (2nd 暴露) | 1.55 | 1.94 | **+0.39** |
+| 3 | round1/cs (code 衰减开始) | 1.36 (-0.19) | 1.51 (-0.43) | **Llama drop 大 2.3×** |
+| 4 | round1/finance | 1.43 (rebound) | 1.80 (rebound) | +0.37 |
+| 5 | round1/chat | 1.40 | 1.70 | +0.30 |
+
+观察：
+- Llama code-anchor peak 高（seg 2: 1.94 vs 1.55）但**段间衰减幅度也大**（0.43 vs 0.19）
+- 这暗示**Llama 对 domain shift 更敏感**，与"大模型记得多但忘得也多"直觉一致
+- Fig 15 anchor isolation comparison（4round vs codetwice 同 ckpt 段位的 code AL drop）需要等 4round 训完 + bench 完才能算
+
+**4round + replay shape**：等 86046 训完（~10AM 5/6 Sydney）+ bench wave 跑完后填 §10.5 续。
+
 ### §10.4 Bug fix table（追加在 §5 上下文之后）
 
 按 §5 风格记录 Phase 7 期间踩坑。
