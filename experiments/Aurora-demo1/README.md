@@ -599,7 +599,9 @@ MODIFIED：
 | 2026-05-06 04:30 | 86890 | snapshot_bench_phase7_llama_codetwice (v2) | PENDING @ h200 | **360 cells** (36 × 5 × 2)，patched MASTER_PORT + NCCL_PORT_OVERRIDE，~7-10h ETA |
 | 2026-05-05 15:43 | (dcp2hf) | phase7_llama_sequential DCP→HF convert | DONE 60/60 OK | 每 ckpt 1.90GB safetensors |
 | 2026-05-05 15:48 | 86046 | phase7_llama_4round_seed42 | CANCELLED 14:00 elapsed @ gpuh2001 | **18/20 segs done** (R1+R2+R3+R4 前 3 段, 112 ckpts iter_0000501→0056001), seg 18 r2finance SGLang race → SLURM HELD → 选择接受 partial（损失 R4 finance/chat ≈ 7% 数据，省 13h re-run） |
-| 2026-05-06 06:50 | (dcp2hf) | phase7_llama_4round DCP→HF convert | RUNNING (PID 1723331) | 112 ckpts × 30-60s = ~1-2h ETA |
+| 2026-05-06 06:50 | (dcp2hf) | phase7_llama_4round DCP→HF convert | DONE 112/112 OK | 每 ckpt 1.90GB |
+| 2026-05-06 08:38 | 86910 | snapshot_bench_phase7_llama_4round (half 1) | PENDING @ h200 | iter ≤ 28000，56 ckpts × 5 × 2 = 560 cells，~14h ETA |
+| 2026-05-06 08:39 | 86911 | snapshot_bench_phase7_llama_4round (half 2) | PENDING (Priority) | iter > 28000，56 ckpts × 5 × 2 = 560 cells，等 86890 完后上 gpuh2002 |
 | 2026-05-05 — | sequential bench wave | NOT REQUIRED | sequential 分析用 live AL（与 Phase 6 sequential 一致），bench wave 只 codetwice + 4round 跑（Fig 15 anchor 对比）|
 
 ### §10.5 Cross-target findings（preliminary — 2026-05-05，4round 还在跑）
