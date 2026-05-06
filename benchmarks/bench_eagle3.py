@@ -158,6 +158,15 @@ def launch_sglang_server(
     if server_args.dtype:
         sglang_args.extend(["--dtype", server_args.dtype])
 
+    # Per-process NCCL port override (Phase 7 fix for parallel 8-GPU bench wave).
+    # sglang's nccl_port defaults to get_free_port() (random) when --nccl-port
+    # not given (server_args.py:5627). 8 parallel sglang servers picking
+    # randomly => collisions => EADDRINUSE => -9 SIGQUIT cascade kill.
+    # Bench wrappers set NCCL_PORT_OVERRIDE per GPU to give each its own range.
+    nccl_port_override = os.environ.get("NCCL_PORT_OVERRIDE")
+    if nccl_port_override:
+        sglang_args.extend(["--nccl-port", nccl_port_override])
+
     process = popen_launch_server(
         server_args.model_path,
         base_url,

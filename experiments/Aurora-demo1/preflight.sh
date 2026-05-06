@@ -14,20 +14,42 @@ warn() { echo "WARN: $*" >&2; }
 
 DOMAINS=(chat code commonsense finance math)
 
+# Phase 7: target-aware. TARGET env var selects which vendor example dir +
+# expected draft heads to validate. Default qwen3-4b preserves Phase 6 behavior.
+TARGET="${TARGET:-qwen3-4b}"
+case "$TARGET" in
+    qwen3-4b)
+        TARGET_EXAMPLE_DIR="qwen3-4b-external-with-draft"
+        TARGET_EXPECTED_HEADS="20 4"
+        TARGET_HF_CACHE_DIR="$HOME/.cache/huggingface/hub/models--Qwen--Qwen3-4B"
+        TARGET_DISPLAY="Qwen3-4B"
+        ;;
+    llama3.1-8b)
+        TARGET_EXAMPLE_DIR="llama3.1-8b-external-with-draft"
+        TARGET_EXPECTED_HEADS="32 8"
+        TARGET_HF_CACHE_DIR="$HOME/.cache/huggingface/hub/models--unsloth--Meta-Llama-3.1-8B-Instruct"
+        TARGET_DISPLAY="Llama-3.1-8B (unsloth mirror)"
+        ;;
+    *)
+        fail "unknown TARGET=$TARGET (expected qwen3-4b | llama3.1-8b)"
+        ;;
+esac
+echo "Preflight TARGET=$TARGET (vendor example: $TARGET_EXAMPLE_DIR)"
+
 # 1. Aurora source present
-[[ -f "$VENDOR_DIR/examples/qwen3-4b-external-with-draft/run.sh" ]] \
-    || fail "vendor/aurora not set up; run setup_aurora.sh first"
-[[ -f "$VENDOR_DIR/examples/qwen3-4b-external-with-draft/config.yaml" ]] \
-    || fail "vendor/aurora config.yaml missing"
-[[ -f "$VENDOR_DIR/examples/qwen3-4b-external-with-draft/draft_config.json" ]] \
-    || fail "vendor/aurora draft_config.json missing"
+[[ -f "$VENDOR_DIR/examples/$TARGET_EXAMPLE_DIR/run.sh" ]] \
+    || fail "vendor/aurora not set up for TARGET=$TARGET; run setup_aurora.sh first"
+[[ -f "$VENDOR_DIR/examples/$TARGET_EXAMPLE_DIR/config.yaml" ]] \
+    || fail "vendor/aurora $TARGET_EXAMPLE_DIR/config.yaml missing"
+[[ -f "$VENDOR_DIR/examples/$TARGET_EXAMPLE_DIR/draft_config.json" ]] \
+    || fail "vendor/aurora $TARGET_EXAMPLE_DIR/draft_config.json missing"
 [[ -d "$VENDOR_DIR/_sglang/python" ]] \
     || fail "vendor/aurora/_sglang fork missing; rerun setup_aurora.sh"
 
-# 2. Architecture sanity: 20/4 heads
-AURORA_HEADS=$(python -c "import json; c=json.load(open('$VENDOR_DIR/examples/qwen3-4b-external-with-draft/draft_config.json')); print(c['num_attention_heads'], c['num_key_value_heads'])")
-if [[ "$AURORA_HEADS" != "20 4" ]]; then
-    warn "Aurora draft_config heads != '20 4' (got '$AURORA_HEADS'); plan assumes 20/4"
+# 2. Architecture sanity: target-specific draft head counts
+AURORA_HEADS=$(python -c "import json; c=json.load(open('$VENDOR_DIR/examples/$TARGET_EXAMPLE_DIR/draft_config.json')); print(c['num_attention_heads'], c['num_key_value_heads'])")
+if [[ "$AURORA_HEADS" != "$TARGET_EXPECTED_HEADS" ]]; then
+    warn "Aurora draft_config heads != '$TARGET_EXPECTED_HEADS' (got '$AURORA_HEADS'); plan assumes $TARGET_EXPECTED_HEADS for TARGET=$TARGET"
 fi
 
 # 3. Per-domain training pools (used by Phase 0.5 baseline + Aurora segment slicer).
@@ -70,14 +92,13 @@ for d in "${DOMAINS[@]}"; do
     echo "  OK $d: 0 overlap"
 done
 
-# 6. HF cache prewarmed for Qwen3-4B
-QWEN_CACHE_DIR="$HOME/.cache/huggingface/hub/models--Qwen--Qwen3-4B"
-if [[ -d "$QWEN_CACHE_DIR/snapshots" ]] && \
-   [[ -n "$(find "$QWEN_CACHE_DIR/snapshots" -name '*.safetensors' -size +100M 2>/dev/null)" ]]; then
-    SZ=$(du -sh "$QWEN_CACHE_DIR" 2>/dev/null | cut -f1)
-    echo "  OK Qwen3-4B HF cache present ($SZ at $QWEN_CACHE_DIR)"
+# 6. HF cache prewarmed for target
+if [[ -d "$TARGET_HF_CACHE_DIR/snapshots" ]] && \
+   [[ -n "$(find "$TARGET_HF_CACHE_DIR/snapshots" -name '*.safetensors' -size +100M 2>/dev/null)" ]]; then
+    SZ=$(du -sh "$TARGET_HF_CACHE_DIR" 2>/dev/null | cut -f1)
+    echo "  OK $TARGET_DISPLAY HF cache present ($SZ at $TARGET_HF_CACHE_DIR)"
 else
-    warn "Qwen3-4B HF cache not found; rerun setup_aurora.sh on a networked node"
+    warn "$TARGET_DISPLAY HF cache not found at $TARGET_HF_CACHE_DIR; rerun setup_aurora.sh on a networked node"
 fi
 
 # 7. Disk space

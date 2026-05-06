@@ -151,9 +151,20 @@ def parse_acc_len_tsv(path):
 
 
 def load_segments(timeline_csv):
+    """Read traffic_timeline.csv → list of (segment_name, start_unix, end_unix).
+
+    Skips rows with non-zero exit_code: those are failed-mid attempts that
+    were re-run via RESUME_FROM_TIMELINE=1, leaving stale rows in the CSV
+    with a tiny window. Including them double-counts segments and corrupts
+    per-segment AL binning. Phase 7 codetwice 85091→85092 was the first
+    case to hit this (seg 1 has both exit=1 and exit=0 rows).
+    """
     rows = list(csv.DictReader(open(timeline_csv)))
     segs = []
     for r in rows:
+        ec = (r.get("exit_code") or "").strip()
+        if ec and ec != "0":
+            continue
         segs.append((r["segment"], int(r["start_unix"]), int(r["end_unix"])))
     return segs
 
@@ -161,11 +172,15 @@ def load_segments(timeline_csv):
 def per_seg_requests_from_timeline(timeline_csv, default=PER_SEG_DEFAULT):
     """Read n_samples from the CSV so Phase 4 (PER_SEGMENT=1000/8000) plots
     use the right per-segment width. Falls back to the module default
-    (24000) if the column is missing or rows disagree.
+    (24000) if the column is missing or rows disagree. Skips exit_code != 0
+    rows (failed-mid attempts whose n_samples is stale; see load_segments).
     """
     rows = list(csv.DictReader(open(timeline_csv)))
     vals = []
     for r in rows:
+        ec = (r.get("exit_code") or "").strip()
+        if ec and ec != "0":
+            continue
         v = r.get("n_samples")
         if v is None or v == "":
             continue
