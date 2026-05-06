@@ -580,23 +580,56 @@ Fig 15 anchor 用 code segs 仍齐）。
 
 ![Fig 5.6.2: Llama codetwice frozen-eval trajectory](figures/phase7_llama_codetwice_seed42/frozen_eval_trajectory.png)
 
-#### 5.6.3 4round — code anchor saturation (RQ2)
+#### 5.6.3 4round — code anchor saturation + cross-round drops (RQ2)
 
-> **Source**: `figures/phase7_llama_4round_seed42/frozen_eval_trajectory.csv`
+##### 5.6.3.a Frozen-eval AL by segment
 
-| Round | code seg AL | drop after cs |
+> **Source**: `figures/phase7_llama_4round_seed42/frozen_eval_trajectory.csv`（86046 18/20 partial：损失 R4 finance + chat 段，112/120 ckpts = 93%；Fig 15 anchor 用 code segs 都齐）
+
+| Round | code seg AL (frozen-eval) | drop after cs |
 |---|---:|---:|
 | R1 (seg 1) | 1.71 | -0.30 |
 | R2 (seg 6) | 2.12 | -0.26 |
 | R3 (seg 11) | 2.24 | -0.21 |
 | R4 (seg 16) | 2.29 | -0.21 |
 
-- 跨轮 code anchor saturation pattern 与 Phase 6 Qwen 一致（end-of-round
-  marginal gain 收敛）
-- Llama 4 round 累积 code AL 涨幅 +0.58 (R1→R4) vs Qwen +0.56 — **接近一致 saturation**
-- 跨轮 drop 也逐轮缩小（0.30→0.26→0.21→0.21）：mature draft 抗 forget 能力强
+![Fig 22: Llama 4round frozen-eval trajectory](figures/phase7_llama_4round_seed42/frozen_eval_trajectory.png)
 
-![Fig 5.6.3: Llama 4round frozen-eval trajectory](figures/phase7_llama_4round_seed42/frozen_eval_trajectory.png)
+##### 5.6.3.b Live-AL cross-round drops (paper Table 2-Llama equivalent)
+
+> **Source**: `figures/phase7_llama_4round_seed42/live_al_round_drops_4round__pct_1.csv` ← `analysis/live_al_round_drops_4round.py`（pct_1 binning，每段头/尾 1% = 240 reqs avg）
+
+| domain | ΔR1→R2 (Qwen) | ΔR1→R2 (Llama) | ΔR2→R3 (Qwen) | ΔR2→R3 (Llama) |
+|---|---:|---:|---:|---:|
+| math | +0.66 | **+0.737** | +0.40 | **+0.437** |
+| code (anchor) | +0.39 | **+0.824** (2.1× Qwen) | +0.41 | **+0.540** |
+| commonsense | +0.32 | -0.079 (gain) | +0.33 | -0.098 (gain) |
+| finance | +0.16 | N/A (R4 partial) | +0.18 | N/A |
+| chat | +0.05 | N/A (R4 partial) | +0.09 | N/A |
+
+- code anchor: Llama 跨轮 drop 一致大于 Qwen，与 §10.4.4 Fig 15 isolation effect 同向
+- math: Llama 略大于 Qwen（+0.737 vs +0.66）
+- commonsense: Llama 反向（slight gain），可能是 R1 chat seg 末尾 cs-related capability bleed-over，单 seed 噪声
+- finance/chat：86046 没跑到 R4 finance/chat，N=3 round 不能算 ΔR3→R4，**paper §5.6 cross-target table 5 行 → Llama 列只 fill 3 行 + 注 partial**
+
+![Fig 12-Llama: 4round cross-round drops (Llama)](figures/phase7_llama_4round_seed42/live_al_round_drops_4round__pct_1.png)
+
+##### 5.6.3.c Code anchor start-AL progression (paper Fig 13-Llama equivalent)
+
+> **Source**: `figures/phase7_llama_4round_seed42/start_al_round_progression__start.csv` ← `analysis/start_al_round_progression_4round.py`（pct_1 binning W=240，n = ckpt 数）
+
+| | R1 start | R2 start | R3 start | R4 start | within-seg gain (R1, R4) |
+|---|---:|---:|---:|---:|---:|
+| Llama code anchor | 0.504 (n=12) | 1.943 (n=19) | 2.582 (n=21) | 2.974 (n=23) | R1: +2.26 / R4: +0.54 |
+| Qwen code anchor (Phase 6) | 0.50 | 1.91 | 2.41 | 2.55 | R1: +1.50 / R4: +0.05 |
+
+- start-AL 4-round saturating curve 几乎重叠（R1: 0.50, R4: 2.97 vs 2.55）
+- Llama R4 start 比 Qwen 高 +0.42 → spec dec ceiling 提升
+- within-seg gain 衰减率 Llama R4/R1 = 0.24 vs Qwen 0.03，Llama 还有 headroom，Qwen 已 saturated
+
+![Fig 13-Llama: code anchor start-AL × 4 round (Llama)](figures/phase7_llama_4round_seed42/start_al_round_progression__start.png)
+
+![Fig 18-Llama: 4round live-AL round progression (Llama dual-bin start+end)](figures/phase7_llama_4round_seed42/live_al_round_progression.png)
 
 #### 5.6.4 Fig 15-Llama — cross-target anchor isolation comparison (THE headline)
 
@@ -691,9 +724,16 @@ This kills the "isolated to small models" rejection vector.
 | 18-bis | §5.4.5 | `figures/phase6_4round_codereuse_seed43/live_al_round_progression.png` | dual-binning round progression cross-seed |
 | 19 | §5.4.3 | `figures/phase6_4round_codereuse_seed42/code_anchor_start_al_table.png` | code anchor start AL × 4 window 预渲染 table image |
 | **20** | **§5.6.4** | **`figures/phase7_anchor_isolation_comparison_llama.png`** | **Fig 15-Llama: 跨 target reproduction (Llama drop 0.824 vs Qwen 0.388, 2.3×)** |
-| 21 | §5.6.2 | `figures/phase7_llama_codetwice_seed42/frozen_eval_trajectory.png` | Llama codetwice frozen-eval 5×36 |
-| 22 | §5.6.3 | `figures/phase7_llama_4round_seed42/frozen_eval_trajectory.png` | Llama 4round frozen-eval 5×112 (95% segs) |
+| 21 | §5.6.2 | `figures/phase7_llama_codetwice_seed42/frozen_eval_trajectory.png` | Llama codetwice frozen-eval 6×36 |
+| 22 | §5.6.3.a | `figures/phase7_llama_4round_seed42/frozen_eval_trajectory.png` | Llama 4round frozen-eval 19×112 (95% segs partial) |
 | 23 | §5.6.1 | `figures/phase7_llama_sequential_seed42/03_forgetting_R1_vs_R2.png` | Llama sequential R1 vs R2 配对柱 |
+| 12-Llama | §5.6.3.b | `figures/phase7_llama_4round_seed42/live_al_round_drops_4round__pct_1.png` | Llama 4round cross-round drops (math/code/cs full, fin/chat partial) |
+| 13-Llama | §5.6.3.c | `figures/phase7_llama_4round_seed42/start_al_round_progression__start.png` | Llama code anchor start AL × 4 round saturating curve |
+| 18-Llama | §5.6.3.c | `figures/phase7_llama_4round_seed42/live_al_round_progression.png` | Llama 4round dual-bin start+end progression |
+| 24 | §5.6.2 | `figures/phase7_llama_codetwice_seed42/al_segment_bins_pct.png` | Llama codetwice live-AL segment bins (per-segment dynamics) |
+| 25 | §5.6.3 | `figures/phase7_llama_4round_seed42/al_segment_bins_pct.png` | Llama 4round live-AL segment bins (18 seg partial) |
+| 26 | §5.6.1 | `figures/phase7_llama_sequential_seed42/al_segment_bins_pct.png` | Llama sequential live-AL segment bins |
+| 27 | §5.6.1 | `figures/phase7_llama_sequential_seed42/01_acc_len_full_trajectory.png` | Llama sequential 全轨迹 240K reqs |
 
 > Fig 6/7 已升级为 4-run（seq+shuf × seed=42+43），同图 4 条 trajectory 直接呈
 > seq-vs-shuf 对比 + cross-seed reproducibility。详见 §5.2.2。

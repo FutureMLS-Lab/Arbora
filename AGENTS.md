@@ -13,15 +13,19 @@
 
 # §0 — Quick start （Claude / Codex / Cursor 必读）
 
-## §0.1 当前项目状态  *[PROJECT-SPECIFIC, 2026-05-05]*
+## §0.1 当前项目状态  *[PROJECT-SPECIFIC, 2026-05-07]*
 
-- **论文**：Domain-shift Forgetting in Online Speculative Decoding，**EMNLP submission**（投稿目标 2026-05-02 确认）
+- **论文**：Domain-shift Forgetting in Online Speculative Decoding，**EMNLP submission**（deadline 2026-05-25）
 - **主实验目录**：`experiments/Aurora-demo1/`
-- **主图（headline）**：`experiments/Aurora-demo1/figures/phase6_anchor_isolation_comparison.png` — codetwice (drop +0.022) vs 4round (drop +0.388) = **18× isolation drop ratio**，cross-seed 16.5×
-- **完成度**：Phase 6 wrap-up 完成。seed=42 全套 ✅；seed=43 cross-seed replicate **4/4** ✅（codetwice / 4round / sequential / shuffled），cross-seed validation table 已落 Outline。
-- **当前阶段**：论文收尾 + **即将 fork 新 branch** 跑额外实验（Llama-3.1-8B target swap + replay traffic-shape 消融）。本 branch (`claude/phase6-experiment-handoff-vhQTe`) 进入只读维护模式：仅修文档 / figure 微调 / bug fix backport，不再跑新实验。
-- **Reproducibility hardening**：Phase 6 末期发现 frozen-eval ckpt→segment 的 even-split 启发式在 boundary ckpt 上 mis-label ~17%（trainer step rate 跨 domain 不均匀）。已替换为 timeline-based mapping（`acc_len_per_step.tsv` step→time + `traffic_timeline.csv` segment 窗口），commit `e3c6c99`。**通用教训**：任何把 trainer state 映射到 segment 的分析脚本，都用 step→time→segment，不要用 even-split。
-- **不要做**：动训练 pipeline 核心逻辑（`specforge/core/`、`scripts/train_eagle3.py`、`_run_aurora_core.sh`）——已冻结，cross-seed reproducibility 靠它们没改。**收尾期不接受"顺便重构"**。
+- **主图（headline）**：
+  1. **Fig 15** `figures/phase6_anchor_isolation_comparison.png` — Qwen3-4B：codetwice (drop +0.022) vs 4round (+0.388) = **18× isolation drop ratio**（seed=43: 16.5×）
+  2. **Fig 15-Llama** `figures/phase7_anchor_isolation_comparison_llama.png` — Llama-3.1-8B：drop **0.824 vs Qwen 0.388 = 2.3× absolute**（cross-target reproduction，加强主结论）
+- **完成度**：
+  - Phase 6 wrap-up ✅（Qwen seed=42 全套 + seed=43 cross-seed 4/4）
+  - **Phase 7 cross-target ✅**（Llama-3.1-8B sequential + codetwice + 4round 18/20 partial + 4 bench wave，跨 target reproduction 写入 Outline §5.6）
+- **当前 branch**：`claude/phase7-llama-replay`（Phase 7 wrap-up，sync 完后即结束）。即将 fork **`claude/phase8-replay-mitigation`** 跑 replay shape (RQ3 algorithmic mitigation)，新 session。
+- **Phase 7 lesson catalog**：9 个 bugs 全 fixed，所有 server / SLURM / bash arith / port collision / RESUME 教训 入 §0.5.5–§0.5.10
+- **不要做**：动训练 pipeline 核心逻辑（`specforge/core/`、`scripts/train_eagle3.py`、`_run_aurora_core.sh`）——已冻结，cross-seed + cross-target reproducibility 都靠它们没改。**收尾期不接受"顺便重构"**。
 
 > 本项目 "Aurora" 一词在仓库各处出现时一律指 `togethercomputer/aurora`（online speculator training framework，arXiv:2602.06932）——即本仓库 `experiments/Aurora-demo1/vendor/aurora/` 的 vendor。
 
@@ -189,6 +193,113 @@ Cursor 里跑 Claude CLI 时，**`Ctrl+V` 不会粘贴文本**——Claude 把 `
 - **修的是 _run_aurora_core.sh 里 startup 阶段（sglang launch, scratch_draft 写 init）** → new sbatch 必然 fresh start（traffic_timeline 还没生成），所以不存在 RESUME 选项；新 RUN_NAME 走 fresh
 
 **为什么这个协议值得固化**：每丢一次节点 = 排队几小时到几天，相当于丢一天 walltime。Phase 7 Llama 长 run（4round ~31h）对节点连续可用性敏感，不能因为一次 bug 修复浪费一天。
+
+### §0.5.5 RESUME 模式 vs FORCE 重启的取舍（Phase 7 lesson）  *[REUSABLE]*
+
+`auto_resubmit.sh` 默认 **`RESUBMIT_MODE=force_archive`**（commit `0b2ea44`），不是
+`resume`。原因：RESUME 跨进程不携带 trainer step counter，新 run 从 step 1
+开始，导致 `iter_<N>` ckpt 标签与 segment 边界对不齐 → frozen-eval CSV 错位
+（Phase 7 §10.5 bug 6 SERIOUS）。
+
+**两种模式对比**：
+
+| 模式 | 行为 | 优点 | 缺点 |
+|---|---|---|---|
+| `force_archive` (DEFAULT) | 检测 incomplete → archive 旧 dir → trainer fresh start step 1 | ckpt-segment 对齐准确，frozen-eval 数据可信 | 重头跑全部 segment，多损 ~50%-90% 已跑时间 |
+| `resume` (旧默认) | 读 traffic_timeline.csv 跳已 done segments → 新 trainer 接续 | 省时间，只跑剩下 segments | trainer step 重置 → ckpt 标签 → segment 错位 → frozen-eval 错位 |
+
+**判断准则**：
+- **frozen-eval / bench wave 是 paper figure 来源** → 用 `force_archive`
+- **只看 live-AL trajectory（acc_len_per_step.tsv 完整不受影响）** → 用 `resume`
+- 不确定时默认 `force_archive`
+
+**Phase 8+ 适用**：每个新 phase 启动 long run 前，验证 `auto_resubmit.sh` 默认 mode
+是 `force_archive`。如修了过去几个月没在用的 bug 6 trainer-side fix（保留 step
+counter），可改回 `resume` 默认。
+
+### §0.5.6 长跑前必清 archived ckpt/results dirs  *[REUSABLE]*
+
+Phase 7 §10.5 bug 7 教训：bench script 的 ckpt glob `phase7_llama_codetwice_seed*`
+会 **匹配 archived dir**（如 `phase7_llama_codetwice_seed42.resume_partial.<unix>`）→ bench wave 跑
+2× cells 浪费 GPU + ingest_event_log 误用 archived dir 数据污染 CSV。
+
+**协议**：
+- `force_archive` 模式 archive 后的 `.bak.<ts>` 或 `.resume_partial.<ts>` dirs **mv 出 CKPT_ROOT**
+  到 `experiments/Aurora-demo1/.archive_ckpts/`（gitignored，glob 不再匹配）
+- 长跑前 SSH 检查：`ls experiments/Aurora-demo1/checkpoints/<run_tag_prefix>*` 应只 1 个 dir
+- 如发现多个 sibling dirs，先 mv 到 `.archive_ckpts/` 再 sbatch
+
+### §0.5.7 trainer log 文件名 jobid 缺失防 append 污染  *[REUSABLE]*
+
+Phase 7 §10.5 bug 8 教训：trainer log 文件 `aurora_<run_tag>_trainer.log`
+**不带 jobid**，多次运行同 run_tag 会 **append 到同一文件** → tsv 提取（
+`grep "Training:.*step"`）抓到多 run 的 step 1 / step 2 ... → step→time
+mapping dict first-occurrence-wins 拿了**最早 run 的 timestamp** → 当前 run
+的 ckpt 时间映射全错。
+
+**症状**：`frozen_eval_trajectory.py` 出图缺 segment（CSV 表只显示第一段+最后一段）。
+**修复**：用 `tail -n +<N>` 截 tsv，N = 最后一次 `Training: 1step` 的行号。
+
+**长期 fix（未实施）**：trainer log 文件名加 jobid 防 append。Phase 8+ 启动前
+verify 此问题不复发：
+
+```bash
+# Phase 8 long run 启动前快速 sanity
+grep -c 'Training: 1step' experiments/Aurora-demo1/results/<run_tag>/acc_len_per_step.tsv
+# 应输出 1（只一次 Training: 1step）。如 >1 则 trainer log 累积，需要 tail truncate
+```
+
+### §0.5.8 Bash 算术 with leading-zero 数字（Phase 7 bug 9）  *[REUSABLE]*
+
+Bash `[[ "$N" -gt "$M" ]]` 用 leading-zero 数字（如 `"0028001"`）会触发 octal
+解释，含 "8"/"9" 是 invalid octal → bash 静默返回 false → 比较失败但脚本不
+crash。
+
+**症状**：filter / threshold 类逻辑无声失效。Phase 7 bench wave `FILTER_ITER_MAX`
+踩到了。
+
+**修复**：所有 bash arith 比较 **强制 base-10**：
+
+```bash
+# WRONG: bash treats "0028001" as octal
+[[ "$inum" -gt "$FILTER_ITER_MAX" ]] && continue
+
+# RIGHT: 10# prefix forces decimal
+[[ $((10#$inum)) -gt $((10#$FILTER_ITER_MAX)) ]] && continue
+```
+
+iter_<N> dirs 命名常含 leading zeros，凡是参与 bash arith 都加 prefix。
+
+### §0.5.9 8-GPU 并行 bench wave 必设 MASTER_PORT + NCCL_PORT  *[REUSABLE]*
+
+Phase 7 §10.5 bug 4 教训：8 个 sglang server 在 8 个 GPU 上并行 boot 时，
+`torch.distributed` 内部 rendezvous + `nccl_port` 都默认随机端口，偶发碰撞
+（每 wave 1/8 概率）→ EADDRINUSE → SIGQUIT cascade kill cell。
+
+**所有 8-GPU 并行 bench script 必须设**：
+
+```bash
+CUDA_VISIBLE_DEVICES="$gpu" \
+MASTER_PORT=$((40000 + gpu * 1000)) \           # torch.distributed
+NCCL_PORT_OVERRIDE=$((50000 + gpu * 100)) \     # → bench_eagle3.py forwards as --nccl-port
+python benchmarks/bench_eagle3.py ...
+```
+
+`bench_eagle3.py` 已加 `NCCL_PORT_OVERRIDE` env 读取并转 `--nccl-port` 给 sglang
+（commit `4e4db4f`）。Phase 8+ 写新 bench script 直接 copy `snapshot_bench_phase7_*.sh` 模板。
+
+### §0.5.10 SGLang cache-flush race recovery  *[REUSABLE]*
+
+Phase 6/7 多次见：segment 切换时 SGLang server 偶发 cleanup 死锁，下一段
+send_requests 报 `Connection refused` 或 `Server not reachable after 300s`，
+trainer 跟着 die。**~10-20% 概率每段切换**。
+
+**自动恢复**：`auto_resubmit.sh` 检测 sacct FAILED 状态 → 用 `RESUBMIT_MODE`
+默认 `force_archive` 重投。Phase 7 codetwice 85091→86424 完整验证此路径。
+
+**手动判断 race vs 真 bug**：
+- race：trainer log 有 `connection error: End of file` from `coro_rpc_server.hpp`
+- 真 bug：trainer log 有 `Traceback` 或 `RuntimeError` 或 sglang.log 报模型错误
 
 ## §0.6 GPU 节点离线模式（关键约束）  *[REUSABLE]*
 
