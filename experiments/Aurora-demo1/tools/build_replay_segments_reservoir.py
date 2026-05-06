@@ -111,10 +111,19 @@ def main() -> int:
         help="Output dir (default: <cache-dir>/aurora_segments_replay_reservoir)",
     )
     ap.add_argument(
+        "--size-ratio",
+        type=float,
+        default=0.01,
+        help="Recap size as ratio of cumulative seen reqs (default: 0.01 = 1%%). "
+        "Each slot's size = round(cumulative_seen * ratio). With default and "
+        "PER_SEGMENT=24000: slots = 240 / 480 / 720 / 960 / 1200, total 3600.",
+    )
+    ap.add_argument(
         "--slot-size",
         type=int,
-        default=1000,
-        help="Reqs per replay slot (default: 1000, fixed across all 5 slots)",
+        default=None,
+        help="DEPRECATED: fixed reqs per slot. If set, overrides --size-ratio "
+        "and uses this constant size for all 5 slots.",
     )
     ap.add_argument(
         "--base-segment-mode",
@@ -140,18 +149,27 @@ def main() -> int:
             else:
                 n = sum(1 for _ in p.open())
                 print(f"  OK  base round1/{d}.jsonl ({n} lines)")
-        for slot, _ in RESERVOIR_SLOTS:
+        for slot, seen_domains in RESERVOIR_SLOTS:
             p = out_dir / "round1" / f"replay_after_{slot}.jsonl"
             if not p.exists():
                 print(f"  MISSING: {p}")
                 ok = False
             else:
                 n = sum(1 for _ in p.open())
-                tag = "OK " if n == args.slot_size else "BAD"
+                # Determine expected size: --slot-size overrides --size-ratio
+                if args.slot_size is not None:
+                    expected = args.slot_size
+                else:
+                    cumulative = sum(
+                        sum(1 for _ in (out_dir / "round1" / f"{d}.jsonl").open())
+                        for d in seen_domains
+                    )
+                    expected = round(cumulative * args.size_ratio)
+                tag = "OK " if n == expected else "BAD"
                 print(
-                    f"  {tag} replay_after_{slot}.jsonl ({n} lines, expected {args.slot_size})"
+                    f"  {tag} replay_after_{slot}.jsonl ({n} lines, expected {expected})"
                 )
-                if n != args.slot_size:
+                if n != expected:
                     ok = False
         for d in ROUND1_ORDER:
             p = out_dir / "round2" / f"{d}.jsonl"
@@ -183,7 +201,12 @@ def main() -> int:
         print(f"  round1/{d}.jsonl -> {src.resolve()}")
 
     # 2. Build 5 reservoir replay slots from cumulative seen-so-far pool.
-    print(f"=== Build reservoir replay slots (slot_size={args.slot_size}) ===")
+    if args.slot_size is not None:
+        print(f"=== Build reservoir replay slots (fixed slot_size={args.slot_size}) ===")
+    else:
+        print(
+            f"=== Build reservoir replay slots (size_ratio={args.size_ratio} of cumulative seen) ==="
+        )
     for slot, seen_domains in RESERVOIR_SLOTS:
         out_path = out_dir / "round1" / f"replay_after_{slot}.jsonl"
         if out_path.exists() and not args.force:
@@ -193,9 +216,17 @@ def main() -> int:
             )
             return 1
         seen_segments = [src_seg_dir / "round1" / f"{d}.jsonl" for d in seen_domains]
+        # Compute slot size: --slot-size overrides --size-ratio
+        if args.slot_size is not None:
+            this_slot_size = args.slot_size
+        else:
+            cumulative = 0
+            for seg in seen_segments:
+                cumulative += sum(1 for _ in seg.open())
+            this_slot_size = round(cumulative * args.size_ratio)
         sample = reservoir_sample(
             seen_segments,
-            args.slot_size,
+            this_slot_size,
             key=f"aurora-demo1-replay-reservoir-v1-{slot}",
         )
         out_path.write_text("".join(sample))
