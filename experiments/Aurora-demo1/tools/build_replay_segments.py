@@ -177,8 +177,9 @@ def main() -> int:
     ap.add_argument(
         "--held-out-end",
         type=int,
-        default=50000,
-        help="Pool index end (exclusive) for held-out source (default: 50000)",
+        default=49991,
+        help="Pool index end (exclusive) for held-out source (default: 49991, "
+        "the smallest domain pool size — chat has 49991 lines vs others 50000)",
     )
     ap.add_argument(
         "--base-segment-mode",
