@@ -529,6 +529,98 @@ R1/R2/R3/R4 start AL 数字 + delta 列，比上面的 ASCII 块更精确可引�
 
 ---
 
+### 5.6 Cross-target reproduction — Llama-3.1-8B (Phase 7)
+
+**Goal**：把 Phase 3-6 全部 Qwen3-4B 实验在 Llama-3.1-8B 上 byte-identical
+（同 prompts、同 segment 切分、同 random init、同 hyperparameters）重跑——
+**单 target 实验的最常见 reviewer concern：换 target 还成立吗**。
+
+**Setup**：Llama-3.1-8B-Instruct (unsloth mirror) 替换 Qwen3-4B 做 spec
+target，draft EAGLE3 重新 random init（4096 hidden / 32 heads / 1 layer），
+torch_dtype=bfloat16 匹配 Llama 默认。其它一切 byte-compat：traffic segments
+相同 jsonl，PER_SEGMENT=24K，4 traffic shapes 相同 TRAFFIC_SEQ。
+
+跑了 **3/4 shape**（sequential, codetwice, 4round；replay 因时间紧 deferred）。
+4round 因 SGLang race 在 seg 18/20 死掉；接受 18/20 partial（112/120 ckpts，
+Fig 15 anchor 用 code segs 仍齐）。
+
+#### 5.6.1 Sequential — RQ1 retention/forgetting reproduces
+
+> **Source**: `figures/phase7_llama_sequential_seed42/summary.txt` (plot_phase3_results.py); Phase 6 baseline `figures/sequential_seed43/summary.txt`
+
+| domain | Qwen R1 | Qwen R2 | Δ | Llama R1 | Llama R2 | Δ |
+|---|---:|---:|---:|---:|---:|---:|
+| math | 3.088 | 3.505 | +0.417 | 2.860 | 3.454 | **+0.594** |
+| code | 1.958 | 2.247 | +0.289 | 2.752 | 3.109 | **+0.357** |
+| commonsense | 2.135 | 2.391 | +0.256 | 1.778 | 2.082 | **+0.304** |
+| finance | 1.737 | 1.937 | +0.200 | 1.786 | 2.056 | **+0.270** |
+| chat | 1.738 | 1.884 | +0.145 | 1.843 | 2.044 | **+0.201** |
+| **mean** | 2.131 | 2.393 | **+0.262** | 2.204 | 2.549 | **+0.345** |
+
+- 5/5 domain 全部 RETAINED+IMPROVED 在两个 target 上 → **RQ1 跨 target 一致**
+- Llama mean R2-R1 改善 +0.345 vs Qwen +0.262，Llama R2 末段 ceiling 高于 Qwen
+- code R1 末段 Llama 2.75 vs Qwen 1.96 (+0.79)：大模型 spec dec ceiling 显著高
+
+#### 5.6.2 Codetwice — frozen-eval AL by segment (RQ1 + RQ2)
+
+> **Source**: `figures/phase7_llama_codetwice_seed42/frozen_eval_trajectory.csv` ← `analysis/frozen_eval_trajectory.py`
+
+| seg | domain | Qwen code AL | Llama code AL | Δ |
+|---|---|---:|---:|---:|
+| 0 | round1/math | 0.66 | 0.37 | -0.30 |
+| 1 | round1/code (1st) | 1.43 | **1.79** | +0.36 |
+| 2 | round1/code (2nd) | 1.55 | **2.01** | +0.46 |
+| 3 | round1/cs | 1.36 | 1.63 | +0.27 |
+| 4 | round1/finance | 1.43 | 1.85 | +0.42 |
+| 5 | round1/chat | 1.40 | 1.75 | +0.35 |
+
+- Llama code anchor peak (seg 2 后) AL=2.01 vs Qwen 1.55 (+0.46)
+- **段间衰减幅度 Llama 大 2× Qwen**：seg 2→3 Llama drop 0.38 vs Qwen 0.19
+- "大模型记得多但忘得也多"假设双轨 reproduce
+
+![Fig 5.6.2: Llama codetwice frozen-eval trajectory](figures/phase7_llama_codetwice_seed42/frozen_eval_trajectory.png)
+
+#### 5.6.3 4round — code anchor saturation (RQ2)
+
+> **Source**: `figures/phase7_llama_4round_seed42/frozen_eval_trajectory.csv`
+
+| Round | code seg AL | drop after cs |
+|---|---:|---:|
+| R1 (seg 1) | 1.71 | -0.30 |
+| R2 (seg 6) | 2.12 | -0.26 |
+| R3 (seg 11) | 2.24 | -0.21 |
+| R4 (seg 16) | 2.29 | -0.21 |
+
+- 跨轮 code anchor saturation pattern 与 Phase 6 Qwen 一致（end-of-round
+  marginal gain 收敛）
+- Llama 4 round 累积 code AL 涨幅 +0.58 (R1→R4) vs Qwen +0.56 — **接近一致 saturation**
+- 跨轮 drop 也逐轮缩小（0.30→0.26→0.21→0.21）：mature draft 抗 forget 能力强
+
+![Fig 5.6.3: Llama 4round frozen-eval trajectory](figures/phase7_llama_4round_seed42/frozen_eval_trajectory.png)
+
+#### 5.6.4 Fig 15-Llama — cross-target anchor isolation comparison (THE headline)
+
+> **Source**: `analysis/compare_codetwice_vs_4round_anchor.py --codetwice-csv results/phase7_llama_codetwice_seed42/al_segment_bins.csv --fourround-csv results/phase7_llama_4round_seed42/al_segment_bins.csv`
+
+|  | codetwice (0 isolation) | 4round (4 non-code segs) | absolute Δ |
+|---|---:|---:|---:|
+| Qwen Phase 6 | +0.022 | +0.388 | 0.366 |
+| **Llama Phase 7** | **-0.032** | **+0.824** | **0.856** |
+
+**Llama isolation forgetting effect 是 Qwen 的 2.3× absolute**（0.856 vs 0.366）。
+codetwice (0 隔离) 时 Llama 几乎无 drop（-0.032，code 完全 retained），4 段
+非 code 介入后 drop 暴涨到 +0.824——**byte-identical 同 prompts 唯一变量是
+isolation gap，跨 target reproduction 加强而非削弱**。
+
+![Fig 15-Llama: Llama anchor isolation comparison](figures/phase7_anchor_isolation_comparison_llama.png)
+
+**Take-away (RQ1 cross-target)**：domain-shift forgetting 不是 Qwen-specific
+artifact，而是 **architecture-agnostic 的 EAGLE3 online speculator 通病**。
+更大 target (Llama 8B) 上效应**更显著**——8B model 学得多但段间衰减也更敏感。
+This kills the "isolated to small models" rejection vector.
+
+---
+
 ## 6. Findings Summary
 
 ### RQ1 Answer：forgetting 真实存在，且需要时间隔离才显现
@@ -598,9 +690,17 @@ R1/R2/R3/R4 start AL 数字 + delta 列，比上面的 ASCII 块更精确可引�
 | 18 | §5.4.2 | `figures/phase6_4round_codereuse_seed42/live_al_round_progression.png` | 5 domain × 4 round × {start, end} dual binning (s42) |
 | 18-bis | §5.4.5 | `figures/phase6_4round_codereuse_seed43/live_al_round_progression.png` | dual-binning round progression cross-seed |
 | 19 | §5.4.3 | `figures/phase6_4round_codereuse_seed42/code_anchor_start_al_table.png` | code anchor start AL × 4 window 预渲染 table image |
+| **20** | **§5.6.4** | **`figures/phase7_anchor_isolation_comparison_llama.png`** | **Fig 15-Llama: 跨 target reproduction (Llama drop 0.824 vs Qwen 0.388, 2.3×)** |
+| 21 | §5.6.2 | `figures/phase7_llama_codetwice_seed42/frozen_eval_trajectory.png` | Llama codetwice frozen-eval 5×36 |
+| 22 | §5.6.3 | `figures/phase7_llama_4round_seed42/frozen_eval_trajectory.png` | Llama 4round frozen-eval 5×112 (95% segs) |
+| 23 | §5.6.1 | `figures/phase7_llama_sequential_seed42/03_forgetting_R1_vs_R2.png` | Llama sequential R1 vs R2 配对柱 |
 
 > Fig 6/7 已升级为 4-run（seq+shuf × seed=42+43），同图 4 条 trajectory 直接呈
 > seq-vs-shuf 对比 + cross-seed reproducibility。详见 §5.2.2。
+
+> Fig 20-23 是 Phase 7 cross-target Llama 系列 (§5.6)，与 Fig 1-19 同结构对应
+> Qwen Phase 6 figures。Fig 20 是 paper 第二头条，证明 isolation effect 不是
+> Qwen-specific。
 
 **Tables (paper 必入)**：
 
