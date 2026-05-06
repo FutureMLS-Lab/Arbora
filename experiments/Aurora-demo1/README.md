@@ -711,9 +711,28 @@ isolation gap，跨 target reproduction 加强而非削弱 paper 主结论**。
 
 ---
 
-## 11. Phase 8 计划：Replay shape — RQ3 algorithmic mitigation（NEW SESSION 启动）
+## 11. Phase 8：Replay shape — RQ3 algorithmic mitigation（IN PROGRESS 2026-05-07）
 
-> **新 session 入口**：进来 → 读 AGENTS.md §0.1 → 看到 Phase 8 → 读本 §11 拿到完整执行计划。Phase 8 不在 Phase 7 branch 里跑，必须 fork 新 branch。
+> **状态（2026-05-07 03:30）**：Variant A (89372) + Variant B' (89377) **并行 running**。Branch `claude/phase8-replay-mitigation` (fork from phase7 wrap-up)。监控 first 2h frequently per user 要求。
+
+### §11.-1 双 variant 设计（user-confirmed 2026-05-07）
+
+User raised key challenge: 实际 production 中 recap 数据来源 + 何时插入。详细 design 讨论见 chat history 2026-05-07 03:00-03:30。结论：跑 **2 个 variant 并行**，paper §5.7 双轨论点。
+
+| Variant | replay 数据来源 | 触发位置 | replay size | 假设 production 能力 |
+|---|---|---|---|---|
+| **A — Stratified per-domain held-out** | 每 domain 的 `pool[48K:49991]` held-out buffer，400 reqs/prior-domain | 每 round-1 domain 完成后（5 个固定位置）| 400/800/1200/1600/2000 = 6K total = 2.5% of base | **有 domain labels + curated 数据池** |
+| **B' — Reservoir 1% cumulative random** | 已见请求的 **uniform random sample**（无 domain awareness）| 同 A，5 个固定位置 | 1% × cumulative seen = 240/480/720/960/1200 = 3.6K total = 1.5% of base | **无 domain labels，FIFO/reservoir buffer 即可** |
+
+**Why both**：A 是 with-labels 假设 paper 论点，B' 是 without-labels production-realistic 论点。两者一起 → "我们的 mitigation 在两种 production 部署 setup 下都有效" 更强结论。
+
+**Why fixed positions (not adaptive AL-drop trigger)**：
+- AL drop 来源不止 forgetting（cold-start, 难 domain, system noise, race），纯 AL-drop 触发会频繁误报
+- 鲁棒 adaptive trigger 需要 maturity check + per-domain peak tracking + cooldown 三层，paper 引入太多 DOF
+- Periodic schedule 匹配真实 production ops（cron-like 维护批，不是 reactive）
+- adaptive trigger 写到 §5.8 future work / appendix discussion，**不投跑**
+
+> **新 session 入口（如果当前 session 中断）**：进来 → 读 AGENTS.md §0.1 → 看到 Phase 8 → 读本 §11 拿到完整执行计划。当前 branch `claude/phase8-replay-mitigation`。
 
 ### §11.0 启动前 checklist（new session 进来后立即执行）
 
@@ -831,23 +850,25 @@ trainer step counter 累积单调（防 §10.5 bug 6/8 重现）、auto_resubmit
 
 5/25 deadline 还充裕。
 
-### §11.4 关键 metric（paper §5.7 核心 Table）
+### §11.4 关键 metric（paper §5.7 核心 Table — 3-way comparison）
 
-> **Source**: `analysis/replay_drop_comparison.py --replay-csv results/phase8_replay_seed42/al_segment_bins.csv --sequential-csv results/sequential_seed42/al_segment_bins.csv`（NEW 脚本，Phase 8 写）
+> **Source**（待 Phase 8 完）: `analysis/replay_drop_comparison.py` (NEW 脚本) 读取 sequential 81622 + Phase 8 A 89372 + Phase 8 B' 89377 三个 al_segment_bins.csv
 
-R1 末段 → R2 起段 各 domain AL drop 对比：
+R1 末段 → R2 起段 各 domain AL drop（pct_1 binning）对比：
 
-| domain | sequential drop (Phase 6 81622) | replay drop (Phase 8) | mitigation Δ | mitigation % |
-|---|---:|---:|---:|---:|
-| math | +0.66 | TBD | TBD | TBD |
-| code | +0.39 | TBD | TBD | TBD |
-| commonsense | +0.32 | TBD | TBD | TBD |
-| finance | +0.16 | TBD | TBD | TBD |
-| chat | +0.05 | TBD | TBD | TBD |
-| **mean** | **+0.32** | **TBD** | **TBD** | **TBD** |
+| domain | sequential (81622) | Variant A (stratified) | Variant B' (1% reservoir) | A mitigation % | B' mitigation % |
+|---|---:|---:|---:|---:|---:|
+| math | +0.66 | TBD | TBD | TBD | TBD |
+| code | +0.39 | TBD | TBD | TBD | TBD |
+| commonsense | +0.32 | TBD | TBD | TBD | TBD |
+| finance | +0.16 | TBD | TBD | TBD | TBD |
+| chat | +0.05 | TBD | TBD | TBD | TBD |
+| **mean** | **+0.32** | **TBD** | **TBD** | **TBD** | **TBD** |
 
-**Success criterion**：mitigation Δ ≥ 30% on average across 5 domains → paper 写
-"active replay reduces forgetting by X%"，Phase 8 主结论。
+**Success criterion**：
+- A：with-labels assumption 下 mean mitigation ≥ 40%（A 用 6K replay，多预算）
+- B'：without-labels production 下 mean mitigation ≥ 25%（B' 用 3.6K，少预算）
+- **Paper 主 claim**："Periodic 1% replay of past requests (no domain labels needed) reduces R2 forgetting drop by Y% on Qwen3-4B (Variant B')；with explicit per-domain labels (Variant A) gain extra X% (B' → A)."
 
 ### §11.5 风险与防护（基于 Phase 6/7 lessons）
 
@@ -859,12 +880,21 @@ R1 末段 → R2 起段 各 domain AL drop 对比：
 | 节点维护 / 抢占 | gpuh2001 5/6 出现过 drng | 提前 `bash gpustat.sh` check；多节点 backup |
 | 跑过半发现 replay segment 设计有问题 | 设计阶段未发现 | Step 3 `--verify-only` sanity 必须通过；首 2h 频繁监控早发现 |
 
-### §11.6 完成后整理（Phase 8 wrap-up）
+### §11.6 Job log
 
-1. README §11.X：填 Job log + bug fix table + final metric 表
-2. Outline §5.7：新 section "Active replay mitigation" + Fig 28 (replay vs sequential
-   per-domain drop bar plot)
-3. Appendix A：Fig 28-30
+| Date | Job ID | Run tag | Variant | Status | 备注 |
+|---|---|---|---|---|---|
+| 2026-05-07 02:55 | 89372 | phase8_replay_seed42 | A — stratified per-domain held-out (6K reqs total) | RUNNING @ gpuh2001 | sglang_ready @ 280s; traffic_loop_begin n_segments=15; AURORA_ALLOW_SHORT_SEGS=1 第一次启用 |
+| 2026-05-07 03:30 | 89377 | phase8_replay_reservoir_seed42 | B' — 1% cumulative reservoir random shuffle (3.6K total) | RUNNING @ gpuh2002 | composition verified: replay_after_chat = 241/237/213/255/254 (~20% each) |
+
+### §11.7 完成后整理（Phase 8 wrap-up，待两 variant 都完成后）
+
+1. README §11.6：填 Job log final + bug fix entries + 3-way metric 表（§11.4）
+2. Outline §5.7：新 section "Active replay mitigation"
+   - §5.7.1 Variant A — labeled production
+   - §5.7.2 Variant B' — unlabeled production (1% reservoir)
+   - §5.7.3 3-way comparison + Fig 28 per-domain bar plot
+3. Appendix A：Fig 28 (replay drop comparison) + Fig 29 (replay live-AL trajectory) + Fig 30 (replay frozen-eval) — 各 variant 一套
 4. AGENTS.md §0.1：update to "Phase 8 done"
 5. 本地 ↔ 服务器双向同步 verify
 6. 进入 paper 写作阶段（5/8 后）
