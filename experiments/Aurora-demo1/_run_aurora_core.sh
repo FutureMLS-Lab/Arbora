@@ -843,7 +843,11 @@ run_aurora_core() {
 
         # Always write the timeline row, even on failure (so downstream analysis
         # can see exactly where the run died).
-        echo "${seg_idx},${seg},${seg_path},${start_ts},${end_ts},${seg_exit},${PER_SEGMENT}" \
+        # n_samples = actual reqs sent (= seg_num_samples, which equals
+        # PER_SEGMENT for normal segs but seg_lines for AURORA_ALLOW_SHORT_SEGS=1
+        # short replay segs). Phase 8 §11 needs accurate n_samples for replay
+        # budget tracking.
+        echo "${seg_idx},${seg},${seg_path},${start_ts},${end_ts},${seg_exit},${seg_num_samples}" \
             >> "$timeline_file"
         echo "${seg_idx},${seg},${seg_path},${end_ts},done,exit=${seg_exit}" >> "$timeline_live"
         echo "[traffic] segment ${seg_idx} done: exit=${seg_exit}, dt=$((end_ts - start_ts))s"
