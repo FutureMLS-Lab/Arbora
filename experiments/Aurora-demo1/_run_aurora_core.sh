@@ -798,10 +798,22 @@ run_aurora_core() {
 
         local seg_lines
         seg_lines=$(wc -l < "$seg_path")
+        # Phase 8 backward-compat: AURORA_ALLOW_SHORT_SEGS=1 lets replay
+        # segments (smaller than PER_SEGMENT) pass the guard. Default 0
+        # preserves Phase 6/7 strict behavior (any short seg is a config bug).
+        local seg_num_samples="$PER_SEGMENT"
         if [[ "$seg_lines" -lt "$PER_SEGMENT" ]]; then
-            echo "FATAL: traffic segment $seg_path has only $seg_lines lines; PER_SEGMENT=$PER_SEGMENT would truncate or under-send" >&2
-            exit 1
+            if [[ "${AURORA_ALLOW_SHORT_SEGS:-0}" == "1" ]]; then
+                echo "[short-seg] $seg has $seg_lines reqs (< PER_SEGMENT=$PER_SEGMENT); sending all $seg_lines"
+                seg_num_samples="$seg_lines"
+            else
+                echo "FATAL: traffic segment $seg_path has only $seg_lines lines; PER_SEGMENT=$PER_SEGMENT would truncate or under-send. Set AURORA_ALLOW_SHORT_SEGS=1 to opt in to variable-size segments (Phase 8 replay)." >&2
+                exit 1
+            fi
         fi
+        # Override per-segment NUM_SAMPLES so send_requests sends the right count
+        # for short replay segments without affecting subsequent base segments.
+        export NUM_SAMPLES="$seg_num_samples"
         echo "${seg_idx},${seg},${seg_path},${start_ts},start,log=${seg_log_dir}/seg${seg_idx}_${seg_safe}.log" >> "$timeline_live"
 
         local seg_exit=0
