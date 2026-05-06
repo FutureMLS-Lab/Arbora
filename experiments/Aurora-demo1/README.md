@@ -596,7 +596,9 @@ MODIFIED：
 | 2026-05-05 14:33 | 85924 | snapshot_bench_phase7_llama_codetwice | COMPLETED 6:01:21 @ gpuh2002 | 38/38 waves，**0 failures**；但发现 frozen_eval CSV 缺 seg 0 (round1/math) ckpt 行 → §10.4 bug 6 不只是 seg 0 缺 ckpt，**iter_501 step 是 85092 计的 step，对应 seg 1 中段，所有 ckpt 偏移半段**；frozen_eval_trajectory.png 6 段只画出 5 段 → 用户 catch 后判定不可用，archived |
 | 2026-05-05 23:42 | 86424 | phase7_llama_codetwice_seed42 (clean re-run) | COMPLETED 4:54:28 @ gpuh2002 | **36 ckpts**（旧版 30 个，clean trainer step counter 多覆盖 seg 0-1）；**fix 3 条件全 verified** ✓ |
 | 2026-05-06 04:24 | (dcp2hf) | phase7_llama_codetwice DCP→HF convert v2 | DONE 36/36 OK | 每 ckpt 1.90GB |
-| 2026-05-06 04:30 | 86890 | snapshot_bench_phase7_llama_codetwice (v2) | PENDING @ h200 | **360 cells** (36 × 5 × 2)，patched MASTER_PORT + NCCL_PORT_OVERRIDE，~7-10h ETA |
+| 2026-05-06 04:30 | 86890 | snapshot_bench_phase7_llama_codetwice (v2) | CANCELLED 8h+ in @ gpuh2002 | bench glob 误匹配 archived `.resume_partial` 目录跑 660 cells（应 360）；前 360 clean ckpts cells 完后 scancel + 直接 ingest_event_log 拿 360-row CSV ✓ |
+| 2026-05-06 12:55 | 86910 | snapshot_bench_phase7_llama_4round (half 1, iter ≤ 28000) | RUNNING @ gpuh2002 | 86890 释放后立即 dispatch；560 cells，~14h ETA |
+| 2026-05-06 12:55 | 86911 | snapshot_bench_phase7_llama_4round (half 2, iter > 28000) | PENDING (Priority) | 等 86910 完或 gpuh2001 维护结束 |
 | 2026-05-05 15:43 | (dcp2hf) | phase7_llama_sequential DCP→HF convert | DONE 60/60 OK | 每 ckpt 1.90GB safetensors |
 | 2026-05-05 15:48 | 86046 | phase7_llama_4round_seed42 | CANCELLED 14:00 elapsed @ gpuh2001 | **18/20 segs done** (R1+R2+R3+R4 前 3 段, 112 ckpts iter_0000501→0056001), seg 18 r2finance SGLang race → SLURM HELD → 选择接受 partial（损失 R4 finance/chat ≈ 7% 数据，省 13h re-run） |
 | 2026-05-06 06:50 | (dcp2hf) | phase7_llama_4round DCP→HF convert | DONE 112/112 OK | 每 ckpt 1.90GB |
@@ -622,7 +624,22 @@ MODIFIED：
 - 5 个 domain 全 RETAINED+IMPROVED，无 forgetting → 跨 target 该 RQ1 结论一致
 - Llama 在 code 上 R1 末段 AL=2.75（比 Qwen 1.96 高 +40%）→ 大模型 spec dec 在 code 上 ceiling 更高
 
-**Codetwice 跨 target 对比** ⚠️ **WITHDRAWN**：原 Phase 7 codetwice 数据因 §10.4 bug 6（RESUME trainer step counter 不携带 → ckpt-segment 偏移）失效；clean re-run 86424 进行中（~4h ETA），完后用新数据重做对比。原始（错位）数据 archived 仅供 lesson reference。
+**Codetwice 跨 target 对比** ✓ refreshed with 86424 clean data + tsv truncated to 86424 only (§10.4 bug 7)
+
+| seg | domain | Qwen Phase 6 code AL | Llama Phase 7 code AL | Δ Llama-Qwen |
+|---|---|---|---|---|
+| 0 | round1/math | 0.66 | 0.37 | -0.30 |
+| 1 | round1/code (1st) | 1.43 | **1.79** | +0.36 |
+| 2 | round1/code (2nd) | 1.55 | **2.01** | +0.46 |
+| 3 | round1/cs | 1.36 | 1.63 | +0.27 |
+| 4 | round1/finance | 1.43 | 1.85 | +0.42 |
+| 5 | round1/chat | 1.40 | 1.75 | +0.35 |
+
+观察：
+- Llama code anchor peak（seg 2）AL=2.01 vs Qwen 1.55，**+0.46 spec dec ceiling 提升**
+- Code 衰减 (seg 2 → seg 3 cs)：Llama drop 0.38 vs Qwen drop 0.19，**Llama drop 2× domain shift 敏感度更高**
+- Pattern 与 sequential 一致：Llama 学得快但段间衰减更多，"big-model retention vs sensitivity" 假设双轨 reproduce
+- Fig 15 跨 target 版本（4round vs codetwice 同 ckpt 段位的 code AL drop）等 4round bench 完后算（86910/86911 in flight）
 
 **4round + replay shape**：等 86046 训完（~10AM 5/6 Sydney）+ bench wave 跑完后填 §10.5 续。
 
@@ -638,3 +655,5 @@ MODIFIED：
 | 2026-05-05 | snapshot bench wave 85700 wave 1 fail 1/8：cell `iter_0000501/code/rep=2/gpu=3` 报 `torch.distributed.DistNetworkError: ... port: 39841, useIpv6: false, code: -98, name: EADDRINUSE`，offline launch 被 SIGQUIT cascade kill (`exit code -9`)，online retry 在 GPU 节点失败因无外网。**Audit 后发现是 2 个随机端口**：(a) `MASTER_PORT`（torch.distributed rendezvous，未设则随机）(b) `nccl_port`（sglang server_args.py:5627 `get_free_port()` 当 `--nccl-port` 未指定）。`--port`+`dist_init_addr` 已是 `port + ZMQ_DELTA` 的确定偏移，安全。8 个 sglang 并行 boot 同时挑随机 → 偶发碰撞，每 wave ~1/8 概率 | `4e4db4f`（bench_eagle3.py 读 `NCCL_PORT_OVERRIDE` env 转为 `--nccl-port`；4 个 snapshot_bench_phase{6,7}_*.sh wrapper 都设 `MASTER_PORT=$((40000 + gpu * 1000))` + `NCCL_PORT_OVERRIDE=$((50000 + gpu * 100))`）。85700 scancel + 85924 重投 patched 版本 | 单 cell fail = 0.33% 数据点缺失，趋势图不破坏；user 选 cleanly 重投省 retry pass 复杂度。**Phase 6 codetwice/4round bench 也防御性 patch 了**（Qwen 短加载 ~10s 没踩到，Llama ~30s 长窗口才踩） |
 | 2026-05-05 | 分析脚本 `al_segment_bins.py` 对 phase7_llama_codetwice 报 "7 segments" 而 codetwice 只有 6 段：`load_segments` 没过滤 traffic_timeline.csv 里 RESUME 残留的 exit_code=1 行（85091 的 seg 1 fail row 与 85092 的 seg 1 retry row 共存）| `8058245`（3 处 `load_segments` + `per_seg_requests_from_timeline` 加 `exit_code != 0` 过滤）| 修后正确 6 segments；通用 fix 对所有 RESUME-recovered run 都对（Phase 6 没 RESUME 不受影响）|
 | 2026-05-05 | **【SERIOUS】** Phase 7 codetwice frozen_eval_trajectory 表整列 seg 0 (round1/math) 缺失 + 所有 ckpt 偏移：85091 在 seg 0 跑完但 save_interval=500 没到没存 ckpt，85092 RESUME 时 trainer **新开 step 1**（不携带 85091 的 step counter），所以 iter_0000501 step 是 85092 自己的第 501 步 = 85092 seg 1 中段，**所有后续 ckpt 都比对应 segment 名晚半段**。我最初判定为"非阻塞 known tradeoff"是错的：(a) frozen_eval_trajectory.png 出图缺 seg 0；(b) §10.5 跨 target 对比表缺 math 列；(c) ckpt-段映射偏移污染 frozen-eval 趋势的 segment 边界判读 | clean re-run 86424（archived 旧数据 `.resume_partial.1777987338`）。未来 RESUME 应保留 trainer step counter（trainer-side fix，未实施）或 segment-bookend save | 旧 frozen-eval 数据 INVALID（live-AL 在 acc_len_per_step.tsv 完整无此问题）。Lesson: RESUME 路径要在分析层 surface 结构性影响，不能只算"少 1 个数据点"|
+| 2026-05-06 | bug 7：snapshot_bench glob `phase7_llama_codetwice_seed*` 在 86890 启动时匹配了 archived dir `phase7_llama_codetwice_seed42.resume_partial.1777987338` → 实际 660 cells（应 360）。GPU 时间浪费 + ingest_event_log 也会污染 CSV（archived dir 的 ckpts 含错位数据）| (a) 中途 mv archived dir 到 `.archive_ckpts/` 让 glob 不再匹配 (b) scancel 86890 + 用 ingest_event_log 直接生成 360-row CSV（已完成的 clean cells 都在 results/phase7_llama_codetwice_seed42/）| ckpt 数据完整 (clean 360 cells); 浪费 ~15min GPU 在已 ingested 的 archived 8 cells 上 |
+| 2026-05-06 | bug 8：trainer log file `aurora_phase7_llama_codetwice_seed42_trainer.log` 文件名不带 jobid，3 次 run（85091/85092/86424）trainer log **append 到同一个文件** → tsv extraction 抓到 3 个 step-1 + step-2 + ... → step→time dict 用 first occurrence 拿 85091 timestamp → 86424 ckpts 的 step→time 映射全错（mapped to 85091 windows，CSV 表只显示 seg 0 + seg 5）| tail -n +15284 截到 86424 的 step 1 line 起 → tsv 17745 行干净；regen frozen_eval + al_segment_bins。tsv backup `acc_len_per_step.tsv.contaminated` 留备查 | 6/6 segments 都正确显示在 frozen_eval table，跨 target 对比可用。Future fix: trainer log 文件名加 jobid 防 append，或 tsv 提取时按 pid/timestamp 去重 |
