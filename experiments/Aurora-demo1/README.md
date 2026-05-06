@@ -708,3 +708,163 @@ isolation gap，跨 target reproduction 加强而非削弱 paper 主结论**。
 | 2026-05-06 | bug 7：snapshot_bench glob `phase7_llama_codetwice_seed*` 在 86890 启动时匹配了 archived dir `phase7_llama_codetwice_seed42.resume_partial.1777987338` → 实际 660 cells（应 360）。GPU 时间浪费 + ingest_event_log 也会污染 CSV（archived dir 的 ckpts 含错位数据）| (a) 中途 mv archived dir 到 `.archive_ckpts/` 让 glob 不再匹配 (b) scancel 86890 + 用 ingest_event_log 直接生成 360-row CSV（已完成的 clean cells 都在 results/phase7_llama_codetwice_seed42/）| ckpt 数据完整 (clean 360 cells); 浪费 ~15min GPU 在已 ingested 的 archived 8 cells 上 |
 | 2026-05-06 | bug 8：trainer log file `aurora_phase7_llama_codetwice_seed42_trainer.log` 文件名不带 jobid，3 次 run（85091/85092/86424）trainer log **append 到同一个文件** → tsv extraction 抓到 3 个 step-1 + step-2 + ... → step→time dict 用 first occurrence 拿 85091 timestamp → 86424 ckpts 的 step→time 映射全错（mapped to 85091 windows，CSV 表只显示 seg 0 + seg 5）| tail -n +15284 截到 86424 的 step 1 line 起 → tsv 17745 行干净；regen frozen_eval + al_segment_bins。tsv backup `acc_len_per_step.tsv.contaminated` 留备查 | 6/6 segments 都正确显示在 frozen_eval table，跨 target 对比可用。Future fix: trainer log 文件名加 jobid 防 append，或 tsv 提取时按 pid/timestamp 去重 |
 | 2026-05-06 | bug 9：snapshot_bench_phase7_llama_4round.sh `FILTER_ITER_MIN/MAX` 不生效。Bash `[[ "0028001" -gt "$MAX" ]]` 把 leading-zero 数字当 octal，"8"/"9" 是 invalid octal → bash silently 返回 false → filter skip 不触发 → 全 1120 cells 全 pass。86910 dispatch 后 discovered 1120 cells (应 560)，~40h 跑会超 36h SLURM cap | `1638a74`：用 `$((10#$inum))` base-10 prefix 强制 decimal，所有 [[ -gt/-lt ]] 用 prefix。验证：discovered 550 cells = 55 × 5 × 2 ✓ | 86910/86911 scancel 浪费 ~1h GPU；87738/87739 resubmit with patched filter；defensive：未来所有 bash arith 用 leading-zero 数字都加 10# prefix |
+
+---
+
+## 11. Phase 8 计划：Replay shape — RQ3 algorithmic mitigation（NEW SESSION 启动）
+
+> **新 session 入口**：进来 → 读 AGENTS.md §0.1 → 看到 Phase 8 → 读本 §11 拿到完整执行计划。Phase 8 不在 Phase 7 branch 里跑，必须 fork 新 branch。
+
+### §11.0 启动前 checklist（new session 进来后立即执行）
+
+```bash
+# 1. 在本地仓库根目录
+cd "C:/Research/Projects/Domain Shift Forgetting/domain-shift-forgetting"
+git fetch origin
+git checkout claude/phase7-llama-replay
+git pull --ff-only
+
+# 2. fork 新 branch from current Phase 7 wrap-up HEAD
+git checkout -b claude/phase8-replay-mitigation
+git push -u origin claude/phase8-replay-mitigation
+
+# 3. SSH 服务器同步
+ssh gpupcy2 "cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge && git fetch origin && git checkout claude/phase8-replay-mitigation && git pull --ff-only"
+
+# 4. 检查 GPU 节点状态
+ssh gpupcy2 "bash /data/home/chuyi2024/rw/speculative-decoding/gpustat.sh | grep -E 'gpuh2001|gpuh2002'"
+
+# 5. 读 AGENTS.md §0.5.5–§0.5.10（Phase 7 lesson catalog 必读，避免再踩 9 个坑）
+```
+
+### §11.1 实验设计（控制变量 + 与 Phase 6 sequential 81622 直接对比）
+
+**Goal**：把 §5.5 / §10.4.4 Fig 15 的 "缩短 isolation gap = mitigation hint" 升级为
+**algorithmic intervention**——在 sequential traffic 中**插入 replay 段**，看
+forgetting drop 是否减小。
+
+**控制变量**：
+- Target = **Qwen3-4B**（与 Phase 6 sequential 81622 直接 1-to-1 控制变量；Llama
+  cross-target 留作 future work，paper §5.7 写"在 Qwen 上证明 mitigation works"）
+- seed = 42（同 Phase 6 sequential 81622）
+- PER_SEGMENT = 24K（同）
+- byte-identical round1+round2 prompt jsonl（不重新 build segments，复用 Phase 3）
+- random init draft（unset DRAFT_MODEL，同 Phase 6 sequential）
+- save_interval = 500（同）
+- TRAFFIC_SEQ：在 sequential 10 段基础上**插入 5 mini-replay 段**
+
+**Schedule**（15 段，比 sequential 多 5 个 mini-replay slots）：
+
+```
+TRAFFIC_SEQ:
+  round1/math
+  round1/replay_after_math       ← NEW (400 reqs random-shuffled from math[48K:50K] held-out)
+  round1/code
+  round1/replay_after_code       ← NEW (800 reqs: 400 each from math[48K:50K] + code[48K:50K], shuffled)
+  round1/commonsense
+  round1/replay_after_commonsense ← NEW (1200 reqs: 400 each from math/code/cs[48K:50K])
+  round1/finance
+  round1/replay_after_finance     ← NEW (1600: 400 each from math/code/cs/fin[48K:50K])
+  round1/chat
+  round1/replay_after_chat        ← NEW (2000: 400 each from all 5 domains[48K:50K])
+  round2/math
+  round2/code
+  round2/commonsense
+  round2/finance
+  round2/chat
+```
+
+总 reqs = 10×24K + (400+800+1200+1600+2000) = **246K**（vs sequential 240K，+2.5%）
+
+**Replay 段内容关键约束**：
+1. **Source = [48K:50K] held-out buffer**（与任何 round1/round2 segment 不重合，零 contamination）
+2. **Internal shuffle = SHA-deterministic random mix**（同 build_traffic_segments.py 的 shuffle key，但单独的 `aurora-demo1-replay-shuffle-v1-<unique-key>`）—— **paper claim：replay 段内 prompts 是 random-mixed 不按 domain 排序**，否则就退化为另一个 sequential mini-run
+
+### §11.2 执行步骤（按顺序 strict）
+
+**Step 1: 写 build_replay_segments.py**（复用 build_traffic_segments.py 模板）
+- 读取 `cache/dataset/onlinesd_<domain>_50k_with_resp.jsonl` 的 [48K:50K] held-out
+- 每个 prior domain 抽 400 reqs（shuffled deterministically per replay_after_X with separate SHA key）
+- 写到 `cache/dataset/aurora_segments_replay/round1/{math,code,cs,fin,chat,replay_after_X}.jsonl`
+- 注意：round1 中的 5 base domain 段直接复用 `aurora_segments/round1/*.jsonl`（不重 build），仅 replay_after_X 是新生成
+
+**Step 2: 写 run_aurora_replay.sh** sbatch wrapper
+- 复制 `run_aurora_sequential.sh` 模板
+- TRAFFIC_SEQ 改为 §11.1 的 15 段版
+- `AURORA_SEGMENTS_DIR=$REPO_ROOT/cache/dataset/aurora_segments_replay`
+- target 显式 unset Llama（默认走 qwen3-4b case）
+- RUN_NAME=phase8_replay_seed42
+
+**Step 3: 验证 segments 干净**
+
+```bash
+# 跑完 build_replay_segments.py 后 sanity check
+python tools/build_replay_segments.py --verify-only
+# 应输出：5 base + 5 replay = 10 jsonl 文件，各 lines 数符合预期，shuffle key SHA verified
+```
+
+**Step 4: sbatch + 监控**
+
+```bash
+ssh gpupcy2 "cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge && \
+  REPO=/data/home/chuyi2024/rw/speculative-decoding/SpecForge && \
+  nohup bash \$REPO/experiments/Aurora-demo1/tools/auto_resubmit.sh \
+    \$REPO/experiments/Aurora-demo1/run_aurora_replay.sh full 42 \
+    > /tmp/auto_resubmit_phase8_replay.log 2>&1 &
+  disown"
+```
+
+**首 2h 频繁监控**（user 要求）：每 15-20min wake，确认 segments 切换都 clean、
+trainer step counter 累积单调（防 §10.5 bug 6/8 重现）、auto_resubmit force_archive
+默认正确。
+
+### §11.3 Walltime 估计
+
+| 阶段 | 估计 |
+|---|---|
+| build_replay_segments.py（CPU only）| ~5 min |
+| sbatch wait + startup | ~3 min |
+| 训练 246K reqs Qwen3-4B（base 9.58h × 1.025）| **~10h** |
+| DCP→HF convert（~50 ckpts）| ~30 min |
+| Live-AL + replay_drop_comparison analysis | ~10 min |
+| **总计** | **~11h** end-to-end |
+
+5/25 deadline 还充裕。
+
+### §11.4 关键 metric（paper §5.7 核心 Table）
+
+> **Source**: `analysis/replay_drop_comparison.py --replay-csv results/phase8_replay_seed42/al_segment_bins.csv --sequential-csv results/sequential_seed42/al_segment_bins.csv`（NEW 脚本，Phase 8 写）
+
+R1 末段 → R2 起段 各 domain AL drop 对比：
+
+| domain | sequential drop (Phase 6 81622) | replay drop (Phase 8) | mitigation Δ | mitigation % |
+|---|---:|---:|---:|---:|
+| math | +0.66 | TBD | TBD | TBD |
+| code | +0.39 | TBD | TBD | TBD |
+| commonsense | +0.32 | TBD | TBD | TBD |
+| finance | +0.16 | TBD | TBD | TBD |
+| chat | +0.05 | TBD | TBD | TBD |
+| **mean** | **+0.32** | **TBD** | **TBD** | **TBD** |
+
+**Success criterion**：mitigation Δ ≥ 30% on average across 5 domains → paper 写
+"active replay reduces forgetting by X%"，Phase 8 主结论。
+
+### §11.5 风险与防护（基于 Phase 6/7 lessons）
+
+| 风险 | 来源 | 防护（已在 AGENTS §0.5.5-§0.5.10）|
+|---|---|---|
+| SGLang segment-switch race | Phase 6/7 都见 | auto_resubmit 默认 `force_archive`（不 RESUME，避 §10.5 bug 6 ckpt 偏移）|
+| trainer log append 污染 tsv | Phase 7 §10.5 bug 8 | run_tag = `phase8_replay_seed42`（首次使用，log 文件全新）|
+| archived dir 被 bench glob 误匹配 | §10.5 bug 7 | Phase 8 暂无 archive 风险（只 1 个 run），但 sbatch 前 verify CKPT_ROOT 干净 |
+| 节点维护 / 抢占 | gpuh2001 5/6 出现过 drng | 提前 `bash gpustat.sh` check；多节点 backup |
+| 跑过半发现 replay segment 设计有问题 | 设计阶段未发现 | Step 3 `--verify-only` sanity 必须通过；首 2h 频繁监控早发现 |
+
+### §11.6 完成后整理（Phase 8 wrap-up）
+
+1. README §11.X：填 Job log + bug fix table + final metric 表
+2. Outline §5.7：新 section "Active replay mitigation" + Fig 28 (replay vs sequential
+   per-domain drop bar plot)
+3. Appendix A：Fig 28-30
+4. AGENTS.md §0.1：update to "Phase 8 done"
+5. 本地 ↔ 服务器双向同步 verify
+6. 进入 paper 写作阶段（5/8 后）

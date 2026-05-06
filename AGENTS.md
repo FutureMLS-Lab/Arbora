@@ -25,6 +25,7 @@
   - **Phase 7 cross-target ✅**（Llama-3.1-8B sequential + codetwice + 4round 18/20 partial + 4 bench wave，跨 target reproduction 写入 Outline §5.6）
 - **当前 branch**：`claude/phase7-llama-replay`（Phase 7 wrap-up，sync 完后即结束）。即将 fork **`claude/phase8-replay-mitigation`** 跑 replay shape (RQ3 algorithmic mitigation)，新 session。
 - **Phase 7 lesson catalog**：9 个 bugs 全 fixed，所有 server / SLURM / bash arith / port collision / RESUME 教训 入 §0.5.5–§0.5.10
+- **Phase 8 启动入口**：新 session 进来读 `experiments/Aurora-demo1/README.md` **§11**（含 §11.0 启动 checklist、§11.1 实验设计、§11.2 执行步骤、§11.4 关键 metric、§11.5 风险防护）。**所有计划已写入 §11 本身，无需另外 plan 文件**。
 - **不要做**：动训练 pipeline 核心逻辑（`specforge/core/`、`scripts/train_eagle3.py`、`_run_aurora_core.sh`）——已冻结，cross-seed + cross-target reproducibility 都靠它们没改。**收尾期不接受"顺便重构"**。
 
 > 本项目 "Aurora" 一词在仓库各处出现时一律指 `togethercomputer/aurora`（online speculator training framework，arXiv:2602.06932）——即本仓库 `experiments/Aurora-demo1/vendor/aurora/` 的 vendor。
