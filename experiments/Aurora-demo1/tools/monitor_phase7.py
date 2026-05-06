@@ -99,7 +99,13 @@ def slurm_state(job_id: str) -> dict[str, Any]:
             "node": parts[2] if len(parts) > 2 else "",
             "reason": "",
         }
-    return {"source": "none", "state": "NOT_FOUND", "elapsed": "", "node": "", "reason": ""}
+    return {
+        "source": "none",
+        "state": "NOT_FOUND",
+        "elapsed": "",
+        "node": "",
+        "reason": "",
+    }
 
 
 def auto_discover_run_tags() -> list[str]:
@@ -107,16 +113,26 @@ def auto_discover_run_tags() -> list[str]:
     if not RESULTS_DIR.exists():
         return []
     return sorted(
-        [d.name for d in RESULTS_DIR.iterdir()
-         if d.is_dir() and d.name.startswith("phase7_")]
+        [
+            d.name
+            for d in RESULTS_DIR.iterdir()
+            if d.is_dir() and d.name.startswith("phase7_")
+        ]
     )
 
 
 def find_job_id_for_run_tag(run_tag: str) -> str | None:
     """Try to locate the in-flight job id for a given run_tag from squeue."""
     rc, out, _ = run_cmd(
-        ["squeue", "-u", os.environ.get("USER", "chuyi2024"), "-h",
-         "-o", "%i|%j", "--noheader"]
+        [
+            "squeue",
+            "-u",
+            os.environ.get("USER", "chuyi2024"),
+            "-h",
+            "-o",
+            "%i|%j",
+            "--noheader",
+        ]
     )
     if rc != 0:
         return None
@@ -137,8 +153,13 @@ def parse_timeline(run_tag: str) -> dict[str, Any]:
     """Read results/<run_tag>/traffic_timeline.csv segment progress."""
     timeline_csv = RESULTS_DIR / run_tag / "traffic_timeline.csv"
     if not timeline_csv.exists():
-        return {"timeline_exists": False, "segments_done": 0, "segments_total": 0,
-                "last_exit_code": None, "last_segment": None}
+        return {
+            "timeline_exists": False,
+            "segments_done": 0,
+            "segments_total": 0,
+            "last_exit_code": None,
+            "last_segment": None,
+        }
 
     rows: list[dict[str, str]] = []
     with timeline_csv.open() as f:
@@ -149,8 +170,13 @@ def parse_timeline(run_tag: str) -> dict[str, Any]:
             rows.append(r)
 
     if not rows:
-        return {"timeline_exists": True, "segments_done": 0, "segments_total": 0,
-                "last_exit_code": None, "last_segment": None}
+        return {
+            "timeline_exists": True,
+            "segments_done": 0,
+            "segments_total": 0,
+            "last_exit_code": None,
+            "last_segment": None,
+        }
 
     completed = [r for r in rows if str(r.get("exit_code", "")).strip() == "0"]
     last = rows[-1]
@@ -184,12 +210,14 @@ def grep_recent_errors(run_tag: str, lines: int = 200) -> list[dict[str, str]]:
     for pat, label in ERROR_PATTERNS:
         m = re.search(pat, out)
         if m:
-            findings.append({
-                "label": label,
-                "pattern": pat,
-                "snippet": out[max(0, m.start() - 60):m.end() + 60].strip(),
-                "log_file": str(latest.name),
-            })
+            findings.append(
+                {
+                    "label": label,
+                    "pattern": pat,
+                    "snippet": out[max(0, m.start() - 60) : m.end() + 60].strip(),
+                    "log_file": str(latest.name),
+                }
+            )
     return findings
 
 
@@ -204,13 +232,22 @@ def status_for_run(run_tag: str, job_id: str | None) -> dict[str, Any]:
     # Classify alert state.
     alert = False
     alert_reason = ""
-    if slurm.get("state") in {"FAILED", "TIMEOUT", "OUT_OF_MEMORY", "NODE_FAIL", "BOOT_FAIL"}:
+    if slurm.get("state") in {
+        "FAILED",
+        "TIMEOUT",
+        "OUT_OF_MEMORY",
+        "NODE_FAIL",
+        "BOOT_FAIL",
+    }:
         alert = True
         alert_reason = f"slurm_state={slurm['state']}"
     elif errors:
         alert = True
         alert_reason = f"log_errors={','.join(e['label'] for e in errors)}"
-    elif timeline.get("last_exit_code") and str(timeline["last_exit_code"]) not in {"0", "start"}:
+    elif timeline.get("last_exit_code") and str(timeline["last_exit_code"]) not in {
+        "0",
+        "start",
+    }:
         alert = True
         alert_reason = f"last_seg_exit={timeline['last_exit_code']}"
 
@@ -229,10 +266,14 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--job-ids", help="Comma-separated SLURM job IDs to query.")
     ap.add_argument("--run-tags", help="Comma-separated run_tag dirs to inspect.")
-    ap.add_argument("--auto", action="store_true",
-                    help="Auto-discover all phase7_* run_tags under results/.")
-    ap.add_argument("--pretty", action="store_true",
-                    help="Pretty-print JSON with indent=2.")
+    ap.add_argument(
+        "--auto",
+        action="store_true",
+        help="Auto-discover all phase7_* run_tags under results/.",
+    )
+    ap.add_argument(
+        "--pretty", action="store_true", help="Pretty-print JSON with indent=2."
+    )
     args = ap.parse_args()
 
     if not (args.job_ids or args.run_tags or args.auto):
