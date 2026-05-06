@@ -112,11 +112,15 @@ for run_dir in "$CKPT_ROOT"/phase7_llama_4round_seed*; do
         [[ -d "$iter_dir" && -f "$iter_dir/hf/config.json" ]] || continue
         iter_name=$(basename "$iter_dir")
         # Apply iter range filter if set.
+        # Bash treats "0028001" as octal (leading zero), but "8" is invalid in
+        # octal → bash silently returns false → filter no-ops. Use 10#$N to
+        # force base 10. Phase 7 bug 9 hit this on 86910 (discovered 1120
+        # cells instead of 560).
         if [[ -n "$FILTER_ITER_MIN" || -n "$FILTER_ITER_MAX" ]]; then
             inum=$(iter_num "$iter_name")
             [[ -z "$inum" ]] && continue  # not iter_<N>; skip
-            [[ -n "$FILTER_ITER_MIN" && "$inum" -lt "$FILTER_ITER_MIN" ]] && continue
-            [[ -n "$FILTER_ITER_MAX" && "$inum" -gt "$FILTER_ITER_MAX" ]] && continue
+            [[ -n "$FILTER_ITER_MIN" && $((10#$inum)) -lt $((10#$FILTER_ITER_MIN)) ]] && continue
+            [[ -n "$FILTER_ITER_MAX" && $((10#$inum)) -gt $((10#$FILTER_ITER_MAX)) ]] && continue
         fi
         for eval_d in "${EVAL_DOMAINS[@]}"; do
             for rep in 1 2; do
