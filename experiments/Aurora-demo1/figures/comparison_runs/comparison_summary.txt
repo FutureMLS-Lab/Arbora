@@ -49,7 +49,7 @@
   R1 mean: 2.135,  R2 mean: 2.392,  ΔR2-R1 mean: +0.256
 
 --- shuffled_seed43 ---
-  trainer steps: 47301
+  trainer steps: 29422
   wall time: 10.25h
   end-of-segment AL:
     round1/math              : 1.541
