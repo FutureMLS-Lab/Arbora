@@ -313,7 +313,7 @@ def plot_drop_3way(run_data, out_path):
     _plot_trajectory_with_markers(ax_traj, run_specs, run_data)
     _plot_bar_only(ax_bar, run_data)
 
-    fig.suptitle("Phase 8 RQ3 mitigation: replay reduces R1→R2 forgetting drop on Qwen3-4B\n"
+    fig.suptitle("Qwen3-4B replay-shape mitigation: replay reduces R1→R2 forgetting drop\n"
                  "Left = live-AL trajectory with markers at (end_R1, start_R2);  "
                  "Right = drop = ▼ − ▲ per domain per variant",
                  fontsize=12, fontweight="bold", y=1.02)
