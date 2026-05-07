@@ -931,14 +931,16 @@ ranked by accept-probability lift (= GPU-time cost vs paper accept ROI):
 
 ### 5.8.1 Action items confirmed (in priority order)
 
-| # | Item | Cost | Lift | Status |
+| # | Item | Cost | Lift | Status (2026-05-08) |
 |---|---|---|---|---|
-| **1** | **Per-layer forgetting analysis** (NEW) | 3-5 days | +++ | planned (§5.8.2) |
-| **2** | **Wall-clock / tokens-per-sec table** (NEW) | 2-3 days | ++ | planned (§5.8.3) |
-| **3** | **Aurora engineering ablation** (per-step / 8-step accumulate / +KL reg) | 1 week GPU | ++ | planned (§5.8.4) |
-| **4** | **§3 CL theory anchoring** (Mirzadeh / Doan + Level-2 toy model) | 1-2 days | + | writing-only (§5.8.5) |
-| **5** | **§1 stress-test framing + production traffic citation** | 0.5-1 day | + | writing-only (§5.8.6) |
-| **6** | **Qwen3-1.7B scaling sanity** (alternative to per-layer if budget tight) | 1-2 weeks GPU | + | conditional (§5.8.7) |
+| **1** | **Per-layer forgetting analysis** (NEW) | 3-5 days | +++ | **✅ DELIVERED** (§5.8.2): attn_k dominance + monotone convergence + 1.50→0.65 trend |
+| **2** | **Wall-clock / tokens-per-sec table** (NEW) | 2-3 days | ++ | **✅ DELIVERED** (§5.8.3): Qwen 4B 19-47% / Llama 8B up to 61% throughput cost |
+| **3** | **Aurora engineering ablation** (per-step / 8-step accumulate / +KL reg) | 1 week GPU | ++ | 🟡 partial (§5.8.4): Variant B (accumulate=8) sbatch script ready; Variant C (+KL) design doc in `KL_REGULARIZATION_DESIGN.md`, impl pending |
+| **4** | **§3 CL theory anchoring** (Mirzadeh / Doan + Level-2 toy model) | 1-2 days | + | **✅ DELIVERED** (§3.1): Grossberg 1987 / EWC / KD-flat-loss + toy formula |
+| **5** | **§1 stress-test framing + production traffic citation** | 0.5-1 day | + | **✅ DELIVERED** (§1.1, §1.2): contributions framed as measurement-paper triple |
+| **6** | **Qwen3-1.7B scaling sanity** (alternative to per-layer if budget tight) | 1-2 weeks GPU | + | ⏸ unused (per-layer succeeded, this is no longer needed) |
+
+**Status legend**: ✅ = delivered + numbers in Outline; 🟡 = partial (impl ready, GPU pending); ⏸ = on hold.
 
 ### 5.8.2 Per-layer forgetting analysis — DELIVERED 2026-05-08
 
@@ -1079,61 +1081,51 @@ Llama codetwice), extracts mean accept_len + tokens/sec per cell.
 - PNG: `figures/throughput_analysis/throughput_vs_AL_per_domain.png`
   (5-line regression scatter, beautifully linear)
 
-### 5.8.4 Aurora engineering ablation — concrete plan (1 week GPU)
+### 5.8.4 Aurora engineering ablation — partial (Variant B ready, C deferred)
 
 **Hypothesis**: forgetting magnitude survives changes in engineering
 hyperparameters (per-step gradient update vs N-step accumulate; with vs
 without KL regularization to frozen base draft). This kills the
 "engineering artifact" reviewer attack without requiring a second framework.
 
-**Codebase prerequisites** (verified present):
-- `_run_aurora_core.sh` configurable per-step update via `weight_sync_interval`
-- Aurora trainer `eagle3_trainer.py` — adding KL regularizer is ~50 LOC change
-- vendor `qwen3-4b-external-with-draft/draft_config.json` for frozen base
-  draft (used as KL target)
+**Status (2026-05-08)**:
+- ✅ **Variant A control** — Phase 6 codetwice seed=42 already in repo
+  (Fig 15: drop_btw = +0.022, sequential isolation gap=0).
+- ✅ **Variant B sbatch script ready**: `run_aurora_ablate_accumulate.sh`
+  sets `AURORA_EXTRA_OVERRIDES=training.draft_accumulation_steps=8`.
+  Pending 8-GPU slot to launch (gpuh2001/2002 currently full; 89912
+  Phase 7 RESUME also queued).
+- 🟡 **Variant C +KL** — design doc in `KL_REGULARIZATION_DESIGN.md`,
+  trainer-side impl deferred (~1 day work + smoke validation). Variant B
+  results will inform whether C is needed for the engineering-artifact
+  defense; if B already shows drop within ±50% of A, C is bonus rather
+  than required.
 
-**Implementation plan**:
+**Variant table**:
 
-1. **Three variants**, all on Qwen 4B codetwice (1 setting only — codetwice
-   gives the cleanest small-isolation reference):
-   | Variant | Engineering change | Expected drop magnitude |
-   |---|---|---|
-   | A (control) | per-step + no KL = current Phase 6 | +0.022 (Fig 15 baseline) |
-   | B | gradient_accumulation_steps=8 → effective per-batch update = 8 micro-batches | hypothesis: drop similar (engineering doesn't matter) |
-   | C | per-step + KL(draft ‖ frozen_base_draft) at λ=0.01 | hypothesis: drop reduced (KL anchors away from forgetting) |
+| Variant | Engineering change | Status | Expected drop |
+|---|---|---|---|
+| A (control) | per-step, no KL = Phase 6 codetwice baseline | ✅ in repo | +0.022 (Fig 15) |
+| B | `draft_accumulation_steps=8` (effective per-batch update across 8 micro-batches) | ✅ sbatch script ready, pending GPU | hypothesis: drop similar (±50%) → confirms engineering insensitivity |
+| C | per-step + KL(draft ‖ frozen_init_draft) at λ=0.01 | 🟡 design only, impl ~1 day | hypothesis: drop reduced if KL anchors away from forgetting |
 
-2. **NEW wrapper scripts**:
-   - `run_aurora_ablate_accumulate.sh` (variant B): adds
-     `--gradient-accumulation-steps=8` to training args
-   - `run_aurora_ablate_kl.sh` (variant C): adds KL loss term in trainer
+**Walltime estimate** (Variant B): codetwice 6 segs × ~50min/seg = ~5-6h
+on Qwen 4B. accumulation_steps=8 doesn't slow training itself — only
+optimizer.step() frequency is reduced 8×. Single sbatch job.
 
-3. **Trainer-side change** (variant C, ~1 day implementation):
-   ```python
-   # In eagle3_trainer.py:
-   # Compute KL between current draft logits and frozen_base_draft logits
-   # Add λ × KL(p_current ‖ p_frozen) to loss
-   # Frozen base draft = scratch_draft_model checkpoint at step 0
-   ```
+**Result interpretation matrix** (when B completes):
+- If B drop within ±50% of A: forgetting is robust to update granularity →
+  engineering-artifact attack defended without C.
+- If B differs from A by >100%: gradient accumulation matters — limits
+  generalizability claim. Then need C to disambiguate.
 
-4. **GPU budget**: 3 sbatch jobs × ~3.5h Qwen 4B codetwice = ~11h GPU.
-   Plus validation: re-run baseline codetwice with same engineering settings
-   to confirm reproduction = ~3.5h. Total ~15h GPU.
-
-5. **Result interpretation matrix**:
-   - If A/B/C all show drop ≥0.020: forgetting is **NOT** engineering
-     artifact — robust to gradient accumulation and KL regularization
-   - If C reduces drop to ≤0.005: KL regularization is a viable mitigation
-     (potential RQ3 contribution, paper §5.7.5)
-   - If B differs from A: engineering choice DOES matter — limits
-     generalizability of finding
-
-**Risks**:
-- (medium) Trainer-side KL impl bug → run reports "0.022 drop" not because
-  KL works but because some unrelated bug breaks training. Mitigation:
-  validate KL impl on a 1K-req smoke run first; verify training loss curve
-  is sensible before full bench.
-- (low) gradient_accumulation_steps may already be supported by
-  SpecForge/Aurora; need to verify before committing.
+**Launch protocol**:
+```bash
+# When 8-GPU slot opens (or after 89912 Phase 7 RESUME completes):
+sbatch experiments/Aurora-demo1/run_aurora_ablate_accumulate.sh full 42
+# Compare resulting Fig 15-style drop against phase6_codetwice_seed42
+# baseline of +0.022.
+```
 
 ### 5.8.5 §3 CL theory anchoring — concrete writing plan (1-2 days)
 
@@ -1215,14 +1207,27 @@ result by 2026-05-12 (5-day deadline from today).
 - **OSD second framework reproduction** — REJECTED in favor of Aurora
   internal engineering ablation (cheaper, more targeted attack defense).
 
-### 5.8.9 Estimated accept-probability impact
+### 5.8.9 Estimated accept-probability impact (updated 2026-05-08)
 
-- **Current state** (Phase 6/7/8 done): main 30%, Findings 50%
-- **+ §5.8.2 (per-layer) + §5.8.3 (throughput) + §5.8.5 (theory) + §5.8.6 (framing)**:
-  main 50-55%, Findings 70%
-- **+ §5.8.4 (engineering ablation)** in addition: main 60-70%, Findings 80%
-- **Total GPU budget for full action list**: ~25h for engineering ablation +
-  ~30min for per-layer DCP→HF, ≈ 1.5 weeks elapsed time
+| Milestone | Status | Cumulative main % | Cumulative Findings % |
+|---|---|---|---|
+| Phase 6/7/8 done (baseline) | ✅ | 30 | 50 |
+| + §5.8.5 (theory anchoring) | ✅ DELIVERED | 35 | 55 |
+| + §5.8.6 (stress-test framing) | ✅ DELIVERED | 40 | 60 |
+| + §5.8.2 (per-layer forgetting) | ✅ DELIVERED | 50 | 70 |
+| + §5.8.3 (throughput cost table) | ✅ DELIVERED | **55-60** | **75** |
+| + §5.8.4 Variant B (accumulate) | 🟡 sbatch ready, queued | 60-65 | 78 |
+| + §5.8.4 Variant C (+KL) | 🟡 design only | 65-70 | 80 |
+
+**Current state**: 4/6 action items DELIVERED → estimated main acceptance
+**55-60%**, Findings **75%**.
+
+**Remaining GPU budget**:
+- Variant B sbatch ~5-6h (Qwen 4B codetwice). One run.
+- Variant C +KL (if pursued) ~1 day impl + 5-6h sbatch.
+- 89912 Phase 7 RESUME (R4 chat completion) ~2-3h when slot opens.
+- All blocked on 8-GPU slot at gpuh2001/2002 (currently full with other
+  users).
 
 ---
 
