@@ -1,0 +1,16 @@
+run,domain,n_cells,peak_iter,peak_AL,peak_tok_per_sec,trough_iter,trough_AL,trough_tok_per_sec,cost_pct
+phase6_4round_codereuse_seed42,chat,240,60001,2.661,411.6,501,1.301,198.8,51.7
+phase6_4round_codereuse_seed42,code,240,50501,2.902,446.1,501,1.494,230.8,48.3
+phase6_4round_codereuse_seed42,commonsense,240,53501,2.603,402.7,501,1.372,211.2,47.5
+phase6_4round_codereuse_seed42,finance,240,57001,2.644,409.4,501,1.346,207.7,49.3
+phase6_4round_codereuse_seed42,math,240,48001,4.074,621.3,501,2.794,423.9,31.8
+phase6_codetwice_seed42,chat,72,18001,2.507,385.7,501,1.313,204.5,47.0
+phase6_codetwice_seed42,code,72,9001,2.619,400.9,501,1.508,230.1,42.6
+phase6_codetwice_seed42,commonsense,72,18001,2.368,365.2,501,1.377,212.2,41.9
+phase6_codetwice_seed42,finance,72,15001,2.454,379.9,501,1.353,209.5,44.9
+phase6_codetwice_seed42,math,72,3001,3.433,528.5,501,2.769,426.6,19.3
+phase7_llama_codetwice_seed42,chat,72,18001,2.617,312.4,501,1.166,140.7,54.9
+phase7_llama_codetwice_seed42,code,72,9001,3.122,367.6,501,1.181,142.1,61.3
+phase7_llama_codetwice_seed42,commonsense,72,18001,2.514,300.0,501,1.191,142.6,52.5
+phase7_llama_codetwice_seed42,finance,72,15001,2.680,321.9,501,1.172,141.6,56.0
+phase7_llama_codetwice_seed42,math,72,16001,2.975,351.1,501,1.982,235.5,32.9
