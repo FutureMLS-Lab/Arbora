@@ -218,6 +218,39 @@ Cursor 里跑 Claude CLI 时，**`Ctrl+V` 不会粘贴文本**——Claude 把 `
 是 `force_archive`。如修了过去几个月没在用的 bug 6 trainer-side fix（保留 step
 counter），可改回 `resume` 默认。
 
+#### 2026-05-08 update — bug 10 SEVERE：RESUME 不仅 step 对不齐，连 ckpt 权重也丢
+
+89912 Phase 7 RESUME (RESUME_FROM_TIMELINE=1) 试图补完 phase7_llama_4round_seed42
+seg 18-19 (R4 finance + chat)。RESUME wrapper 正确 skip 了 seg 0-17，但 trainer
+**没有加载 latest_checkpointed_iteration.txt 指向的 iter_56001 ckpt**，从
+random init 重新训练 12000 步。
+
+观察到的 trainer 行为（acc_len_per_step.tsv RESUME 部分）：
+- step 1: loss=10.472, acc=0.000, acc_len=0.00 ← 明显 random init
+- step 100: loss=5.77, acc=0.23
+- step 1000: loss=3.19, acc=0.43
+- step 6000 (seg 19 末): loss=1.62, acc=0.636, acc_len=1.76 ← 远低于 86046 seg 17 末的 ~2.5
+
+而且 trainer 把 iter_501 至 iter_6001 写到了 checkpoints/ 下 — **直接 overwrite
+原 86046 的 iter_501-6001（segs 0-2 早期训练 ckpt）**，造成不可恢复的破坏。
+
+**Bug 10 cleanup 协议**（如果 RESUME 已经误投）：
+1. `scancel <jobid>` 立即停掉
+2. **删除被 overwrite 的 iter dirs**（mtime 是 RESUME 启动后的）
+3. 把 `latest_checkpointed_iteration.txt` 改回 RESUME 之前最后一个安全 iter
+4. **截断 acc_len_per_step.tsv** 在 RESUME 第一次 "Training: 1step" 出现的行之前
+5. **删除 traffic_timeline.csv 里 RESUME 写的 exit=0 行**（保留原 86046 的 exit=1 历史行作为审计记录）
+6. 不要再用 RESUME_FROM_TIMELINE=1，改用 force_archive 全跑
+
+**根因（推测）**：aurora trainer `init_model()` 末尾的 `checkpoint.load(self)` 应该
+读 `latest_checkpointed_iteration.txt` 然后加载对应 iter dir 的 DCP shards。但
+某种条件（FSDP world_size 不匹配？optimizer state shape 不一致？）导致 silent fail
+退到 random init，没有报错日志。**未深入调查 — 直接禁用 RESUME 即可**。
+
+**Phase 8+ 强制约定**：除非你已经在测试环境验证 trainer 真的能从 ckpt 续训
+（acc_len_per_step.tsv 重启后 step 1 的 acc_len 应该 ≥ 末次 ckpt 的 acc_len），
+**永远不要用 RESUME_FROM_TIMELINE=1**。partial run 一律 force_archive 全跑。
+
 ### §0.5.6 长跑前必清 archived ckpt/results dirs  *[REUSABLE]*
 
 Phase 7 §10.5 bug 7 教训：bench script 的 ckpt glob `phase7_llama_codetwice_seed*`
