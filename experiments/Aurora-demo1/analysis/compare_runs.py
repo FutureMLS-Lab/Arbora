@@ -78,9 +78,13 @@ def _parse_line_ts(line):
 def find_run_data(run_name, exp_dir=Path("experiments/Aurora-demo1")):
     """Returns (acc_len_source, timeline_csv) or (None, None) if missing.
 
-    Looks for a backup TSV first; if missing, falls back to the trainer log
-    matching the run's actual run_tag (NOT a hardcoded "sequential" prefix —
-    a `shuffled_seed42` run's log lives at `aurora_shuffled_seed42_*.log`).
+    Search priority:
+      1. _FINAL_<timestamp> backup dir tsv (preferred — frozen reproducible)
+      2. Live results/<run>/acc_len_per_step.tsv (Phase 7 lesson: trainer log
+         file is shared across run restarts and accumulates across runs sharing
+         the same run_tag, so post-truncated tsv is the canonical source for
+         single-run analysis. See README §10.5 bug 8.)
+      3. Trainer log file (last fallback)
     """
     backups = sorted((exp_dir / "results").glob(f"{run_name}_FINAL_*"))
     if backups:
@@ -93,6 +97,10 @@ def find_run_data(run_name, exp_dir=Path("experiments/Aurora-demo1")):
     tl_live = live / "traffic_timeline.csv"
     if not tl_live.exists():
         return None, None
+    # Prefer live tsv if present — it's the canonical truncated/curated source.
+    tsv_live = live / "acc_len_per_step.tsv"
+    if tsv_live.exists():
+        return tsv_live, tl_live
     log_pattern = f"aurora_{run_name}_*.log"
     logs = sorted((exp_dir / "logs").glob(log_pattern))
     if logs:
