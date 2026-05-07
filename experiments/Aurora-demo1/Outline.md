@@ -326,12 +326,29 @@ prompt 路径）。每段 24K reqs，~18h GPU walltime。
 
 #### 5.4.1 Live-AL 跨轮 re-entry 跌幅（RQ2 量化）
 
-每个 domain 在每个 cross-round transition (R1→R2, R2→R3, R3→R4) 跌幅
-（pct_1 binning，每段头/尾 1% = 240 reqs）：
+每个 domain 在每个 cross-round transition 跌幅（pct_1 binning，每段头/尾
+1% = 240 reqs）。
 
-> **Source**: `figures/phase6_4round_codereuse_seed42/live_al_round_drops_4round__pct_1.csv` ← `analysis/live_al_round_drops_4round.py --csv results/phase6_4round_codereuse_seed42/al_segment_bins.csv`（也是 paper Table 2）
+> **⚠️ Prompt-set asymmetry across rounds（TRAFFIC_SEQ 设计读法）**：
+> ``phase6_4round_codereuse`` 的 4-round schedule 故意让 **R3 = round1/* 重曝
+> R1 prompts**、**R4 = round2/* 重曝 R2 prompts**（code anchor 4 轮全用同一份
+> round1/code.jsonl）。所以这 3 列**测的不是同一种现象**：
+>
+> | 列 | end-of-prior round | start-of-next round | 测的是什么 |
+> |---|---|---|---|
+> | **ΔR1→R2** | R1 (round1/*) | R2 (round2/*) — fresh prompts | **真 forgetting** |
+> | **ΔR2→R3** | R2 (round2/*) | R3 = R1 prompts 重曝 | **recall on previously-seen R1 prompts**（≠ forgetting） |
+> | **ΔR3→R4** | R3 = R1 prompts | R4 = R2 prompts 重曝 | **recall on previously-seen R2 prompts**（≠ forgetting） |
+>
+> **Paper Table 2 forgetting claim 只能用 ΔR1→R2 列**。ΔR2→R3 / ΔR3→R4 是
+> recall 信号 + cumulative training 的混合，正负值都能出现：Phase 6 Qwen
+> 低 ceiling 看起来都是小正值（"forgetting 普遍"），但 Phase 7 Llama 高 ceiling
+> 在 chat 出现 -0.070（§5.6.3.b），就是 recall + cumulative 把 start-AL 推到
+> 上一轮 end-AL 之上。
 
-| domain | ΔR1→R2 | ΔR2→R3 | ΔR3→R4 |
+> **Source**: `figures/phase6_4round_codereuse_seed42/live_al_round_drops_4round__pct_1.csv` ← `analysis/live_al_round_drops_4round.py --csv results/phase6_4round_codereuse_seed42/al_segment_bins.csv`（也是 paper Table 2 的 ΔR1→R2 列）
+
+| domain | ΔR1→R2 (forgetting) | ΔR2→R3 (recall on R1) | ΔR3→R4 (recall on R2) |
 |---|---:|---:|---:|
 | math | +0.66 | +0.40 | +0.43 |
 | **code (anchor)** | +0.39 | +0.41 | +0.37 |
@@ -339,9 +356,14 @@ prompt 路径）。每段 24K reqs，~18h GPU walltime。
 | finance | +0.16 | +0.18 | +0.22 |
 | chat | +0.05 | +0.09 | +0.06 |
 
-- 5 domain 全部正跌幅 → forgetting 普遍
-- code anchor 跌幅 0.37-0.41 几乎不随轮数变化（4 次 prompts 同一份）
-- 跌幅排序 math > code/cs > fin > chat 跟 domain AL ceiling 成正比
+- **ΔR1→R2** 真 forgetting：math/code/cs/fin/chat 都正，量级跟 domain
+  AL ceiling 成正比（math > code/cs > fin > chat），与 Fig 15 anchor isolation
+  drop 同向
+- code anchor **唯一**列列可比（4 轮 prompts 同一份）：drops 0.37-0.41
+  随轮数几乎不变，对应 §5.4.3 的 saturating start curve
+- non-anchor ΔR2→R3 / ΔR3→R4 由于上面说的 prompt 重曝，**不是 forgetting**，
+  在 Phase 6 Qwen 上正值是因为 4 段非 X domain 训练带来的 forgetting 大于
+  recall + cumulative gain；高 ceiling 模型这个不等式可能反过来（见 §5.6.3.b）
 
 **Fig 11** — 4round 20 段完整 live-AL trajectory。
 
@@ -605,20 +627,42 @@ Fig 15 anchor 用 code segs 仍齐）。
 
 ##### 5.6.3.b Live-AL cross-round drops (paper Table 2-Llama equivalent)
 
+> **⚠️ Read together with §5.4.1 prompt-asymmetry note**：only ΔR1→R2 列
+> measures forgetting (R2 = fresh round2 prompts); ΔR2→R3 列 measures
+> **recall on previously-seen R1 prompts** because TRAFFIC_SEQ design has
+> R3 = round1/* prompts repeated. 高 ceiling 模型在这一列出现负值是
+> recall + cumulative training 把 start-AL 推到上一段 end-AL 之上的预期信号，
+> 不是 noise 也不是 bug。code anchor 是唯一 4 轮同 prompts 的列，所以是
+> **唯一可以 across-rounds 比较的真 forgetting 列**。
+
 > **Source**: `figures/phase7_llama_4round_seed42/live_al_round_drops_4round__pct_1.csv` ← `analysis/live_al_round_drops_4round.py`（pct_1 binning，每段头/尾 1% = 240 reqs avg）
 
-| domain | ΔR1→R2 (Qwen) | ΔR1→R2 (Llama) | ΔR2→R3 (Qwen) | ΔR2→R3 (Llama) |
-|---|---:|---:|---:|---:|
-| math | +0.66 | **+0.737** | +0.40 | **+0.437** |
-| code (anchor) | +0.39 | **+0.824** (2.1× Qwen) | +0.41 | **+0.540** |
-| commonsense | +0.32 | -0.079 (gain) | +0.33 | -0.098 (gain) |
-| finance | +0.16 | **+0.233** | +0.18 | **+0.280** |
-| chat | +0.05 | **+0.063** | +0.09 | **-0.070** (gain) |
+**Forgetting (ΔR1→R2，fresh round2 prompts，可比 Qwen vs Llama)**：
+
+| domain | ΔR1→R2 (Qwen) | ΔR1→R2 (Llama) |
+|---|---:|---:|
+| math | +0.66 | **+0.737** |
+| code (anchor) | +0.39 | **+0.824** (2.1× Qwen) |
+| commonsense | +0.32 | -0.079 |
+| finance | +0.16 | **+0.233** |
+| chat | +0.05 | **+0.063** |
 
 - code anchor: Llama 跨轮 drop 一致大于 Qwen，与 §10.4.4 Fig 15 isolation effect 同向
 - math: Llama 略大于 Qwen（+0.737 vs +0.66）
-- commonsense: Llama 反向（slight gain），可能是 R1 chat seg 末尾 cs-related capability bleed-over，单 seed 噪声
-- finance/chat：86046 没跑到 R4 finance/chat，N=3 round 只能算 ΔR1→R2 + ΔR2→R3（ΔR3→R4 缺，固然 N/A）。但 ΔR1→R2/ΔR2→R3 数据完整：finance Llama drops 比 Qwen 高（+0.233/+0.280 vs +0.16/+0.18），与 code anchor 同向；chat Llama R2→R3 反向 gain (-0.070)，可能是 R1 chat seg 末尾对 R2 chat 仍有正迁移，单 seed 噪声范围
+- commonsense: Llama 反向 (-0.079)，单 seed 噪声 + cs/chat bleed-over，用 seed43 复测可以收紧
+- finance/chat：Llama drops 高于 Qwen（+0.233/+0.063 vs +0.16/+0.05），与 code anchor 同向
+
+**Recall (ΔR2→R3，R3 = R1 prompts 重曝，NOT 直接可比 forgetting)**：
+
+| domain | ΔR2→R3 (Qwen) | ΔR2→R3 (Llama) | 解读 |
+|---|---:|---:|---|
+| math | +0.40 | +0.437 | recall + cumulative < forgetting on 4 段非 math，net 正 drop |
+| code (anchor) | +0.41 | +0.540 | 同上；code 是同 prompts 4 轮，可比 ΔR1→R2 |
+| commonsense | +0.33 | -0.098 | Llama 高 ceiling 让 recall + cumulative > forgetting |
+| finance | +0.18 | +0.280 | 同 math |
+| chat | +0.09 | **-0.070** | **不是 forgetting 反向，是 recall 显形**：R3 chat = R1 chat prompts 重曝，Llama 对 R1 chat 的 recall + 4 段非 chat 训练带来的 cumulative chat capability > end-of-R2 chat AL，所以 start_R3 > end_R2 → 负 drop。Phase 6 Qwen 低 ceiling 时被 4 段非 chat forgetting 盖过，所以是小正 drop；Phase 7 Llama 高 ceiling 让 recall 显形
+
+**ΔR3→R4（recall on R2 prompts）**：86046 18/20 partial run 损失 R4 finance + chat 段，N=3 round 只算 ΔR1→R2 + ΔR2→R3。math/code/cs 三个 ΔR3→R4 数据完整（Fig 12-Llama 中 partial-run 已显示）。
 
 ![Fig 12-Llama: 4round cross-round drops (Llama)](figures/phase7_llama_4round_seed42/live_al_round_drops_4round__pct_1.png)
 

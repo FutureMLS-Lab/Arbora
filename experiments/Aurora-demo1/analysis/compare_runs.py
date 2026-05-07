@@ -284,18 +284,60 @@ def fig_endAL_grouped(runs, out):
 
 
 def fig_trajectories_overlay(runs, out):
+    """Cross-seed trajectory overlay, using mean + min/max envelope per condition.
+
+    Same rationale as fig_trajectories_with_shading: seed42/seed43 lines on
+    the same condition overlap visually, so plotting them as 4 separate
+    lines produces a legend that doesn't match the plot. Group by condition
+    prefix; plot mean + envelope band.
+    """
     fig, ax = plt.subplots(figsize=(15, 5.5))
-    palette = ["#5f9ea0", "#d4a017", "#9b59b6", "#e74c3c"][: len(runs)]
-    for r, color in zip(runs, palette):
+    cond_color = {"sequential": "#c0392b", "shuffled": "#1f77b4"}
+    cond_runs: dict[str, list[dict]] = {"sequential": [], "shuffled": []}
+    other = []
+    for r in runs:
+        if r["name"].startswith("sequential"):
+            cond_runs["sequential"].append(r)
+        elif r["name"].startswith("shuffled"):
+            cond_runs["shuffled"].append(r)
+        else:
+            other.append(r)
+    for cond in ("sequential", "shuffled"):
+        rs = cond_runs[cond]
+        if not rs:
+            continue
+        x_grid = np.linspace(0.0, 1.0, 1000)
+        ys_grid = []
+        for r in rs:
+            sm = smooth(r["acc_lens"], 200)
+            x = np.arange(len(r["acc_lens"])) / r["total_steps"]
+            x_sm = x[len(x) - len(sm):]
+            ys_grid.append(np.interp(x_grid, x_sm, sm))
+        ys_arr = np.vstack(ys_grid)
+        seed_list = ", ".join(sorted(r["name"].split("_")[-1] for r in rs))
+        n_seeds = len(rs)
+        # x-axis here is "fraction of run" (we use normalized 0..1 because
+        # different runs may have different total trainer steps).
+        if n_seeds >= 2:
+            ax.fill_between(x_grid, ys_arr.min(0), ys_arr.max(0),
+                            color=cond_color[cond], alpha=0.18,
+                            zorder=3, linewidth=0)
+            label = f"{cond}  (mean of {n_seeds} seeds: {seed_list}; band = min–max)"
+        else:
+            label = f"{cond}  ({seed_list})"
+        ax.plot(x_grid, ys_arr.mean(0), color=cond_color[cond],
+                linewidth=2.2, alpha=0.95, label=label, zorder=5)
+    for r in other:
         sm = smooth(r["acc_lens"], 200)
-        x = np.arange(len(r["acc_lens"]))
-        x_sm = x[len(x) - len(sm) :]
-        ax.plot(x_sm, sm, color=color, linewidth=2.0, label=r["name"], alpha=0.9)
-    ax.set_xlabel("Trainer step")
+        x = np.arange(len(r["acc_lens"])) / r["total_steps"]
+        x_sm = x[len(x) - len(sm):]
+        ax.plot(x_sm, sm, color="#444444", linestyle=":",
+                linewidth=1.8, alpha=0.8, label=r["name"], zorder=4)
+    ax.set_xlabel("Normalized trainer-step progress (0 = run start, 1 = run end)")
     ax.set_ylabel("Smoothed acc_len (window=200)")
-    ax.set_title("Learning Trajectory Comparison")
+    ax.set_title("Learning Trajectory Comparison  (cross-seed mean ± envelope)")
     ax.legend(loc="upper left")
-    ax.axhline(y=1.0, color="#c0392b", linestyle="--", alpha=0.5)
+    ax.axhline(y=1.0, color="#888888", linestyle="--", alpha=0.5)
     plt.savefig(out / "02_trajectories_overlay.png")
     plt.close()
 
@@ -374,45 +416,63 @@ def fig_trajectories_with_shading(runs, out):
             zorder=10,
         )
 
-    # Both runs' smoothed trajectories on normalized x
-    palette = {
-        "sequential_seed42": "#c0392b",  # red
-        "shuffled_seed42": "#1f77b4",  # blue
-        "sequential_seed43": "#e67e22",  # orange (paired with red)
-        "shuffled_seed43": "#16a085",  # teal (paired with blue)
-    }
-    # Cross-seed reproducibility means seed42/43 trajectories are nearly
-    # identical visually. Stagger linewidths + zorder so seed42 (thicker
-    # underneath) shows as a halo behind seed43 (thinner sharp on top).
-    # Without this, top-drawn line completely occludes the one below and
-    # legend appears to lie about plotted lines.
-    style = {
-        "sequential_seed42": {"linestyle": "-", "linewidth": 4.5, "alpha": 0.55, "zorder": 4},
-        "shuffled_seed42": {"linestyle": "-", "linewidth": 4.5, "alpha": 0.55, "zorder": 4},
-        "sequential_seed43": {"linestyle": "--", "linewidth": 1.4, "alpha": 0.95, "zorder": 5},
-        "shuffled_seed43": {"linestyle": "--", "linewidth": 1.4, "alpha": 0.95, "zorder": 5},
-    }
-    # Draw thick seed42 first (under), thin dashed seed43 last (on top).
-    plot_order = ["sequential_seed42", "shuffled_seed42", "sequential_seed43", "shuffled_seed43"]
-    runs_by_name = {r["name"]: r for r in runs}
-    for name in plot_order:
-        r = runs_by_name.get(name)
-        if r is None:
-            continue
-        sm = smooth(r["acc_lens"], 200)
-        x = np.arange(len(r["acc_lens"])) / r["total_steps"]
-        x_sm = x[len(x) - len(sm) :]
-        color = palette.get(name, "#444444")
-        s = style.get(name, {"linestyle": "-", "linewidth": 2.2, "alpha": 0.95, "zorder": 5})
-        ax.plot(x_sm, sm, color=color, label=name, **s)
-    # Also plot any non-canonical-named runs (defensive)
+    # Cross-seed reproducibility means seed42/seed43 trajectories overlap
+    # almost perfectly. Earlier attempt: 4 overlaid lines (one per seed-cond)
+    # with palette + zorder halo — visually collapsed to 2 lines because the
+    # dashed seed43 gaps got filled by the same-color thick seed42 underneath.
+    # The legend claimed 4 entries but the plot only showed 2 distinct lines.
+    #
+    # Honest fix: collapse seeds into mean + min/max envelope per condition.
+    # Plot has exactly 2 lines (sequential, shuffled) + 2 shaded bands
+    # (cross-seed range). Legend matches the plot 1:1. The shaded band's
+    # height directly visualizes cross-seed reproducibility — tight band
+    # = good reproducibility, which is the intended message.
+    cond_color = {"sequential": "#c0392b", "shuffled": "#1f77b4"}
+    # Group runs by condition prefix.
+    cond_runs: dict[str, list[dict]] = {"sequential": [], "shuffled": []}
     for r in runs:
-        if r["name"] not in plot_order:
+        if r["name"].startswith("sequential"):
+            cond_runs["sequential"].append(r)
+        elif r["name"].startswith("shuffled"):
+            cond_runs["shuffled"].append(r)
+    for cond in ("sequential", "shuffled"):
+        rs = cond_runs[cond]
+        if not rs:
+            continue
+        # Resample each run's smoothed trajectory onto a common normalized
+        # x-grid so per-run x-len differences (different total_steps) don't
+        # corrupt the cross-seed mean.
+        x_grid = np.linspace(0.0, 1.0, 1000)
+        ys_grid = []
+        for r in rs:
             sm = smooth(r["acc_lens"], 200)
             x = np.arange(len(r["acc_lens"])) / r["total_steps"]
-            x_sm = x[len(x) - len(sm) :]
+            x_sm = x[len(x) - len(sm):]
+            y_grid = np.interp(x_grid, x_sm, sm)
+            ys_grid.append(y_grid)
+        ys_arr = np.vstack(ys_grid)
+        mean = ys_arr.mean(axis=0)
+        lo = ys_arr.min(axis=0)
+        hi = ys_arr.max(axis=0)
+        seed_list = ", ".join(sorted(r["name"].split("_")[-1] for r in rs))
+        n_seeds = len(rs)
+        if n_seeds >= 2:
+            ax.fill_between(x_grid, lo, hi, color=cond_color[cond],
+                            alpha=0.18, zorder=3, linewidth=0)
+            label = f"{cond}  (mean of {n_seeds} seeds: {seed_list}; band = min–max)"
+        else:
+            label = f"{cond}  ({seed_list})"
+        ax.plot(x_grid, mean, color=cond_color[cond], linewidth=2.4,
+                alpha=0.95, label=label, zorder=5)
+    # Defensive: any non-canonical run (neither sequential nor shuffled)
+    # plotted on its own.
+    for r in runs:
+        if not (r["name"].startswith("sequential") or r["name"].startswith("shuffled")):
+            sm = smooth(r["acc_lens"], 200)
+            x = np.arange(len(r["acc_lens"])) / r["total_steps"]
+            x_sm = x[len(x) - len(sm):]
             ax.plot(x_sm, sm, color="#444444", linestyle=":",
-                    linewidth=1.8, alpha=0.8, label=r["name"], zorder=3)
+                    linewidth=1.8, alpha=0.8, label=r["name"], zorder=4)
 
     # Domain labels at top (only sequential's pattern is meaningful)
     ymax = max(r["acc_lens"].max() * 1.10 for r in runs)

@@ -28,15 +28,36 @@ The two binnings answer slightly different questions:
 - **pct_1**: finer-grained (4× fewer steps per bin), useful for
   segment-length-normalised comparisons across runs with different PER_SEG.
 
-Positive drop = the model "forgot" some capability on that domain during the
-4 segments spent on other domains in between (forgetting on the
-**training-prompt** distribution; whether the same drop holds on **unseen**
-prompts is the bench wave's job — see ``forgetting_metrics_4round.py``).
+**CRITICAL — prompt-set asymmetry across rounds (TRAFFIC_SEQ design)**:
 
-The code domain is the anchor — same round1/code.jsonl prompts every round —
-so its drops are pure forgetting on a fixed prompt set; non-anchor domains
-alternate between round1/* and round2/* prompts so their drops conflate
-forgetting with prompt-distribution shift between r1 and r2 subsets.
+The ``phase6_4round_codereuse`` TRAFFIC_SEQ alternates round1/* and round2/*
+prompts on a 4-round schedule, **deliberately**:
+
+    R1 = round1/{math,code,cs,fin,chat}
+    R2 = round2/{math,code,cs,fin,chat}    (fresh prompts vs R1)
+    R3 = round1/{...} repeated             (SAME prompts as R1)
+    R4 = round2/{...} repeated             (SAME prompts as R2)
+
+(Code domain is shared — round1/code.jsonl is anchor: same byte-identical
+prompts every round. Non-anchor domains alternate r1/r2 subsets above.)
+
+Consequence for the 3 drops this script computes:
+
+| transition | end-prior round | start-next round   | semantics                                          |
+|------------|-----------------|--------------------|----------------------------------------------------|
+| ΔR1→R2     | R1 (round1/*)   | R2 (round2/*)      | **TRUE forgetting** — fresh prompts probe retention |
+| ΔR2→R3     | R2 (round2/*)   | R3 = R1 (round1/*) | **RECALL on previously-seen R1 prompts** (not pure forgetting) |
+| ΔR3→R4     | R3 = R1 prompts | R4 = R2 prompts    | **RECALL on previously-seen R2 prompts** (not pure forgetting) |
+
+Phase 6 Qwen low ceiling masked this — small positive drops on R2→R3/R3→R4
+read as "more forgetting after more isolation". Phase 7 Llama high ceiling
+exposes negative drops (e.g., chat ΔR2→R3 = -0.070) because cumulative
+training + recall on already-seen prompts can land *above* end-of-R2 on a
+high-ceiling model. **Negative ΔR2→R3 / ΔR3→R4 is not noise — it's the
+recall signal showing through.**
+
+For paper claims about "forgetting", use ΔR1→R2 only. ΔR2→R3 / ΔR3→R4
+should be labeled as recall, not forgetting.
 
 Output (per binning kind):
 - stdout: 5×3 drop table
@@ -235,7 +256,9 @@ def plot_grouped_bars(
     ax.set_xlabel("domain")
     ax.set_title(
         f"phase6_4round_codereuse: live AL re-entry drops per round transition\n"
-        f"bin_kind = {bin_kind}  (positive = forgetting after 4 segments away)"
+        f"bin_kind = {bin_kind}    "
+        f"ΔR1→R2 = TRUE forgetting (fresh round2 prompts);    "
+        f"ΔR2→R3 / ΔR3→R4 = RECALL on previously-seen R1/R2 prompts"
     )
     ax.legend(loc="upper right", fontsize=10, title="round transition")
     ax.grid(axis="y", linestyle=":", alpha=0.3)
