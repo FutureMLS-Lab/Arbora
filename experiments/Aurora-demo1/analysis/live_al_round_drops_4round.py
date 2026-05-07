@@ -206,62 +206,218 @@ def print_table(drops: dict[str, list[dict]], bin_kind: str) -> None:
         print(" | ".join(parts))
 
 
-def plot_grouped_bars(
-    drops: dict[str, list[dict]], out_path: Path, bin_kind: str
-) -> None:
-    fig, ax = plt.subplots(figsize=(10, 5))
+DOMAIN_COLORS = {
+    "math": "#1f77b4",
+    "code": "#ff7f0e",
+    "commonsense": "#2ca02c",
+    "finance": "#d62728",
+    "chat": "#9467bd",
+}
 
+
+def _draw_bar_panel(ax, drops, bin_kind):
     domains_present = [d for d in DOMAIN_ORDER if d in drops]
     n_dom = len(domains_present)
     n_tr = len(TRANSITIONS)
     bar_w = 0.8 / n_tr
     x = np.arange(n_dom)
-
-    # Phase 7 lesson: some domains may have fewer transitions (partial run).
-    # Skip domains/transitions cleanly without index error.
+    transition_colors = ["#1f77b4", "#ff7f0e", "#2ca02c"]
     for i, label in enumerate(TRANSITIONS):
-        vals = []
-        bar_xs = []
+        vals, bar_xs = [], []
         for di, d in enumerate(domains_present):
             if i < len(drops[d]):
                 vals.append(drops[d][i]["drop"])
                 bar_xs.append(x[di] + (i - (n_tr - 1) / 2.0) * bar_w)
         if not vals:
             continue
-        ax.bar(
-            bar_xs,
-            vals,
-            width=bar_w,
-            label=label,
-            alpha=0.85,
-            edgecolor="white",
-            linewidth=0.7,
-        )
+        ax.bar(bar_xs, vals, width=bar_w, label=label,
+               color=transition_colors[i],
+               alpha=0.88, edgecolor="white", linewidth=0.7)
         for off, v in zip(bar_xs, vals):
-            ax.text(
-                off,
-                v + 0.012 * np.sign(v) + 0.005,
-                f"{v:+.2f}",
-                ha="center",
-                va="bottom" if v >= 0 else "top",
-                fontsize=8,
-                alpha=0.9,
-            )
-
-    unit_label = BIN_KIND_LABELS.get(bin_kind, bin_kind)
+            ax.text(off, v + 0.012 * np.sign(v) + 0.005, f"{v:+.2f}",
+                    ha="center", va="bottom" if v >= 0 else "top",
+                    fontsize=8, alpha=0.9)
     ax.axhline(0, color="black", linewidth=0.5, alpha=0.4)
     ax.set_xticks(x)
-    ax.set_xticklabels(domains_present)
-    ax.set_ylabel(f"AL drop  (end_prior_round − start_next_round)\n[{unit_label}]")
+    ax.set_xticklabels(domains_present, fontsize=10)
+    unit_label = BIN_KIND_LABELS.get(bin_kind, bin_kind)
+    ax.set_ylabel(f"AL drop\n(end_prior − start_next)  [{unit_label}]")
     ax.set_xlabel("domain")
-    ax.set_title(
-        f"phase6_4round_codereuse: live AL re-entry drops per round transition\n"
-        f"bin_kind = {bin_kind}    "
-        f"ΔR1→R2 = TRUE forgetting (fresh round2 prompts);    "
-        f"ΔR2→R3 / ΔR3→R4 = RECALL on previously-seen R1/R2 prompts"
-    )
-    ax.legend(loc="upper right", fontsize=10, title="round transition")
+    ax.set_title("Cross-round re-entry drop per (domain, transition)")
+    ax.legend(loc="upper right", fontsize=9, title="round transition")
     ax.grid(axis="y", linestyle=":", alpha=0.3)
+
+
+def _draw_trajectory_panel(ax, csv_path, bin_kind, drops):
+    """LEFT: live-AL trajectory across all 20 segments, with ▼/▲ markers
+    at the (end_prior, start_next) data points used in the bar panel."""
+    rows = list(csv.DictReader(open(csv_path)))
+    # Order rows per (seg_idx, bin_idx) and pull mean_AL into a flat
+    # trajectory by concatenating per-seg bins in segment order.
+    seg_bins: dict[int, dict[int, dict]] = defaultdict(dict)
+    seg_name: dict[int, str] = {}
+    for r in rows:
+        if r["bin_kind"] != bin_kind:
+            continue
+        s = int(r["seg_idx"])
+        idx = int(r["bin_idx"])
+        seg_bins[s][idx] = r
+        seg_name[s] = r["segment"]
+    seg_idxs = sorted(seg_bins.keys())
+    if not seg_idxs:
+        ax.text(0.5, 0.5, "(no bins)", ha="center", va="center",
+                transform=ax.transAxes)
+        return
+
+    # Build a per-bin x-axis: each segment's bins occupy a step block on the
+    # x-axis. Use cumulative bin count so segments line up sequentially.
+    x_vals = []
+    y_vals = []
+    seg_x_starts = {}
+    seg_x_ends = {}
+    cur_x = 0
+    for s in seg_idxs:
+        bins = seg_bins[s]
+        sorted_idx = sorted(bins.keys())
+        seg_x_starts[s] = cur_x
+        for idx in sorted_idx:
+            mean_al = float(bins[idx]["mean_AL"])
+            if mean_al > 0:  # skip warmup zeros
+                x_vals.append(cur_x)
+                y_vals.append(mean_al)
+            cur_x += 1
+        seg_x_ends[s] = cur_x - 1
+
+    x_arr = np.array(x_vals)
+    y_arr = np.array(y_vals)
+
+    # Domain shading per segment, with R-round darker for higher rounds.
+    total_x = cur_x
+    for s in seg_idxs:
+        segname = seg_name[s]
+        domain = segname.split("/")[-1]
+        x0 = seg_x_starts[s]
+        x1 = seg_x_ends[s]
+        # Round detection: for 4round_codereuse, sequential round# = (s // 5) + 1
+        round_n = (s // 5) + 1
+        alpha = {1: 0.10, 2: 0.18, 3: 0.13, 4: 0.22}.get(round_n, 0.10)
+        ax.axvspan(x0, x1, alpha=alpha,
+                   color=DOMAIN_COLORS.get(domain, "#999"),
+                   zorder=0)
+        # Round divider lines
+        if s > 0 and s % 5 == 0:
+            ax.axvline(x0, color="#1a73e8", linestyle="--",
+                       alpha=0.45, linewidth=1.0, zorder=1)
+            ax.text(x0 + 1, 1.005, f"R{round_n} starts",
+                    color="#1a73e8", fontsize=8.5, fontweight="bold",
+                    va="bottom", transform=ax.get_xaxis_transform(),
+                    zorder=10)
+
+    # Plot trajectory
+    ax.plot(x_arr, y_arr, color="#34495e", linewidth=1.0, alpha=0.85,
+            zorder=4, label="binned mean AL")
+
+    # Markers: for each (domain, transition), mark end_prior (▼) at the
+    # last bin of seg_prior and start_next (▲) at first bin of seg_next.
+    # Reverse-engineer from drops + segment ordering.
+    seg_by_dr: dict[tuple[str, int], int] = {}
+    domain_seq: dict[str, list[int]] = defaultdict(list)
+    for s in seg_idxs:
+        d = seg_name[s].split("/")[-1]
+        if d in DOMAIN_ORDER:
+            domain_seq[d].append(s)
+    for d, segs in domain_seq.items():
+        for r_idx, sg in enumerate(segs):
+            seg_by_dr[(d, r_idx)] = sg
+    for d, rows_d in drops.items():
+        if d not in DOMAIN_ORDER:
+            continue
+        col = DOMAIN_COLORS.get(d, "#444")
+        for ti, row in enumerate(rows_d):
+            sg_prior = seg_by_dr.get((d, ti))
+            sg_next = seg_by_dr.get((d, ti + 1))
+            if sg_prior is None or sg_next is None:
+                continue
+            # Find x of last bin of sg_prior with mean_AL > 0
+            last_bins = sorted(seg_bins[sg_prior].keys())
+            for idx in reversed(last_bins):
+                if float(seg_bins[sg_prior][idx]["mean_AL"]) > 0:
+                    x_end = seg_x_starts[sg_prior] + idx
+                    y_end = float(seg_bins[sg_prior][idx]["mean_AL"])
+                    break
+            else:
+                continue
+            # Find x of first bin of sg_next with mean_AL > 0
+            first_bins = sorted(seg_bins[sg_next].keys())
+            for idx in first_bins:
+                if float(seg_bins[sg_next][idx]["mean_AL"]) > 0:
+                    x_start = seg_x_starts[sg_next] + idx
+                    y_start = float(seg_bins[sg_next][idx]["mean_AL"])
+                    break
+            else:
+                continue
+            ax.plot(x_end, y_end, marker="v", color=col,
+                    markersize=8, markeredgecolor="white",
+                    markeredgewidth=0.8, zorder=8)
+            ax.plot(x_start, y_start, marker="^", color=col,
+                    markersize=8, markeredgecolor="white",
+                    markeredgewidth=0.8, zorder=8)
+
+    # Domain legend (separate from transition legend in bar panel)
+    legend_handles = [
+        plt.Line2D([], [], color=DOMAIN_COLORS[d], marker="s",
+                   markersize=10, linestyle="None", label=d)
+        for d in DOMAIN_ORDER
+    ]
+    legend_handles.append(plt.Line2D([], [], color="#444", marker="v",
+                                     markersize=8, linestyle="None",
+                                     label="end_prior bin"))
+    legend_handles.append(plt.Line2D([], [], color="#444", marker="^",
+                                     markersize=8, linestyle="None",
+                                     label="start_next bin"))
+    ax.legend(handles=legend_handles, loc="lower right",
+              fontsize=8.5, framealpha=0.95, ncol=2)
+
+    ax.set_xlim(0, total_x)
+    if y_arr.size:
+        ax.set_ylim(0, max(y_arr.max() * 1.10, 4.0))
+    ax.set_xlabel(f"bin index across all 20 segments (binning = {bin_kind})")
+    ax.set_ylabel("binned mean acc_len")
+    ax.set_title("Live-AL trajectory  "
+                 "(▼ = end_prior_round data point;  ▲ = start_next_round data point;  drop = ▼ − ▲)")
+    ax.grid(True, linestyle=":", alpha=0.3)
+
+
+def plot_grouped_bars(
+    drops: dict[str, list[dict]], out_path: Path, bin_kind: str,
+    csv_path: Path | None = None
+) -> None:
+    """Combined trajectory + bar layout per user-requested 2026-05-07
+    convention: LEFT = full live-AL trajectory across all 20 segments
+    with markers at the end_prior_round and start_next_round bins (the
+    data points feeding the bar drops); RIGHT = grouped bar chart of
+    cross-round transition drops per domain.
+
+    Same domain color across both panels (markers on left ↔ bars on right
+    inherit the same scheme). Falls back to bar-only if csv_path is None."""
+    if csv_path is not None and csv_path.exists():
+        fig = plt.figure(figsize=(20, 6.0))
+        gs = fig.add_gridspec(1, 2, width_ratios=[2.4, 1.0], wspace=0.18)
+        ax_traj = fig.add_subplot(gs[0])
+        ax_bar = fig.add_subplot(gs[1])
+        _draw_trajectory_panel(ax_traj, csv_path, bin_kind, drops)
+        _draw_bar_panel(ax_bar, drops, bin_kind)
+        run_tag = csv_path.parent.name
+        fig.suptitle(
+            f"{run_tag}: live-AL cross-round drops with trajectory companion\n"
+            f"bin_kind = {bin_kind}    "
+            f"ΔR1→R2 = forgetting on fresh round2 prompts;    "
+            f"ΔR2→R3 / ΔR3→R4 = recall on previously-seen R1/R2 prompts (same prompts re-exposed)",
+            fontsize=11, fontweight="bold", y=1.03,
+        )
+    else:
+        fig, ax_bar = plt.subplots(figsize=(10, 5))
+        _draw_bar_panel(ax_bar, drops, bin_kind)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     plt.savefig(out_path, bbox_inches="tight", dpi=150)
@@ -317,6 +473,7 @@ def main() -> int:
             drops,
             args.out_prefix.with_name(args.out_prefix.name + suffix + ".png"),
             bin_kind,
+            csv_path=args.csv,
         )
         n_ok += 1
 
