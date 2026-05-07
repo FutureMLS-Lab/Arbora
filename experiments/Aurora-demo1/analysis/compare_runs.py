@@ -381,19 +381,38 @@ def fig_trajectories_with_shading(runs, out):
         "sequential_seed43": "#e67e22",  # orange (paired with red)
         "shuffled_seed43": "#16a085",  # teal (paired with blue)
     }
+    # Cross-seed reproducibility means seed42/43 trajectories are nearly
+    # identical visually. Stagger linewidths + zorder so seed42 (thicker
+    # underneath) shows as a halo behind seed43 (thinner sharp on top).
+    # Without this, top-drawn line completely occludes the one below and
+    # legend appears to lie about plotted lines.
     style = {
-        "sequential_seed42": {"linestyle": "-", "linewidth": 2.2, "alpha": 0.95},
-        "shuffled_seed42": {"linestyle": "-", "linewidth": 2.2, "alpha": 0.95},
-        "sequential_seed43": {"linestyle": "--", "linewidth": 1.8, "alpha": 0.85},
-        "shuffled_seed43": {"linestyle": "--", "linewidth": 1.8, "alpha": 0.85},
+        "sequential_seed42": {"linestyle": "-", "linewidth": 4.5, "alpha": 0.55, "zorder": 4},
+        "shuffled_seed42": {"linestyle": "-", "linewidth": 4.5, "alpha": 0.55, "zorder": 4},
+        "sequential_seed43": {"linestyle": "--", "linewidth": 1.4, "alpha": 0.95, "zorder": 5},
+        "shuffled_seed43": {"linestyle": "--", "linewidth": 1.4, "alpha": 0.95, "zorder": 5},
     }
-    for r in runs:
+    # Draw thick seed42 first (under), thin dashed seed43 last (on top).
+    plot_order = ["sequential_seed42", "shuffled_seed42", "sequential_seed43", "shuffled_seed43"]
+    runs_by_name = {r["name"]: r for r in runs}
+    for name in plot_order:
+        r = runs_by_name.get(name)
+        if r is None:
+            continue
         sm = smooth(r["acc_lens"], 200)
         x = np.arange(len(r["acc_lens"])) / r["total_steps"]
         x_sm = x[len(x) - len(sm) :]
-        color = palette.get(r["name"], "#444444")
-        s = style.get(r["name"], {"linestyle": "-", "linewidth": 2.2, "alpha": 0.95})
-        ax.plot(x_sm, sm, color=color, label=r["name"], zorder=5, **s)
+        color = palette.get(name, "#444444")
+        s = style.get(name, {"linestyle": "-", "linewidth": 2.2, "alpha": 0.95, "zorder": 5})
+        ax.plot(x_sm, sm, color=color, label=name, **s)
+    # Also plot any non-canonical-named runs (defensive)
+    for r in runs:
+        if r["name"] not in plot_order:
+            sm = smooth(r["acc_lens"], 200)
+            x = np.arange(len(r["acc_lens"])) / r["total_steps"]
+            x_sm = x[len(x) - len(sm) :]
+            ax.plot(x_sm, sm, color="#444444", linestyle=":",
+                    linewidth=1.8, alpha=0.8, label=r["name"], zorder=3)
 
     # Domain labels at top (only sequential's pattern is meaningful)
     ymax = max(r["acc_lens"].max() * 1.10 for r in runs)

@@ -561,6 +561,10 @@ Fig 15 anchor 用 code segs 仍齐）。
 - Llama mean R2-R1 改善 +0.345 vs Qwen +0.262，Llama R2 末段 ceiling 高于 Qwen
 - code R1 末段 Llama 2.75 vs Qwen 1.96 (+0.79)：大模型 spec dec ceiling 显著高
 
+![Fig 23-Llama: sequential R1 vs R2 forgetting (Llama)](figures/phase7_llama_sequential_seed42/03_forgetting_R1_vs_R2.png)
+
+![Fig 27-Llama: sequential live-AL full trajectory (Llama, 240K reqs)](figures/phase7_llama_sequential_seed42/01_acc_len_full_trajectory.png)
+
 #### 5.6.2 Codetwice — frozen-eval AL by segment (RQ1 + RQ2)
 
 > **Source**: `figures/phase7_llama_codetwice_seed42/frozen_eval_trajectory.csv` ← `analysis/frozen_eval_trajectory.py`
@@ -580,6 +584,8 @@ Fig 15 anchor 用 code segs 仍齐）。
 
 ![Fig 5.6.2: Llama codetwice frozen-eval trajectory](figures/phase7_llama_codetwice_seed42/frozen_eval_trajectory.png)
 
+![Fig 24-Llama: codetwice live-AL 6-segment trajectory (Llama, paper Fig 10 equivalent)](figures/phase7_llama_codetwice_seed42/al_segment_bins_pct.png)
+
 #### 5.6.3 4round — code anchor saturation + cross-round drops (RQ2)
 
 ##### 5.6.3.a Frozen-eval AL by segment
@@ -595,6 +601,8 @@ Fig 15 anchor 用 code segs 仍齐）。
 
 ![Fig 22: Llama 4round frozen-eval trajectory](figures/phase7_llama_4round_seed42/frozen_eval_trajectory.png)
 
+![Fig 25-Llama: 4round live-AL 18-segment partial trajectory (Llama, paper Fig 11 equivalent)](figures/phase7_llama_4round_seed42/al_segment_bins_pct.png)
+
 ##### 5.6.3.b Live-AL cross-round drops (paper Table 2-Llama equivalent)
 
 > **Source**: `figures/phase7_llama_4round_seed42/live_al_round_drops_4round__pct_1.csv` ← `analysis/live_al_round_drops_4round.py`（pct_1 binning，每段头/尾 1% = 240 reqs avg）
@@ -604,13 +612,13 @@ Fig 15 anchor 用 code segs 仍齐）。
 | math | +0.66 | **+0.737** | +0.40 | **+0.437** |
 | code (anchor) | +0.39 | **+0.824** (2.1× Qwen) | +0.41 | **+0.540** |
 | commonsense | +0.32 | -0.079 (gain) | +0.33 | -0.098 (gain) |
-| finance | +0.16 | N/A (R4 partial) | +0.18 | N/A |
-| chat | +0.05 | N/A (R4 partial) | +0.09 | N/A |
+| finance | +0.16 | **+0.233** | +0.18 | **+0.280** |
+| chat | +0.05 | **+0.063** | +0.09 | **-0.070** (gain) |
 
 - code anchor: Llama 跨轮 drop 一致大于 Qwen，与 §10.4.4 Fig 15 isolation effect 同向
 - math: Llama 略大于 Qwen（+0.737 vs +0.66）
 - commonsense: Llama 反向（slight gain），可能是 R1 chat seg 末尾 cs-related capability bleed-over，单 seed 噪声
-- finance/chat：86046 没跑到 R4 finance/chat，N=3 round 不能算 ΔR3→R4，**paper §5.6 cross-target table 5 行 → Llama 列只 fill 3 行 + 注 partial**
+- finance/chat：86046 没跑到 R4 finance/chat，N=3 round 只能算 ΔR1→R2 + ΔR2→R3（ΔR3→R4 缺，固然 N/A）。但 ΔR1→R2/ΔR2→R3 数据完整：finance Llama drops 比 Qwen 高（+0.233/+0.280 vs +0.16/+0.18），与 code anchor 同向；chat Llama R2→R3 反向 gain (-0.070)，可能是 R1 chat seg 末尾对 R2 chat 仍有正迁移，单 seed 噪声范围
 
 ![Fig 12-Llama: 4round cross-round drops (Llama)](figures/phase7_llama_4round_seed42/live_al_round_drops_4round__pct_1.png)
 
