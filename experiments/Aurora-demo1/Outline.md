@@ -940,58 +940,81 @@ ranked by accept-probability lift (= GPU-time cost vs paper accept ROI):
 | **5** | **§1 stress-test framing + production traffic citation** | 0.5-1 day | + | writing-only (§5.8.6) |
 | **6** | **Qwen3-1.7B scaling sanity** (alternative to per-layer if budget tight) | 1-2 weeks GPU | + | conditional (§5.8.7) |
 
-### 5.8.2 Per-layer forgetting analysis — concrete plan (3-5 days)
+### 5.8.2 Per-layer forgetting analysis — DELIVERED 2026-05-08
 
-**Hypothesis**: forgetting concentrates in specific layer types (e.g., MLP
-mid-network or final attention head), not uniform across the speculator.
-A per-layer heatmap would be a "we looked deeper" signal for measurement
-paper bar.
+**Hypothesis tested**: forgetting concentrates in specific layer types
+(e.g., MLP mid-network or final attention head), not uniform across the
+speculator.
 
-**Codebase prerequisites** (verified present):
-- `experiments/Aurora-demo1/checkpoints/<run>/checkpoints/iter_*` — DCP
-  checkpoints every 500 trainer steps (~60 ckpts/run)
-- `tools/patch_eagle3_hf.py` — DCP → HF format conversion
-- HF EAGLE3 draft has identifiable layer types: embedding, layernorms,
-  self-attention (Q/K/V/O), MLP (gate/up/down), final norm + lm_head
+**Implementation**: `analysis/per_layer_forgetting.py` reads HF safetensors
+at each `iter_*/hf` checkpoint for `phase6_4round_codereuse_seed42` (120
+ckpts, save_interval=500, iter range 501→60001, total 60K trainer steps
+across 20 segments × 4 rounds × 5 domains). For each consecutive ckpt
+pair, computes Frobenius diff per layer-type group normalized by source
+norm: `relative_movement = ||W_{t+500} - W_t||_F / ||W_t||_F`. Maps each
+pair to a segment via step→unix lookup in acc_len_per_step.tsv.
 
-**Implementation plan**:
+**Layer-type groups** (10 from EAGLE3 draft architecture):
+embed, fc, attn_q, attn_k, attn_v, attn_o, mlp_gate, mlp_up, mlp_down,
+layernorm, lm_head.
 
-1. **Convert ALL ckpts of one run to HF** (`phase6_4round_codereuse_seed42`
-   chosen — has 20 segs covering 4 domain transitions, longest signal):
-   ```bash
-   for iter_dir in checkpoints/phase6_4round_codereuse_seed42/checkpoints/iter_*; do
-       bash tools/dcp_to_hf.sh "$iter_dir" outputs/per_layer/4round_seed42/
-   done
-   # ~60 conversions × ~30s each = ~30min one-time GPU cost
-   ```
+**Headline observations** (Fig 30 heatmap):
 
-2. **NEW analysis tool** `experiments/Aurora-demo1/analysis/per_layer_forgetting.py`:
-   ```python
-   # For each consecutive pair (ckpt_t, ckpt_{t+500}):
-   #   For each named parameter group (embed / Q / K / V / O / mlp / norm / lm_head):
-   #     compute || W_{t+500} - W_t ||_F  (parameter movement)
-   #     normalize by || W_t ||_F to get per-layer-type movement fraction
-   # Aggregate by which segment the [t, t+500] window falls in
-   # Output:
-   #   - CSV: per-(seg_idx, layer_type) Frobenius movement
-   #   - Heatmap PNG: layer-type × segment grid, colored by movement magnitude
-   ```
+1. **Attention K projection dominates plasticity**: `attn_k` shows highest
+   relative movement (0.16-0.19 of seg total) across **all 20 segments**,
+   nearly 2× its sibling `attn_q` (0.07-0.09) and `attn_v` (0.07-0.09).
+   The K projection is consistently the most plastic part of the speculator
+   under non-stationary domain shifts.
 
-3. **Diagnostic test** — does forgetting localize?
-   - Compute `ΔW_during_segment_X_training` per layer type
-   - Check if **non-anchor segs** (math/cs/fin/chat) cause more movement on
-     specific layers vs **anchor segs** (code) which should saturate
-   - Reviewer-friendly result: "Forgetting concentrates in MLP gate/down (X%
-     of total movement) while attention QKV stays stable (Y%) — suggests
-     replay should preferentially regularize MLP"
+2. **MLP layers move uniformly**: gate/up/down all sit at 0.10-0.13 — no
+   preferred direction. MLP is the workhorse of capacity but isn't
+   asymmetrically loaded.
 
-4. **Paper figure proposal** — Fig 30 candidate: per-layer movement heatmap
-   across 20 segments. If pattern is structural (e.g., last 3 layers move
-   most), include in §5.4.6 as "anatomy of forgetting" — directly counters
-   "shallow finding" attack.
+3. **Layernorm freezes after early training**: layernorm contribution drops
+   from ~0.10 in seg 0-2 to ~0.01-0.05 in seg 10+. Once model converges,
+   normalization params are stable. Consistent with KD-flat-loss observation
+   (Stanton 2021): training settles into a flat region where only attention
+   weights need to adapt domain-specifically.
 
-**Risks** ranked:
-- (low) Some layer types may show no signal — ckpt-to-ckpt stochastic noise
+4. **Total per-seg movement decreases monotonically over training**:
+   ||ΔW||_F / ||W||_F summed across all groups = **1.50 (seg 0, random init)
+   → 0.65 (seg 19, late training)**. Convergence trajectory but not to
+   zero — late-stage segs still have ~0.65 movement per 500-step window,
+   indicating ongoing domain-specific adaptation.
+
+5. **K-plasticity is consistent across all 4 rounds**: 0.16-0.19 attn_k
+   value holds in seg 5 (R2_math, fresh round2 prompts), seg 10 (R3_math,
+   R1 prompts repeated), and seg 15 (R4_math, R2 prompts repeated).
+   Repeating same prompts doesn't reduce K-layer movement — the K
+   projection keeps adapting even on familiar prompts.
+
+**Connection to EWC theory** (§3.1): If forgetting ∝ Fisher-weighted Δθ²,
+our per-layer Frobenius pattern suggests Fisher mass concentrates in
+attn_k for the EAGLE3 draft. **Selective K-layer regularization** (similar
+to EWC but layer-targeted) could be a cheap mitigation — measurable with
+λ_k > λ_q,v in a future Aurora-internal ablation.
+
+**Paper figure**: Fig 30 — per-layer movement heatmap (20 segs × 11 layer
+groups). The 1.50→0.65 monotone decrease + persistent attn_k dominance
+across 4 rounds is the **anatomy of forgetting** story.
+
+**Outputs**:
+- CSV: `figures/phase6_4round_codereuse_seed42/per_layer_forgetting.csv` (220 rows)
+- PNG: `figures/phase6_4round_codereuse_seed42/per_layer_forgetting_heatmap.png`
+
+### 5.8.2.future — extending per-layer to seed=43 + Llama (1-2 days each, optional)
+
+If reviewer pushes for "is the K-layer dominance a Qwen 4B artifact?",
+running the same analysis on:
+- `phase6_4round_codereuse_seed43` (cross-seed verification, ~1 day)
+- `phase7_llama_4round_seed42` (cross-target verification, ~1 day; needs
+  RESUME completion first to have R4 chat data)
+
+is straightforward — the script is target-agnostic, just point at a
+different checkpoints dir.
+
+**Original implementation plan (preserved for reference)**:
+- (low risk) Some layer types may show no signal — ckpt-to-ckpt stochastic noise
   drowns systematic movement. Mitigation: aggregate over 2-3 runs (seed=42 +
   seed=43) so cross-seed consistency anchors signal.
 - (low) DCP→HF conversion has memory pressure for 60 ckpts. Mitigation:

@@ -252,7 +252,7 @@ def plot_heatmap(
         s = np.nansum(row)
         if s > 0:
             M_rel[i] = row / s
-    im = ax_hm.imshow(M_rel, aspect="auto", cmap="rocket_r", vmin=0,
+    im = ax_hm.imshow(M_rel, aspect="auto", cmap="inferno_r", vmin=0,
                       vmax=np.nanmax(M_rel) if not np.isnan(M_rel).all() else 1)
     ax_hm.set_xticks(range(n_groups))
     ax_hm.set_xticklabels(GROUP_ORDER, rotation=45, ha="right")
@@ -296,19 +296,57 @@ def plot_heatmap(
     print(f"  PNG: {out_path}")
 
 
+def render_only_from_csv(csv_path: Path, timeline_path: Path,
+                          out_path: Path, run_tag: str) -> None:
+    """Reload CSV from a previous run and re-render heatmap PNG only.
+    Skips the heavy Frobenius compute (~3h) — useful when only the plot
+    needs fixing (e.g., colormap)."""
+    segs = load_segments(timeline_path)
+    seg_movement: dict[tuple[int, str], list[float]] = defaultdict(list)
+    with open(csv_path) as f:
+        for r in csv.DictReader(f):
+            sidx = int(r["seg_idx"])
+            group = r["layer_group"]
+            n = int(r["n_ckpt_pairs"])
+            mean = float(r["mean_frob_frac"])
+            # Reconstruct as a list with the right count + mean (sufficient
+            # for plot_heatmap which just averages).
+            seg_movement[(sidx, group)] = [mean] * max(n, 1)
+    plot_heatmap(seg_movement, segs, out_path, run_tag)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    ap.add_argument("--run-dir", required=True, type=Path,
-                    help="checkpoint dir (contains checkpoints/iter_*)")
-    ap.add_argument("--tsv", required=True, type=Path,
-                    help="acc_len_per_step.tsv for step→unix mapping")
+    ap.add_argument("--run-dir", required=False, type=Path, default=None,
+                    help="checkpoint dir (contains checkpoints/iter_*); "
+                         "omit + use --render-only-from-csv to skip recompute")
+    ap.add_argument("--tsv", required=False, type=Path, default=None,
+                    help="acc_len_per_step.tsv for step→unix mapping (skipped in render-only)")
     ap.add_argument("--timeline", required=True, type=Path,
                     help="traffic_timeline.csv for unix→segment mapping")
     ap.add_argument("--out-dir", required=True, type=Path,
                     help="output directory for CSV + PNG")
+    ap.add_argument("--render-only-from-csv", required=False, type=Path,
+                    default=None,
+                    help="path to existing per_layer_forgetting.csv; "
+                         "render heatmap PNG without recomputing Frobenius "
+                         "(use after a colormap/render-side fix)")
     args = ap.parse_args()
+
+    if args.render_only_from_csv is not None:
+        # Skip the heavy compute, re-render PNG from existing CSV.
+        run_tag = args.render_only_from_csv.parent.name
+        render_only_from_csv(args.render_only_from_csv, args.timeline,
+                              args.out_dir / "per_layer_forgetting_heatmap.png",
+                              run_tag)
+        return 0
+
+    if args.run_dir is None or args.tsv is None:
+        print("FATAL: --run-dir + --tsv required (or use --render-only-from-csv)",
+              file=sys.stderr)
+        return 1
 
     iters = list_iters(args.run_dir)
     if len(iters) < 2:
