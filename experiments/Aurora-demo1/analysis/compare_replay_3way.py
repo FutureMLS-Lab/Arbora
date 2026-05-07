@@ -78,42 +78,236 @@ def parse_run(csv_path):
     return out
 
 
-def plot_drop_3way(run_data, out_path):
-    fig, ax = plt.subplots(figsize=(10, 5.5))
+RUN_COLORS = {
+    "sequential": "#7f8c8d",
+    "VariantA": "#1f77b4",
+    "VariantBp": "#2ca02c",
+}
+RUN_LABELS = {
+    "sequential": "Sequential baseline (no replay)",
+    "VariantA": "Variant A: stratified per-domain held-out (6K replay)",
+    "VariantBp": "Variant B': 1% reservoir cumulative random (3.6K replay)",
+}
+DOMAIN_COLORS = {
+    "math": "#1f77b4",
+    "code": "#ff7f0e",
+    "commonsense": "#2ca02c",
+    "finance": "#d62728",
+    "chat": "#9467bd",
+}
+
+
+def _plot_bar_only(ax, run_data):
     n_dom = len(DOMAINS)
     x = np.arange(n_dom)
     bar_w = 0.27
-    colors = {"sequential": "#7f8c8d", "VariantA": "#1f77b4", "VariantBp": "#2ca02c"}
-    labels = {
-        "sequential": "Sequential baseline (no replay)",
-        "VariantA": "Variant A: stratified per-domain held-out (6K reqs replay)",
-        "VariantBp": "Variant B': 1% reservoir cumulative random (3.6K reqs replay)",
-    }
     for i, run in enumerate(["sequential", "VariantA", "VariantBp"]):
         vals = []
         for d in DOMAINS:
             data = run_data.get(run, {}).get(d, (None, None))
-            if data[0] is None:
-                vals.append(0.0)
-            else:
-                vals.append(data[0] - data[1])
+            vals.append(0.0 if data[0] is None else data[0] - data[1])
         offsets = x + (i - 1) * bar_w
-        ax.bar(offsets, vals, bar_w, label=labels[run], color=colors[run],
+        ax.bar(offsets, vals, bar_w, label=RUN_LABELS[run], color=RUN_COLORS[run],
                edgecolor="white", linewidth=0.7, alpha=0.92)
         for off, v in zip(offsets, vals):
             ax.text(off, v + 0.015, f"{v:+.2f}", ha="center",
                     va="bottom" if v >= 0 else "top", fontsize=9, alpha=0.9)
     ax.axhline(0, color="black", linewidth=0.6, alpha=0.6)
     ax.set_xticks(x)
-    ax.set_xticklabels(DOMAINS)
+    ax.set_xticklabels(DOMAINS, fontsize=10)
     ax.set_xlabel("domain")
-    ax.set_ylabel("AL forgetting drop (end of R1 segment - start of R2 segment, pct_1 binning)")
-    ax.set_title("Phase 8 RQ3 mitigation: replay reduces forgetting drop\n"
-                 "(positive = forgetting; lower = less forgetting)")
-    ax.legend(loc="upper right", fontsize=9.5, framealpha=0.95)
+    ax.set_ylabel("AL forgetting drop  (end_R1 − start_R2)")
+    ax.set_title("R1→R2 forgetting drop per domain  (positive = forgetting)")
+    ax.legend(loc="upper right", fontsize=8.5, framealpha=0.95)
     ax.grid(axis="y", linestyle=":", alpha=0.35)
+
+
+def _plot_trajectory_with_markers(ax, run_specs, run_data):
+    """Left panel: smoothed AL trajectory per run on common normalized x,
+    with markers at the (end_R1, start_R2) data points used in the bar
+    chart for each domain. Domain shading from sequential's segment layout."""
+    seq_run = "phase7_llama_sequential_seed42"
+    base = Path("experiments/Aurora-demo1/results") / seq_run
+    if not (base / "acc_len_per_step.tsv").exists():
+        ax.text(0.5, 0.5, "(missing sequential baseline)", ha="center", va="center",
+                transform=ax.transAxes)
+        return
+    import csv as _csv
+    seq_segs = list(_csv.DictReader(open(base / "traffic_timeline.csv")))
+    seq_segs_t = [(r["segment"], int(r["start_unix"]), int(r["end_unix"]))
+                  for r in seq_segs]
+    seq_acc, seq_ts = _parse_tsv(base / "acc_len_per_step.tsv")
+    if seq_ts is None or len(seq_acc) == 0:
+        ax.text(0.5, 0.5, "(no timestamps)", ha="center", va="center",
+                transform=ax.transAxes)
+        return
+    seq_total = len(seq_acc)
+    seq_ranges = []
+    for _, t0, t1 in seq_segs_t:
+        ins = np.where((seq_ts >= t0) & (seq_ts <= t1))[0]
+        seq_ranges.append((int(ins[0]), int(ins[-1]) + 1) if len(ins) else (0, 0))
+
+    # Domain shading + labels
+    for (segname, _, _), (s0, s1) in zip(seq_segs_t, seq_ranges):
+        if s1 <= s0:
+            continue
+        domain = segname.split("/")[-1]
+        is_r2 = "round2" in segname
+        x0, x1 = s0 / seq_total, s1 / seq_total
+        ax.axvspan(x0, x1, alpha=0.10 if not is_r2 else 0.20,
+                   color=DOMAIN_COLORS.get(domain, "#999"), zorder=0)
+        x_mid = (x0 + x1) / 2
+        ax.text(x_mid, 1.005, domain, ha="center", va="bottom",
+                fontsize=8, color=DOMAIN_COLORS.get(domain, "#444"),
+                fontweight="bold" if is_r2 else "normal",
+                transform=ax.get_xaxis_transform())
+
+    # Round 2 begins divider
+    r2_idx = next((i for i, (s, _, _) in enumerate(seq_segs_t)
+                   if s.startswith("round2/")), None)
+    if r2_idx is not None:
+        r2_x = seq_ranges[r2_idx][0] / seq_total
+        ax.axvline(r2_x, color="#1a73e8", linestyle="-", alpha=0.45,
+                   linewidth=1.4, zorder=2)
+        ax.text(r2_x + 0.005, 0.04, "  R2 begins", color="#1a73e8",
+                fontsize=9, fontweight="bold", va="bottom",
+                transform=ax.get_xaxis_transform(), zorder=10)
+
+    # Plot each run's smoothed AL on normalized x + markers at (end_R1, start_R2)
+    for run_key, color, run_name in run_specs:
+        base = Path("experiments/Aurora-demo1/results") / run_name
+        if not (base / "acc_len_per_step.tsv").exists():
+            continue
+        acc, ts = _parse_tsv(base / "acc_len_per_step.tsv")
+        if len(acc) == 0:
+            continue
+        sm = _smooth(acc, 200)
+        x = np.arange(len(acc)) / len(acc)
+        x_sm = x[len(x) - len(sm):]
+        ax.plot(x_sm, sm, color=color, linewidth=1.7, alpha=0.85,
+                label=run_key, zorder=4)
+
+        # Markers at (end_R1, start_R2) for each domain
+        run_segs = list(_csv.DictReader(open(base / "traffic_timeline.csv")))
+        run_segs_t = [(r["segment"], int(r["start_unix"]), int(r["end_unix"]))
+                      for r in run_segs]
+        run_ranges = []
+        for _, t0, t1 in run_segs_t:
+            ins = np.where((ts >= t0) & (ts <= t1))[0]
+            run_ranges.append((int(ins[0]), int(ins[-1]) + 1)
+                              if len(ins) else (0, 0))
+        for d in DOMAINS:
+            data = run_data.get(run_key, {}).get(d, (None, None))
+            if data[0] is None:
+                continue
+            endR1, startR2 = data
+            r1_seg_idx = next((i for i, (s, _, _) in enumerate(run_segs_t)
+                               if s == f"round1/{d}"), None)
+            r2_seg_idx = next((i for i, (s, _, _) in enumerate(run_segs_t)
+                               if s == f"round2/{d}"), None)
+            if r1_seg_idx is None or r2_seg_idx is None:
+                continue
+            r1_end_x = run_ranges[r1_seg_idx][1] / len(acc)
+            r2_start_x = run_ranges[r2_seg_idx][0] / len(acc)
+            # Marker at end_R1
+            ax.plot(r1_end_x, endR1, marker="v", color=color,
+                    markersize=7, markeredgecolor="white",
+                    markeredgewidth=0.8, zorder=8)
+            # Marker at start_R2
+            ax.plot(r2_start_x, startR2, marker="^", color=color,
+                    markersize=7, markeredgecolor="white",
+                    markeredgewidth=0.8, zorder=8)
+
+    ax.axhline(y=1.0, color="#888", linestyle=":", alpha=0.6, linewidth=1)
+    ax.set_xlim(0, 1)
+    ax.set_ylim(0.3, 4.2)
+    ax.set_xlabel("Normalized trainer-step progress (per run)")
+    ax.set_ylabel("Smoothed acc_len (window=200)")
+    ax.set_title("Live-AL trajectory  (▼ = end_R1 data point;  ▲ = start_R2 data point;  drop = ▼−▲)")
+    ax.legend(loc="lower right", fontsize=8.5, framealpha=0.95)
+    ax.grid(True, linestyle=":", alpha=0.3)
+
+
+def _parse_tsv(tsv_path):
+    """Returns (acc_lens_array, step_ts_array_or_None)."""
+    import datetime as _dt
+    import re as _re
+    acc_lens, step_ts = [], []
+    n_with_ts = 0
+    ts_pat = _re.compile(r"\[?(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})[.,]?(\d+)?\]?")
+    al_pat = _re.compile(r"acc=([\d.]+),\s*acc_len=([\d.]+)")
+    with open(tsv_path) as f:
+        for line in f:
+            m = al_pat.search(line)
+            if not m:
+                continue
+            acc_lens.append(float(m.group(2)))
+            ts_m = ts_pat.search(line)
+            if ts_m:
+                try:
+                    dt = _dt.datetime.strptime(
+                        f"{ts_m.group(1)} {ts_m.group(2)}", "%Y-%m-%d %H:%M:%S")
+                    if ts_m.group(3):
+                        dt += _dt.timedelta(milliseconds=int(ts_m.group(3).ljust(3, "0")[:3]))
+                    step_ts.append(dt.timestamp())
+                    n_with_ts += 1
+                except ValueError:
+                    step_ts.append(float("nan"))
+            else:
+                step_ts.append(float("nan"))
+    if not acc_lens:
+        return np.array([]), None
+    acc_lens = np.array(acc_lens)
+    if n_with_ts < 0.95 * len(acc_lens):
+        return acc_lens, None
+    step_ts = np.array(step_ts, dtype=float)
+    if np.isnan(step_ts).any():
+        last = step_ts[~np.isnan(step_ts)][0]
+        for i in range(len(step_ts)):
+            if np.isnan(step_ts[i]):
+                step_ts[i] = last
+            else:
+                last = step_ts[i]
+    _, uniq = np.unique(step_ts, return_index=True)
+    uniq.sort()
+    if len(uniq) < len(step_ts):
+        step_ts = step_ts[uniq]
+        acc_lens = acc_lens[uniq]
+    return acc_lens, step_ts
+
+
+def _smooth(arr, window):
+    if len(arr) < window:
+        return arr
+    return np.convolve(arr, np.ones(window) / window, mode="valid")
+
+
+def plot_drop_3way(run_data, out_path):
+    """Combined trajectory + bar layout: LEFT = live AL trajectory with
+    end_R1/start_R2 data-point markers per domain per variant; RIGHT = the
+    grouped per-domain forgetting drop bars. Same color = same variant.
+
+    User-requested layout (2026-05-07): bar chart alone is insufficient to
+    interpret — pair with trajectory and visually mark which trajectory
+    points feed each bar."""
+    fig = plt.figure(figsize=(20, 6.5))
+    gs = fig.add_gridspec(1, 2, width_ratios=[2.2, 1.0], wspace=0.18)
+    ax_traj = fig.add_subplot(gs[0])
+    ax_bar = fig.add_subplot(gs[1])
+
+    run_specs = [
+        ("sequential", RUN_COLORS["sequential"], "phase7_llama_sequential_seed42"),
+        ("VariantA",   RUN_COLORS["VariantA"],   "phase8_replay_seed42"),
+        ("VariantBp",  RUN_COLORS["VariantBp"],  "phase8_replay_reservoir_seed42"),
+    ]
+    _plot_trajectory_with_markers(ax_traj, run_specs, run_data)
+    _plot_bar_only(ax_bar, run_data)
+
+    fig.suptitle("Phase 8 RQ3 mitigation: replay reduces R1→R2 forgetting drop\n"
+                 "Left = live-AL trajectory with markers at (end_R1, start_R2);  "
+                 "Right = drop = ▼ − ▲ per domain per variant",
+                 fontsize=12, fontweight="bold", y=1.02)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    plt.tight_layout()
     plt.savefig(out_path, dpi=150, bbox_inches="tight")
     plt.close()
     print(f"  PNG: {out_path}")
