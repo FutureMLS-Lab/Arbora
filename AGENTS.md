@@ -289,6 +289,50 @@ python benchmarks/bench_eagle3.py ...
 `bench_eagle3.py` 已加 `NCCL_PORT_OVERRIDE` env 读取并转 `--nccl-port` 给 sglang
 （commit `4e4db4f`）。Phase 8+ 写新 bench script 直接 copy `snapshot_bench_phase7_*.sh` 模板。
 
+### §0.5.11 失败 run / 废弃数据定期清理协议  *[REUSABLE]*
+
+Phase 8 audit 发现：累积 .bak.* / .archive_ckpts / failed smoke / 超期
+_FINAL_ 等废弃数据消耗 ~700G disk space，且会被 bench glob 误匹配
+（§10.5 bug 7）+ trainer log accumulation contamination（§10.5 bug 8）。
+
+**安全删除清单**（确定可删，对 paper / current run 0 影响）：
+1. `experiments/Aurora-demo1/.archive_ckpts/`：手动 mv 隔离的 contaminated dir
+2. `checkpoints/<run_tag>.bak.<unix_ts>` / `results/<run_tag>.bak.<unix_ts>`：
+   _run_aurora_core.sh idempotence guard auto-archive 的失败 run（FORCE=1
+   或 incomplete 触发）。successful run 都已 supersede，无价值
+3. `checkpoints/<run_tag>_smoke_<seed>_<jobid>` / `results/<run_tag>_smoke_<seed>_<jobid>`：
+   smoke validation 通过后即废弃，full run ckpts 取代
+4. `phase7_llama_sequential_smoke_seed42_85081 + 85088` (FAILED smoke from
+   bug 1+2)：FAILED 状态的 smoke ckpts/results 完全废弃
+
+**严禁删除**：
+- main run 目录（无 `.bak`/`_smoke`/`.resume_partial` 后缀）
+- `_FINAL_<timestamp>` snapshots（Phase 3 era frozen baselines，compare_runs
+  可能引用）
+- 当前运行中 jobs 的 results + checkpoints（先 squeue 确认 jobid）
+- `acc_len_per_step.tsv.contaminated` 备份（小文件，bug 8 evidence）
+
+**清理流程**：
+```bash
+# 1. 列出候选 + size（dry-run）
+ssh gpupcy2 "cd .../SpecForge && du -sh experiments/Aurora-demo1/checkpoints/*.bak.* \
+    experiments/Aurora-demo1/checkpoints/*_smoke_* \
+    experiments/Aurora-demo1/.archive_ckpts/* 2>&1"
+
+# 2. squeue check 确认无 in-flight job 涉及候选目录
+ssh gpupcy2 "squeue -u chuyi2024"
+
+# 3. 单独 rm -rf 每个目录（不用 glob 防误删 main run）
+ssh gpupcy2 "rm -rf experiments/Aurora-demo1/.archive_ckpts && \
+    rm -rf experiments/Aurora-demo1/checkpoints/<exact_dir_1> && ..."
+
+# 4. df check (Lustre 有 delayed reclaim，立即 df 数字可能不准，
+#    几小时后再 check)
+```
+
+**Schedule**：每个 phase 完成 + figures committed 后立即清理本 phase 失败 run。
+不要等到 cross-phase audit。Phase 8 的失败 run（如有）在 Phase 8 wrap-up 时清。
+
 ### §0.5.10 SGLang cache-flush race recovery  *[REUSABLE]*
 
 Phase 6/7 多次见：segment 切换时 SGLang server 偶发 cleanup 死锁，下一段
