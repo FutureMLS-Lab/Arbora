@@ -711,9 +711,23 @@ isolation gap，跨 target reproduction 加强而非削弱 paper 主结论**。
 
 ---
 
-## 11. Phase 8：Replay shape — RQ3 algorithmic mitigation（IN PROGRESS 2026-05-07）
+## 11. Phase 8：Replay shape — RQ3 algorithmic mitigation（COMPLETED 2026-05-07）
 
-> **状态（2026-05-07 03:30）**：Variant A (89372) + Variant B' (89377) **并行 running**。Branch `claude/phase8-replay-mitigation` (fork from phase7 wrap-up)。监控 first 2h frequently per user 要求。
+> **状态（2026-05-07 13:41 完成）**：Variant A (89372, 10h14m) + Variant B' (89377, 10h11m) 全部 COMPLETED, 15/15 segs 全 exit=0。
+>
+> **Headline (Qwen 4B baseline 修正后, commit dcd1d6e)**：
+>
+> | domain | seq baseline drop | stratified replay reduction | 1% reservoir reduction |
+> |---|---:|---:|---:|
+> | math | +0.617 | **−67.6%** | **−55.4%** |
+> | code | +0.335 | −22.1% | −26.7% |
+> | commonsense | +0.332 | −15.9% | −12.8% |
+> | finance | +0.152 | −4.5% | −7.6% |
+> | chat | +0.046 | −0.2% | +16.4% |
+>
+> 详细分析见 Outline §5.7。Reviewer feedback action items + per-layer / engineering ablation / theory anchoring 计划见 Outline §5.8。
+>
+> **Bug discovered post-run (commit 2bd15281 fixes)**: `_run_aurora_core.sh` 在 89372/89377 启动时 timeline.csv 把 short replay segs (240-2000 reqs) 错记为 n_samples=24000。训练数据正确（trainer 收到正确 reqs），仅 metadata 错。已 patch timeline.csv + al_segment_bins 重渲。
 
 ### §11.-1 双 variant 设计（user-confirmed 2026-05-07）
 

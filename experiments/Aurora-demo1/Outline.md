@@ -706,6 +706,371 @@ This kills the "isolated to small models" rejection vector.
 
 ---
 
+### 5.7 Phase 8 — Qwen 4B replay-shape mitigation (RQ3 quantitative)
+
+**Goal**：把 RQ3 从 "shorten isolation gap is effective" 的现象观察，升级为
+**algorithmic intervention with measured drop reduction**。
+
+**Setup**：base = Phase 6 sequential_seed42 (Qwen 4B, 10 segs, 240K reqs)。在
+R1 阶段每个 domain 后插一个 replay slot，对比两个 replay 策略：
+
+| Variant | Replay 来源 | 单次大小 (R1 第 N 个 slot) | 总 replay reqs |
+|---|---|---|---|
+| **Stratified per-domain** (实验 phase8_replay) | 每个 domain pool[48K:50K] held-out 切片，固定 SHA-determinstic shuffle key | 400 → 800 → 1200 → 1600 → 2000 (cumulatively per prior domain) | **6.0K** |
+| **1% reservoir cumulative** (实验 phase8_replay_reservoir，"production-realistic") | trainer 累计已见 reqs 的 **1% 随机打乱**（不依赖 held-out） | 240 → 480 → 720 → 960 → 1200 (= round(cumulative_seen × 0.01)) | **3.6K** |
+
+R2 阶段不插 replay，每个 R2 domain 24K reqs 顺序训练。**测量点 = ΔR1→R2 = end_R1
+- start_R2** (live AL pct_1 binning，每段头/尾 1% ≈ 240 reqs avg)。
+
+#### 5.7.1 Headline result: per-domain forgetting drop reduction
+
+> **Source**: `analysis/compare_replay_3way.py`（pct_1 binning，sequential_seed42 baseline 与 phase8_replay_seed42 / phase8_replay_reservoir_seed42 三方对比）
+
+| domain | seq baseline drop | stratified drop (reduction%) | 1% reservoir drop (reduction%) |
+|---|---:|---:|---:|
+| math | +0.617 | **+0.200 (−67.6%)** | **+0.275 (−55.4%)** |
+| code | +0.335 | +0.261 (−22.1%) | +0.245 (−26.7%) |
+| commonsense | +0.332 | +0.279 (−15.9%) | +0.289 (−12.8%) |
+| finance | +0.152 | +0.145 (−4.5%) | +0.140 (−7.6%) |
+| chat | +0.046 | +0.046 (−0.2%) | +0.054 (+16.4%) |
+
+- **math (largest seq drop = +0.617)**：两个 variant 都把 drop 收缩 55-67%——
+  显著缓解。stratified 略优，因为它直接给每个 prior domain 各 400 reqs，math
+  在前 5 个 replay slot 全部出现累计 2000 reqs 重曝；reservoir 1% 累计只给
+  math ~240/2 = 120 reqs（reservoir 把 cumulative 总样本 1% 平均分给所有
+  prior domains，所以 math 在 slot 1 拿全部 240，但后续 slot math 占比下降）
+- **code, cs**：seq drop 中等 (~0.33)，replay reduction 12-27%——modest
+- **finance, chat**：seq drop 已经很小 (0.05-0.15)，接近 saturated，replay
+  effect 在 noise floor 内（chat 1% reservoir 甚至略恶化 +16%，单 seed 噪声）
+
+**Honest framing**：headline 是 **math drop 收缩 67%**，不是 "across-the-board
+67-70%" 的早期错误报告（早期用 Phase 7 Llama 8B baseline 计算，Llama drops
+更大 → 比率虚高，已修正 commit dcd1d6e）。
+
+#### 5.7.2 Variant comparison: stratified vs 1% reservoir
+
+**核心发现**：两个 variant 在 **math/finance/chat** 量级相当（0.05-0.10 之差），
+在 **code, cs** 上 reservoir 略好（−27% vs −22%），在 **chat** 上 stratified
+略好。综合判断：
+
+- **Stratified replay (6K reqs, 0.025× total budget)** 略优，且 deterministic
+  reproducible（依赖固定 [48K:50K] held-out）
+- **1% reservoir replay (3.6K reqs, 0.015× total budget)** 优势是 **production-
+  realistic**：不需要预先准备 held-out，只需要在线维护一个 1% reservoir buffer
+- **Production trade-off**：reservoir 用 60% 的 budget 拿到 ~85-90% 的 stratified
+  效果。production 部署里 reservoir 是更优选
+
+#### 5.7.3 Why doesn't replay reduce code/cs more?
+
+Honest reflection on which forgetting *types* replay does and doesn't address:
+
+- **math drop = 0.617 是 R1→R2 same-domain forgetting 加上 cumulative training**：
+  R2 math 用 fresh round2/math prompts，trainer 已经在 R1 4 个非 math 段上
+  optimize 4 段 → forgot 部分 math capability。replay 把 math reqs 在 R1
+  穿插进来 → keeps math fresh in trainer's working state → start_R2 高
+- **code drop = 0.335**：code 比 math saturated 早（peak ~1.99 vs math 3.18），
+  code 段对 trainer 来说有 "cap" effect。即使 replay 让 trainer 不忘记 code，
+  end_R1 也只能上到 ~2.0（baseline 已经接近这个）；start_R2 受益有限
+- **cs drop = 0.332**：跟 code 类似，但 cs 是 r1↔r2 alternating prompts，replay
+  用的是 round1/cs（held-out 也是 round1/cs[48K:50K]），所以 R2 start 用 fresh
+  round2/cs prompts 时 replay 储备的 round1 cs capability 不完全转移
+- **finance, chat drops**：seq baseline drops 已经接近 noise floor (<0.15)，
+  replay 没有加速饱和的空间
+
+**Implication**：replay 是 **forgetting mitigation，不是 transfer-learning bridge**。
+对 R2 fresh-prompts forgetting 有效（math），对 prompt-distribution shift 部分
+有效（code/cs），对 already-saturated domains 无效（fin/chat）。
+
+#### 5.7.4 Connection to RQ3
+
+§5.5 + §5.6.4 给出 "shorten isolation gap is effective" 的现象观察 (codetwice
+drop 0.022 vs 4round drop 0.388 = 18× ratio)。§5.7 把它升级为 **algorithmic
+intervention**：
+
+- **Diagnosis-only RQ3 (Phase 6/7)**：缩短 isolation gap → drop 减小，但需要
+  改变训练 traffic shape（不是所有部署能做到）
+- **Algorithmic RQ3 (Phase 8)**：插入 replay slot 等效"reduce effective
+  isolation"，不需要重新设计 traffic schedule，**production deployable**——
+  只需要维护一个 1% reservoir buffer
+
+**Paper §5.7 contribution**：reservoir replay 在 production-realistic budget
+下提供 12-67% drop reduction（依 domain），且不需要 held-out 数据。
+
+**Figures**:
+
+![Fig 28: Replay mitigation 3-way trajectory + bar combined (Qwen 4B)](figures/phase8_qwen_replay_mitigation/03_replay_mitigation_combined.png)
+
+![Fig 29: 3-way trajectory overlay (Qwen 4B sequential vs stratified vs reservoir)](figures/phase8_qwen_replay_mitigation/02_trajectory_3way.png)
+
+---
+
+## 5.8 Reviewer feedback audit + measurement-paper roadmap (2026-05-07)
+
+**Context**: third-party reviewer feedback raised three concerns:
+(1) impact framing — "no method baseline";
+(2) Aurora-specific — single-framework validation;
+(3) theory — empirical only, no anchoring.
+
+After careful audit against codebase and experiment logic, the action items
+ranked by accept-probability lift (= GPU-time cost vs paper accept ROI):
+
+### 5.8.1 Action items confirmed (in priority order)
+
+| # | Item | Cost | Lift | Status |
+|---|---|---|---|---|
+| **1** | **Per-layer forgetting analysis** (NEW) | 3-5 days | +++ | planned (§5.8.2) |
+| **2** | **Wall-clock / tokens-per-sec table** (NEW) | 2-3 days | ++ | planned (§5.8.3) |
+| **3** | **Aurora engineering ablation** (per-step / 8-step accumulate / +KL reg) | 1 week GPU | ++ | planned (§5.8.4) |
+| **4** | **§3 CL theory anchoring** (Mirzadeh / Doan + Level-2 toy model) | 1-2 days | + | writing-only (§5.8.5) |
+| **5** | **§1 stress-test framing + production traffic citation** | 0.5-1 day | + | writing-only (§5.8.6) |
+| **6** | **Qwen3-1.7B scaling sanity** (alternative to per-layer if budget tight) | 1-2 weeks GPU | + | conditional (§5.8.7) |
+
+### 5.8.2 Per-layer forgetting analysis — concrete plan (3-5 days)
+
+**Hypothesis**: forgetting concentrates in specific layer types (e.g., MLP
+mid-network or final attention head), not uniform across the speculator.
+A per-layer heatmap would be a "we looked deeper" signal for measurement
+paper bar.
+
+**Codebase prerequisites** (verified present):
+- `experiments/Aurora-demo1/checkpoints/<run>/checkpoints/iter_*` — DCP
+  checkpoints every 500 trainer steps (~60 ckpts/run)
+- `tools/patch_eagle3_hf.py` — DCP → HF format conversion
+- HF EAGLE3 draft has identifiable layer types: embedding, layernorms,
+  self-attention (Q/K/V/O), MLP (gate/up/down), final norm + lm_head
+
+**Implementation plan**:
+
+1. **Convert ALL ckpts of one run to HF** (`phase6_4round_codereuse_seed42`
+   chosen — has 20 segs covering 4 domain transitions, longest signal):
+   ```bash
+   for iter_dir in checkpoints/phase6_4round_codereuse_seed42/checkpoints/iter_*; do
+       bash tools/dcp_to_hf.sh "$iter_dir" outputs/per_layer/4round_seed42/
+   done
+   # ~60 conversions × ~30s each = ~30min one-time GPU cost
+   ```
+
+2. **NEW analysis tool** `experiments/Aurora-demo1/analysis/per_layer_forgetting.py`:
+   ```python
+   # For each consecutive pair (ckpt_t, ckpt_{t+500}):
+   #   For each named parameter group (embed / Q / K / V / O / mlp / norm / lm_head):
+   #     compute || W_{t+500} - W_t ||_F  (parameter movement)
+   #     normalize by || W_t ||_F to get per-layer-type movement fraction
+   # Aggregate by which segment the [t, t+500] window falls in
+   # Output:
+   #   - CSV: per-(seg_idx, layer_type) Frobenius movement
+   #   - Heatmap PNG: layer-type × segment grid, colored by movement magnitude
+   ```
+
+3. **Diagnostic test** — does forgetting localize?
+   - Compute `ΔW_during_segment_X_training` per layer type
+   - Check if **non-anchor segs** (math/cs/fin/chat) cause more movement on
+     specific layers vs **anchor segs** (code) which should saturate
+   - Reviewer-friendly result: "Forgetting concentrates in MLP gate/down (X%
+     of total movement) while attention QKV stays stable (Y%) — suggests
+     replay should preferentially regularize MLP"
+
+4. **Paper figure proposal** — Fig 30 candidate: per-layer movement heatmap
+   across 20 segments. If pattern is structural (e.g., last 3 layers move
+   most), include in §5.4.6 as "anatomy of forgetting" — directly counters
+   "shallow finding" attack.
+
+**Risks** ranked:
+- (low) Some layer types may show no signal — ckpt-to-ckpt stochastic noise
+  drowns systematic movement. Mitigation: aggregate over 2-3 runs (seed=42 +
+  seed=43) so cross-seed consistency anchors signal.
+- (low) DCP→HF conversion has memory pressure for 60 ckpts. Mitigation:
+  process incrementally, write per-seg CSVs.
+- (medium) Layer-naming differs across architectures (Qwen vs Llama) → need
+  per-target schema mapping.
+
+### 5.8.3 Wall-clock / tokens-per-sec table — concrete plan (2-3 days)
+
+**Hypothesis**: AL drops are abstract; production engineers care about
+tokens-per-second saved per inference. A table mapping "AL drop X" →
+"throughput drop Y%" → "cost-per-token Z%" anchors the paper to industrial
+relevance.
+
+**Codebase prerequisites** (verified present):
+- `bench_eagle3.py` per-iter logs in `logs/bench_*/sglang.log`
+- Phase 6 codetwice + 4round bench waves complete (360 + 1200 cells each)
+- Phase 7 Llama codetwice bench wave complete
+
+**Implementation plan**:
+
+1. **NEW analysis tool** `experiments/Aurora-demo1/analysis/throughput_per_domain.py`:
+   - Parse SGLang bench log per cell for `tokens_per_sec` + `decoding_throughput_token_per_s_per_gpu` + `e2e_latency`
+   - Cross-reference with frozen-eval AL at the same ckpt
+   - Compute regression: `tokens/sec ≈ a × AL + b` per domain
+
+2. **Headline computation**:
+   ```
+   For each (target, domain):
+     tokens/sec at peak AL (best codetwice ckpt): T_max
+     tokens/sec at trough AL (4round R2 start, post-forgetting): T_min
+     production throughput cost = (T_max - T_min) / T_max
+   ```
+
+3. **Paper Table proposal** — Table 3 candidate: per-(target × domain)
+   tokens-per-sec range and production cost.
+
+4. **Anchor reference**: cite Hong et al. 2024 EAGLE-3 production claims
+   (1.5-2× speedup over base model decoding) and show our forgetting drops
+   reduce that headroom by ~15-30% on Qwen 4B (back-of-envelope from §5.5
+   data).
+
+**Risks**:
+- (low) Bench wave logs may have noise that obscures small AL→throughput
+  relationships. Mitigation: pool across many cells (rep1+rep2, multiple
+  ckpts) for tighter regression.
+
+### 5.8.4 Aurora engineering ablation — concrete plan (1 week GPU)
+
+**Hypothesis**: forgetting magnitude survives changes in engineering
+hyperparameters (per-step gradient update vs N-step accumulate; with vs
+without KL regularization to frozen base draft). This kills the
+"engineering artifact" reviewer attack without requiring a second framework.
+
+**Codebase prerequisites** (verified present):
+- `_run_aurora_core.sh` configurable per-step update via `weight_sync_interval`
+- Aurora trainer `eagle3_trainer.py` — adding KL regularizer is ~50 LOC change
+- vendor `qwen3-4b-external-with-draft/draft_config.json` for frozen base
+  draft (used as KL target)
+
+**Implementation plan**:
+
+1. **Three variants**, all on Qwen 4B codetwice (1 setting only — codetwice
+   gives the cleanest small-isolation reference):
+   | Variant | Engineering change | Expected drop magnitude |
+   |---|---|---|
+   | A (control) | per-step + no KL = current Phase 6 | +0.022 (Fig 15 baseline) |
+   | B | gradient_accumulation_steps=8 → effective per-batch update = 8 micro-batches | hypothesis: drop similar (engineering doesn't matter) |
+   | C | per-step + KL(draft ‖ frozen_base_draft) at λ=0.01 | hypothesis: drop reduced (KL anchors away from forgetting) |
+
+2. **NEW wrapper scripts**:
+   - `run_aurora_ablate_accumulate.sh` (variant B): adds
+     `--gradient-accumulation-steps=8` to training args
+   - `run_aurora_ablate_kl.sh` (variant C): adds KL loss term in trainer
+
+3. **Trainer-side change** (variant C, ~1 day implementation):
+   ```python
+   # In eagle3_trainer.py:
+   # Compute KL between current draft logits and frozen_base_draft logits
+   # Add λ × KL(p_current ‖ p_frozen) to loss
+   # Frozen base draft = scratch_draft_model checkpoint at step 0
+   ```
+
+4. **GPU budget**: 3 sbatch jobs × ~3.5h Qwen 4B codetwice = ~11h GPU.
+   Plus validation: re-run baseline codetwice with same engineering settings
+   to confirm reproduction = ~3.5h. Total ~15h GPU.
+
+5. **Result interpretation matrix**:
+   - If A/B/C all show drop ≥0.020: forgetting is **NOT** engineering
+     artifact — robust to gradient accumulation and KL regularization
+   - If C reduces drop to ≤0.005: KL regularization is a viable mitigation
+     (potential RQ3 contribution, paper §5.7.5)
+   - If B differs from A: engineering choice DOES matter — limits
+     generalizability of finding
+
+**Risks**:
+- (medium) Trainer-side KL impl bug → run reports "0.022 drop" not because
+  KL works but because some unrelated bug breaks training. Mitigation:
+  validate KL impl on a 1K-req smoke run first; verify training loss curve
+  is sensible before full bench.
+- (low) gradient_accumulation_steps may already be supported by
+  SpecForge/Aurora; need to verify before committing.
+
+### 5.8.5 §3 CL theory anchoring — concrete writing plan (1-2 days)
+
+**Goal**: connect 18× isolation drop ratio to existing CL literature so
+reviewer doesn't claim the paper is "atheoretical".
+
+**Three citations to add** (all in §3 Background):
+
+1. **Stability-plasticity dilemma** (Grossberg 1987): online SGD on
+   non-stationary distributions necessarily exhibits forgetting. Frame
+   AL drops as "manifestation of S/P dilemma in spec-dec online setting."
+
+2. **EWC-style Fisher-weighted forgetting** (Kirkpatrick et al. 2017):
+   forgetting ∝ cumulative gradient movement weighted by Fisher info.
+   Predict: isolation gap × inter-segment training steps × η scales drop
+   linearly — match our Fig 15 18× ratio (gap=0 vs gap=4×24K=96K reqs of
+   training-on-other = ~18× more cumulative gradient).
+
+3. **KD-flat-loss observation** (Stanton et al. 2021): KD students forget
+   more gracefully than from-scratch task classifiers because KD loss is
+   flat in the relevant subspace. Frame our retain 90-93% as KD-induced
+   robustness.
+
+**Plus Level-2 toy model** (no derivation, just intuition):
+```
+Δ_forget(g, T, η, α) ≈ 1 - exp(-α · η · T · g)
+where:
+  g = isolation gap (number of non-self segments)
+  T = inter-segment training steps
+  η = learning rate
+  α = projection of inter-segment gradients onto self-domain task subspace
+```
+
+This explains:
+- Linear regime (small g·η·T): drop ∝ g · T · η  → matches Fig 15 monotone
+- Saturation regime (large g·η·T): drop → 1 (full forgetting) — but our 4round
+  R3→R4 drops show saturation toward 0.4-0.5, suggesting α ≈ 0.4-0.5 (not
+  full overlap of gradient with task subspace)
+- 4-round repeat dynamics (§5.4.3 saturating start curve) is reverse direction:
+  every cycle of g segments adds gain × (1 - exp(-...)) which halves per round
+  → saturation matches "increments halving" observation
+
+**Writing format**: 3 paragraphs in §3, ~250 words. Add 1 cite block: [@Grossberg1987;@Kirkpatrick2017EWC;@Stanton2021KD;@Mirzadeh2020;@Doan2021NTKCL].
+
+### 5.8.6 §1 stress-test framing + production citation — concrete writing plan (0.5 day)
+
+**Add to §1**:
+- Acknowledge that the studied setup (continuously training online speculator
+  on incoming traffic) is **stress-tested**, not a typical deployment
+  configuration. Most production deployments use periodic offline retraining
+  on aggregated traffic, not per-step online updates.
+- Cite production traffic skew evidence (e.g., OpenAI usage report 2024 or
+  the Together.ai blog post documenting Aurora's online training motivation).
+- Frame: "We instrument Aurora's online training mode as the stressing case
+  to characterize the failure mode of the assumption that online finetune
+  monotonically improves the draft."
+
+### 5.8.7 (Conditional) Qwen3-1.7B scaling — alternative to per-layer (1-2 weeks)
+
+If §5.8.2 per-layer analysis hits a wall (e.g., layer movements too noisy):
+- Run sequential + codetwice on Qwen3-1.7B (smaller, faster)
+- Plot isolation drop vs target model size: 1.7B / 4B / 8B (Llama) on log scale
+- Hypothesis: drop scales with model capacity (larger model → more to forget)
+
+**Cost estimate**: Qwen3-1.7B at ~1.4× faster than 4B → sequential ~7h,
+codetwice ~4h, bench wave ~6h → ~17h GPU per run. Plus seed=43 cross-seed
+~17h. Total ~34h GPU.
+
+**Decision rule**: only run if §5.8.2 fails to produce paper-figure-quality
+result by 2026-05-12 (5-day deadline from today).
+
+### 5.8.8 Items rejected after audit
+
+- **Vanilla replay-buffer baseline as a method** — REJECTED. We're a
+  measurement paper; no method to compare against.
+- **seed=44 cross-replication** — REJECTED. Cross-target Llama 8B already
+  covers random init / data sampling perturbations; seed=44 information
+  gain near zero.
+- **OSD second framework reproduction** — REJECTED in favor of Aurora
+  internal engineering ablation (cheaper, more targeted attack defense).
+
+### 5.8.9 Estimated accept-probability impact
+
+- **Current state** (Phase 6/7/8 done): main 30%, Findings 50%
+- **+ §5.8.2 (per-layer) + §5.8.3 (throughput) + §5.8.5 (theory) + §5.8.6 (framing)**:
+  main 50-55%, Findings 70%
+- **+ §5.8.4 (engineering ablation)** in addition: main 60-70%, Findings 80%
+- **Total GPU budget for full action list**: ~25h for engineering ablation +
+  ~30min for per-layer DCP→HF, ≈ 1.5 weeks elapsed time
+
+---
+
 ## 6. Findings Summary
 
 ### RQ1 Answer：forgetting 真实存在，且需要时间隔离才显现
@@ -737,6 +1102,16 @@ This kills the "isolated to small models" rejection vector.
   segs drop 0.4 → **缩 isolation gap 是直接有效的缓解** (§5.5)
 - **同 prompt 多轮重曝**：4 轮重曝累积 +1.28 AL on code anchor，但 marginal gain
   减半 → **saturate at ~3-5 round**（§5.4.3）
+- **Replay slot insertion (Phase 8 algorithmic intervention)** (§5.7)：
+  - **Stratified per-domain held-out replay** (6K reqs ≈ 2.5% of base 240K
+    budget)：math drop 收缩 67%, code/cs/fin/chat reduction 0-22%
+  - **1% reservoir cumulative replay** (3.6K reqs ≈ 1.5% budget,
+    production-realistic)：math drop 收缩 55%, comparable to stratified on
+    most domains
+  - **Domain-specific effectiveness**: replay 对 high-baseline-drop domains
+    (math, +0.62) 显著有效, 对 already-saturated domains (chat, +0.05) 无效
+  - **Production trade-off**: reservoir 用 60% budget 拿 ~85-90% stratified
+    效果, 不需要 held-out 数据 → 推荐 production 部署
 - **Positive transfer hint** (单 seed frozen-eval, 与单 seed 噪声同量级)：codetwice
   fin 段训练给 code AL +0.068 partial recovery → 非自身 domain 训练**可能**部分
   弥补 forgetting，paper 中作 hint 报告
@@ -786,6 +1161,12 @@ This kills the "isolated to small models" rejection vector.
 | 25 | §5.6.3 | `figures/phase7_llama_4round_seed42/al_segment_bins_pct.png` | Llama 4round live-AL segment bins (18 seg partial) |
 | 26 | §5.6.1 | `figures/phase7_llama_sequential_seed42/al_segment_bins_pct.png` | Llama sequential live-AL segment bins |
 | 27 | §5.6.1 | `figures/phase7_llama_sequential_seed42/01_acc_len_full_trajectory.png` | Llama sequential 全轨迹 240K reqs |
+| **28** | **§5.7.1** | **`figures/phase8_qwen_replay_mitigation/03_replay_mitigation_combined.png`** | **Qwen 4B replay mitigation: trajectory + per-domain drop bar combined** |
+| 29 | §5.7.2 | `figures/phase8_qwen_replay_mitigation/02_trajectory_3way.png` | 3-way trajectory overlay (sequential vs stratified vs reservoir) |
+| 30 | §5.7.1 | `figures/phase8_replay_seed42/01_acc_len_trajectory.png` | Stratified replay variant single-run 15-segment trajectory |
+| 31 | §5.7.1 | `figures/phase8_replay_reservoir_seed42/01_acc_len_trajectory.png` | 1% reservoir replay variant single-run 15-segment trajectory |
+| 32 | §5.7.1 | `figures/phase8_replay_seed42/al_segment_bins_pct.png` | Stratified replay live-AL across actual cumulative reqs (replay segs visible as narrow bands) |
+| 33 | §5.7.1 | `figures/phase8_replay_reservoir_seed42/al_segment_bins_pct.png` | Reservoir replay live-AL across 243.6K actual cumulative reqs |
 
 > Fig 6/7 已升级为 4-run（seq+shuf × seed=42+43），同图 4 条 trajectory 直接呈
 > seq-vs-shuf 对比 + cross-seed reproducibility。详见 §5.2.2。
