@@ -26,10 +26,23 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 DOMAINS = ["math", "code", "commonsense", "finance", "chat"]
+# Phase 8 was trained on Qwen3-4B (verified via run_meta.json target_model_path).
+# The proper sequential baseline is therefore the Qwen sequential run, NOT the
+# Llama-3.1-8B cross-target reproduction (Phase 7 was Qwen vs Llama comparison
+# at the SEQUENTIAL setting; Phase 8 mitigation is Qwen + replay variants).
 RUNS = {
-    "sequential": "experiments/Aurora-demo1/results/phase7_llama_sequential_seed42/al_segment_bins.csv",
-    "VariantA":   "experiments/Aurora-demo1/results/phase8_replay_seed42/al_segment_bins.csv",
-    "VariantBp":  "experiments/Aurora-demo1/results/phase8_replay_reservoir_seed42/al_segment_bins.csv",
+    "Qwen3-4B sequential (no replay, baseline)":
+        "experiments/Aurora-demo1/results/sequential_seed42/al_segment_bins.csv",
+    "Qwen3-4B + stratified per-domain replay (6K reqs from held-out [48K:50K])":
+        "experiments/Aurora-demo1/results/phase8_replay_seed42/al_segment_bins.csv",
+    "Qwen3-4B + 1% reservoir cumulative replay (3.6K reqs random shuffle of seen)":
+        "experiments/Aurora-demo1/results/phase8_replay_reservoir_seed42/al_segment_bins.csv",
+}
+# Short keys for table headers (descriptive but compact)
+RUN_SHORT = {
+    "Qwen3-4B sequential (no replay, baseline)": "sequential",
+    "Qwen3-4B + stratified per-domain replay (6K reqs from held-out [48K:50K])": "stratified replay",
+    "Qwen3-4B + 1% reservoir cumulative replay (3.6K reqs random shuffle of seen)": "1% reservoir replay",
 }
 
 
@@ -79,14 +92,9 @@ def parse_run(csv_path):
 
 
 RUN_COLORS = {
-    "sequential": "#7f8c8d",
-    "VariantA": "#1f77b4",
-    "VariantBp": "#2ca02c",
-}
-RUN_LABELS = {
-    "sequential": "Sequential baseline (no replay)",
-    "VariantA": "Variant A: stratified per-domain held-out (6K replay)",
-    "VariantBp": "Variant B': 1% reservoir cumulative random (3.6K replay)",
+    "Qwen3-4B sequential (no replay, baseline)": "#7f8c8d",
+    "Qwen3-4B + stratified per-domain replay (6K reqs from held-out [48K:50K])": "#1f77b4",
+    "Qwen3-4B + 1% reservoir cumulative replay (3.6K reqs random shuffle of seen)": "#2ca02c",
 }
 DOMAIN_COLORS = {
     "math": "#1f77b4",
@@ -97,17 +105,20 @@ DOMAIN_COLORS = {
 }
 
 
+RUN_KEYS_ORDERED = list(RUNS.keys())  # 0=baseline, 1=stratified, 2=reservoir
+
+
 def _plot_bar_only(ax, run_data):
     n_dom = len(DOMAINS)
     x = np.arange(n_dom)
     bar_w = 0.27
-    for i, run in enumerate(["sequential", "VariantA", "VariantBp"]):
+    for i, run in enumerate(RUN_KEYS_ORDERED):
         vals = []
         for d in DOMAINS:
             data = run_data.get(run, {}).get(d, (None, None))
             vals.append(0.0 if data[0] is None else data[0] - data[1])
         offsets = x + (i - 1) * bar_w
-        ax.bar(offsets, vals, bar_w, label=RUN_LABELS[run], color=RUN_COLORS[run],
+        ax.bar(offsets, vals, bar_w, label=run, color=RUN_COLORS[run],
                edgecolor="white", linewidth=0.7, alpha=0.92)
         for off, v in zip(offsets, vals):
             ax.text(off, v + 0.015, f"{v:+.2f}", ha="center",
@@ -118,7 +129,7 @@ def _plot_bar_only(ax, run_data):
     ax.set_xlabel("domain")
     ax.set_ylabel("AL forgetting drop  (end_R1 − start_R2)")
     ax.set_title("R1→R2 forgetting drop per domain  (positive = forgetting)")
-    ax.legend(loc="upper right", fontsize=8.5, framealpha=0.95)
+    ax.legend(loc="upper right", fontsize=7.5, framealpha=0.95)
     ax.grid(axis="y", linestyle=":", alpha=0.35)
 
 
@@ -126,7 +137,7 @@ def _plot_trajectory_with_markers(ax, run_specs, run_data):
     """Left panel: smoothed AL trajectory per run on common normalized x,
     with markers at the (end_R1, start_R2) data points used in the bar
     chart for each domain. Domain shading from sequential's segment layout."""
-    seq_run = "phase7_llama_sequential_seed42"
+    seq_run = "sequential_seed42"  # Qwen 4B sequential — matches Phase 8 target
     base = Path("experiments/Aurora-demo1/results") / seq_run
     if not (base / "acc_len_per_step.tsv").exists():
         ax.text(0.5, 0.5, "(missing sequential baseline)", ha="center", va="center",
@@ -295,15 +306,14 @@ def plot_drop_3way(run_data, out_path):
     ax_traj = fig.add_subplot(gs[0])
     ax_bar = fig.add_subplot(gs[1])
 
-    run_specs = [
-        ("sequential", RUN_COLORS["sequential"], "phase7_llama_sequential_seed42"),
-        ("VariantA",   RUN_COLORS["VariantA"],   "phase8_replay_seed42"),
-        ("VariantBp",  RUN_COLORS["VariantBp"],  "phase8_replay_reservoir_seed42"),
-    ]
+    run_keys = RUN_KEYS_ORDERED
+    run_paths = ["sequential_seed42", "phase8_replay_seed42",
+                 "phase8_replay_reservoir_seed42"]
+    run_specs = [(k, RUN_COLORS[k], path) for k, path in zip(run_keys, run_paths)]
     _plot_trajectory_with_markers(ax_traj, run_specs, run_data)
     _plot_bar_only(ax_bar, run_data)
 
-    fig.suptitle("Phase 8 RQ3 mitigation: replay reduces R1→R2 forgetting drop\n"
+    fig.suptitle("Phase 8 RQ3 mitigation: replay reduces R1→R2 forgetting drop on Qwen3-4B\n"
                  "Left = live-AL trajectory with markers at (end_R1, start_R2);  "
                  "Right = drop = ▼ − ▲ per domain per variant",
                  fontsize=12, fontweight="bold", y=1.02)
@@ -317,7 +327,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out-fig", type=Path,
-                    default=Path("experiments/Aurora-demo1/figures/phase8_replay_drop_3way.png"))
+                    default=Path("experiments/Aurora-demo1/figures/phase8_qwen_replay_mitigation/03_replay_mitigation_combined.png"))
     args = ap.parse_args()
 
     run_data = {n: parse_run(p) for n, p in RUNS.items() if Path(p).exists()}
@@ -325,72 +335,76 @@ def main():
     if missing:
         print(f"WARN: missing al_segment_bins.csv for: {missing}")
 
+    keys = RUN_KEYS_ORDERED
+    short = [RUN_SHORT[k] for k in keys]
     print()
-    print("=== Per-domain forgetting drop (Delta R1->R2, live AL pct_1) ===")
+    print("=== Per-domain R1→R2 forgetting drop on Qwen3-4B (live AL pct_1) ===")
     print("end_R1 = last 1% of round1/X segment;  start_R2 = first 1% of round2/X segment")
+    for k in keys:
+        print(f"  • {k}")
     print()
-    h = "{:<12} | {:>9} {:>9} {:>8} | {:>9} {:>9} {:>8} | {:>9} {:>9} {:>8}".format(
-        "domain",
-        "seq_eR1", "seq_sR2", "seq_drop",
-        "A_eR1", "A_sR2", "A_drop",
-        "Bp_eR1", "Bp_sR2", "Bp_drop",
+    h = "{:<12} | ".format("domain") + " | ".join(
+        f"{s+'_eR1':>10} {s+'_sR2':>10} {s+'_drop':>9}" for s in short
     )
     print(h)
     print("-" * len(h))
     for d in DOMAINS:
         cells = ["{:<12}".format(d)]
-        for run in ["sequential", "VariantA", "VariantBp"]:
-            data = run_data.get(run, {}).get(d, (None, None))
+        for k in keys:
+            data = run_data.get(k, {}).get(d, (None, None))
             if data[0] is None:
-                cells.append("{:>30}".format("N/A"))
+                cells.append("{:>32}".format("N/A"))
                 continue
-            e, s = data
-            cells.append("{:>9.3f} {:>9.3f} {:>+8.3f}".format(e, s, e - s))
+            e, s_ = data
+            cells.append("{:>10.3f} {:>10.3f} {:>+9.3f}".format(e, s_, e - s_))
         print(" | ".join(cells))
 
     print()
-    print("=== Drop reduction vs sequential baseline (positive = replay reduces forgetting) ===")
+    print("=== Drop reduction vs Qwen3-4B sequential baseline (positive = replay reduces forgetting) ===")
     print()
-    h2 = "{:<12} | {:>10} | {:>10} | {:>10} | {:>10} | {:>10}".format(
-        "domain", "seq_drop", "A_drop", "A_red%", "Bp_drop", "Bp_red%"
+    h2 = "{:<12} | {:>11} | ".format("domain", "sequential drop") + " | ".join(
+        f"{s+' drop':>11} {s+' red%':>10}" for s in short[1:]
     )
     print(h2)
     print("-" * len(h2))
     for d in DOMAINS:
-        sd = run_data.get("sequential", {}).get(d, (None, None))
-        ad = run_data.get("VariantA", {}).get(d, (None, None))
-        bd = run_data.get("VariantBp", {}).get(d, (None, None))
-        if sd[0] is None:
+        seq_data = run_data.get(keys[0], {}).get(d, (None, None))
+        if seq_data[0] is None:
             continue
-        seqDrop = sd[0] - sd[1]
-        aDrop = (ad[0] - ad[1]) if ad[0] is not None else float("nan")
-        bDrop = (bd[0] - bd[1]) if bd[0] is not None else float("nan")
-        aRed = (1 - aDrop / seqDrop) * 100 if seqDrop != 0 else float("nan")
-        bRed = (1 - bDrop / seqDrop) * 100 if seqDrop != 0 else float("nan")
-        print("{:<12} | {:>+10.3f} | {:>+10.3f} | {:>+9.1f}% | {:>+10.3f} | {:>+9.1f}%".format(
-            d, seqDrop, aDrop, aRed, bDrop, bRed
-        ))
+        seqDrop = seq_data[0] - seq_data[1]
+        cells = ["{:<12}".format(d), "{:>+11.3f}".format(seqDrop)]
+        for k in keys[1:]:
+            v = run_data.get(k, {}).get(d, (None, None))
+            if v[0] is None:
+                cells.append("{:>23}".format("N/A"))
+                continue
+            vDrop = v[0] - v[1]
+            red = (1 - vDrop / seqDrop) * 100 if seqDrop != 0 else float("nan")
+            cells.append("{:>+11.3f} {:>+9.1f}%".format(vDrop, red))
+        print(" | ".join(cells))
+
     print()
-    print("=== Absolute start_R2 lift (where does R2 start AL come up to vs seq?) ===")
+    print("=== Absolute start_R2 AL lift vs sequential baseline ===")
     print("Robust to commonsense-style artifact where seq drop is near zero.")
     print()
-    h3 = "{:<12} | {:>10} | {:>10} | {:>10} | {:>10} | {:>10}".format(
-        "domain", "seq_sR2", "A_sR2", "A lift", "Bp_sR2", "Bp lift"
+    h3 = "{:<12} | {:>11} | ".format("domain", "seq start_R2") + " | ".join(
+        f"{s+' start':>11} {s+' lift':>10}" for s in short[1:]
     )
     print(h3)
     print("-" * len(h3))
     for d in DOMAINS:
-        sd = run_data.get("sequential", {}).get(d, (None, None))
-        ad = run_data.get("VariantA", {}).get(d, (None, None))
-        bd = run_data.get("VariantBp", {}).get(d, (None, None))
-        if sd[0] is None:
+        seq_data = run_data.get(keys[0], {}).get(d, (None, None))
+        if seq_data[0] is None:
             continue
-        seqStart = sd[1]
-        aStart = ad[1] if ad[0] is not None else float("nan")
-        bStart = bd[1] if bd[0] is not None else float("nan")
-        print("{:<12} | {:>10.3f} | {:>10.3f} | {:>+10.3f} | {:>10.3f} | {:>+10.3f}".format(
-            d, seqStart, aStart, aStart - seqStart, bStart, bStart - seqStart
-        ))
+        seqStart = seq_data[1]
+        cells = ["{:<12}".format(d), "{:>11.3f}".format(seqStart)]
+        for k in keys[1:]:
+            v = run_data.get(k, {}).get(d, (None, None))
+            if v[0] is None:
+                cells.append("{:>22}".format("N/A"))
+                continue
+            cells.append("{:>11.3f} {:>+10.3f}".format(v[1], v[1] - seqStart))
+        print(" | ".join(cells))
     print()
     plot_drop_3way(run_data, args.out_fig)
 
