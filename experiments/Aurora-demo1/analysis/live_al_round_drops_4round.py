@@ -114,11 +114,23 @@ def compute_drops(seg_data: dict[int, dict]) -> dict[str, list[dict]]:
     out: dict[str, list[dict]] = {}
     for domain in DOMAIN_ORDER:
         segs = domain_segs.get(domain, [])
-        if len(segs) < 4:
-            print(f"  WARN: {domain} has only {len(segs)} segments; skipping")
+        if len(segs) < 2:
+            # Need at least 2 round occurrences for any transition.
+            print(f"  WARN: {domain} has only {len(segs)} segments; skipping (need >=2)")
             continue
+        # Phase 7 lesson: 86046 4round only ran 18/20 segs (R4 fin/chat skipped).
+        # Output ALL available transitions for this domain rather than skipping the
+        # whole domain when one column is missing. n_available = len(segs) - 1.
+        if len(segs) < 4:
+            print(
+                f"  NOTE: {domain} has {len(segs)} segments (partial run); "
+                f"emitting {len(segs) - 1} transitions only"
+            )
         rows = []
-        for ra, rb, label in zip([0, 1, 2], [1, 2, 3], TRANSITIONS):
+        n_transitions = min(len(segs) - 1, 3)  # cap at 3 (R1→R2, R2→R3, R3→R4)
+        for ra, rb, label in zip(
+            range(n_transitions), range(1, n_transitions + 1), TRANSITIONS[:n_transitions]
+        ):
             end_prior = seg_data[segs[ra]]["last"]
             start_next = seg_data[segs[rb]]["first"]
             rows.append(
@@ -184,11 +196,19 @@ def plot_grouped_bars(
     bar_w = 0.8 / n_tr
     x = np.arange(n_dom)
 
+    # Phase 7 lesson: some domains may have fewer transitions (partial run).
+    # Skip domains/transitions cleanly without index error.
     for i, label in enumerate(TRANSITIONS):
-        vals = [drops[d][i]["drop"] for d in domains_present]
-        offsets = x + (i - (n_tr - 1) / 2.0) * bar_w
+        vals = []
+        bar_xs = []
+        for di, d in enumerate(domains_present):
+            if i < len(drops[d]):
+                vals.append(drops[d][i]["drop"])
+                bar_xs.append(x[di] + (i - (n_tr - 1) / 2.0) * bar_w)
+        if not vals:
+            continue
         ax.bar(
-            offsets,
+            bar_xs,
             vals,
             width=bar_w,
             label=label,
@@ -196,7 +216,7 @@ def plot_grouped_bars(
             edgecolor="white",
             linewidth=0.7,
         )
-        for off, v in zip(offsets, vals):
+        for off, v in zip(bar_xs, vals):
             ax.text(
                 off,
                 v + 0.012 * np.sign(v) + 0.005,

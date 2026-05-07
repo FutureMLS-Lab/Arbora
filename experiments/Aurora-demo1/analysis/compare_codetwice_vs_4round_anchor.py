@@ -281,7 +281,23 @@ def main() -> int:
     ax.legend(loc="lower right", fontsize=10.5, framealpha=0.95)
     ax.grid(True, linestyle=":", alpha=0.35)
     ax.set_xlim(0.5, 4.5)
-    ax.set_ylim(0.5, 2.95)
+    # Auto-fit y-axis to actual data range (Phase 7 Llama Fig 15: code² end
+    # values 3.122/3.183 exceed hardcoded 2.95 → labels rendered above plot
+    # area). Use data max + headroom so labels always fit.
+    all_vals = [
+        codetwice["code1_start"],
+        codetwice["code1_end"],
+        codetwice["code2_start"],
+        codetwice["code2_end"],
+        fourround["code1_start"],
+        fourround["code1_end"],
+        fourround["code2_start"],
+        fourround["code2_end"],
+    ]
+    y_max_data = max(all_vals)
+    y_min_data = min(all_vals)
+    # 0.30 headroom for annotation labels above/below data points
+    ax.set_ylim(max(0.0, y_min_data - 0.10), y_max_data + 0.30)
 
     plt.tight_layout()
     args.out.parent.mkdir(parents=True, exist_ok=True)
