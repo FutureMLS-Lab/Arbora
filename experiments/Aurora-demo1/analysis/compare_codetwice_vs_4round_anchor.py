@@ -284,15 +284,17 @@ def main() -> int:
     # Auto-fit y-axis to actual data range (Phase 7 Llama Fig 15: code² end
     # values 3.122/3.183 exceed hardcoded 2.95 → labels rendered above plot
     # area). Use data max + headroom so labels always fit.
+    # cd = codetwice series (defined above), fr = 4round series; values are
+    # (mean_AL, n_reqs) tuples — index [0] is the AL.
     all_vals = [
-        codetwice["code1_start"],
-        codetwice["code1_end"],
-        codetwice["code2_start"],
-        codetwice["code2_end"],
-        fourround["code1_start"],
-        fourround["code1_end"],
-        fourround["code2_start"],
-        fourround["code2_end"],
+        cd["code1_start"][0],
+        cd["code1_end"][0],
+        cd["code2_start"][0],
+        cd["code2_end"][0],
+        fr["code1_start"][0],
+        fr["code1_end"][0],
+        fr["code2_start"][0],
+        fr["code2_end"][0],
     ]
     y_max_data = max(all_vals)
     y_min_data = min(all_vals)
