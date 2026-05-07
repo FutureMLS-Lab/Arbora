@@ -317,6 +317,14 @@ def main():
     bdir = find_backup_dir(sys.argv[1] if len(sys.argv) > 1 else None)
     print(f"Backup: {bdir}")
 
+    # Detect shuffled mode — segment names like 'round1/math' are positional
+    # only in shuffled runs (the jsonl content is uniform 5-domain mix per
+    # build_shuffled_segments.py). Domain-colored shading is misleading.
+    shuffled_mode = "shuffled" in bdir.name.lower() or "shuffle" in bdir.name.lower()
+    if shuffled_mode:
+        print(f"Shuffled-mode run detected — using neutral R1/R2 shading "
+              f"(no per-domain colors; segment names = positional labels only)")
+
     acc_lens, step_ts = parse_acc_len_tsv(bdir / "acc_len_per_step.tsv")
     if len(acc_lens) == 0:
         sys.exit("FATAL: no acc_len entries parsed")
@@ -385,15 +393,22 @@ def main():
     fig, ax = plt.subplots(figsize=(15, 5.8))
     cmap = plt.cm.tab20
 
+    n_segs = len(segs)
+    half = n_segs // 2 if n_segs % 2 == 0 else 5  # 10-seg sequential / shuffled
     # Shaded background: nominal segment regions on the cum_req axis. Both the
     # AL line and these regions are aligned by construction now (cum_req is
     # interpolated within each segment from i*PER_SEG to (i+1)*PER_SEG).
-    for i in range(len(segs)):
+    for i in range(n_segs):
         x0 = i * per_seg / 1000
         x1 = (i + 1) * per_seg / 1000
-        domain = SEGMENTS[i].split("/")[1]
-        # Same color for same domain across R1/R2; R2 slightly darker.
-        ax.axvspan(x0, x1, alpha=0.12 if i < 5 else 0.22, color=DOMAIN_COLORS[domain])
+        if shuffled_mode:
+            # Neutral gray; R2 darker. NO per-domain colors.
+            ax.axvspan(x0, x1, alpha=0.12 if i < half else 0.22, color="#9aa0a6")
+        else:
+            domain = SEGMENTS[i].split("/")[1]
+            # Same color for same domain across R1/R2; R2 slightly darker.
+            ax.axvspan(x0, x1, alpha=0.12 if i < half else 0.22,
+                       color=DOMAIN_COLORS[domain])
 
     x = cum_req / 1000  # in K
     # Plot only assigned steps to avoid stray points at x=0 from steps that
@@ -445,33 +460,37 @@ def main():
         )
 
     ymax = max(acc_lens.max() * 1.10, 4.2)
-    for i, seg in enumerate(SEGMENTS):
+    # Iterate only over the actual segments present (n_segs), not the
+    # hardcoded 10 in SEGMENTS — prevents stray labels at far right when
+    # a run has < 10 segs.
+    for i in range(n_segs):
         x_mid = (i + 0.5) * per_seg / 1000
+        if shuffled_mode:
+            label_text = f"seg{i}"
+        else:
+            label_text = SEGMENTS[i].split("/")[-1] if i < len(SEGMENTS) else f"seg{i}"
         ax.text(
             x_mid,
             ymax * 0.97,
-            seg.split("/")[-1],
+            label_text,
             ha="center",
             va="top",
             fontsize=9,
             alpha=0.85,
-            fontweight="bold" if i >= 5 else "normal",
-            color="#1a73e8" if i >= 5 else "#5f6368",
+            fontweight="bold" if i >= half else "normal",
+            color="#1a73e8" if i >= half else "#5f6368",
         )
 
-    r2_start = 5 * per_seg / 1000
+    r2_start = half * per_seg / 1000
     ax.axvline(r2_start, color="#1a73e8", linestyle="-", alpha=0.45, linewidth=1.8)
-    ax.text(
-        r2_start,
-        ymax * 0.06,
-        "  Round 2 begins\n  (revisit each domain)",
-        color="#1a73e8",
-        fontsize=11,
-        fontweight="bold",
-        va="bottom",
-    )
+    if shuffled_mode:
+        r2_label = "  Round 2 begins\n  (next slice of shuffled stream;\n   no prompt repeat)"
+    else:
+        r2_label = "  Round 2 begins\n  (revisit each domain)"
+    ax.text(r2_start, ymax * 0.06, r2_label,
+            color="#1a73e8", fontsize=10, fontweight="bold", va="bottom")
 
-    for i in range(1, 10):
+    for i in range(1, n_segs):
         ax.axvline(
             i * per_seg / 1000, color="black", linestyle=":", alpha=0.30, linewidth=0.7
         )
@@ -488,11 +507,20 @@ def main():
     ax.set_xlabel("Requests served by SGLang (K)")
     ax.set_ylabel("acc_len")
     total_K = len(segs) * per_seg / 1000
-    title = (
-        f"Aurora online training: acc_len trajectory across {int(total_K)}K requests\n"
-        f"(2 rounds × 5 domains × {per_seg // 1000 if per_seg >= 1000 else per_seg}"
-        f"{'K' if per_seg >= 1000 else ''} req per segment)"
+    per_seg_label = (
+        f"{per_seg // 1000}K" if per_seg >= 1000 else f"{per_seg}"
     )
+    if shuffled_mode:
+        title = (
+            f"Aurora online training (shuffled): acc_len trajectory across {int(total_K)}K requests\n"
+            f"({n_segs} positional segments × {per_seg_label} req each;  "
+            f"each segment = uniform 5-domain mix, R2 = next slice of shuffled stream)"
+        )
+    else:
+        title = (
+            f"Aurora online training: acc_len trajectory across {int(total_K)}K requests\n"
+            f"(2 rounds × 5 domains × {per_seg_label} req per segment)"
+        )
     if step_ts is None:
         title += "  [WARN: APPROXIMATE — TSV missing timestamps]"
     ax.set_title(title)

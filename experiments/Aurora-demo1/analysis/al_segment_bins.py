@@ -337,9 +337,13 @@ def plot_bins(
     #     domain repeats (codetwice has 2× code; 4round_codereuse has 4×
     #     of every domain). Pure "code / code" is ambiguous; "code¹ / code²"
     #     reads at a glance.
-    #     For narrow bands (smoke 4round = 1K/seg), full names like
-    #     "commonsense" overflow neighbors. Abbreviate cs/fin so even 1K
-    #     bands stay legible without having to rotate.
+    #     For narrow bands (smoke 4round = 1K/seg, Phase 8 replay = 240-2000
+    #     reqs), full names overflow neighbors. Use 3-tier strategy:
+    #       1. Detect "narrow band" (< 0.4 of widest seg) → use shorter label
+    #          (▼ marker for replay, abbreviated dom name otherwise)
+    #       2. Stagger label y-position alternately (high/lower) for adjacent
+    #          narrow bands to avoid horizontal collision
+    #       3. Use rotation=45 if still too crowded
     DOMAIN_SHORT = {
         "math": "math",
         "code": "code",
@@ -348,29 +352,73 @@ def plot_bins(
         "chat": "chat",
     }
     SUP = {0: "", 1: "¹", 2: "²", 3: "³", 4: "⁴", 5: "⁵"}
+    REPLAY_PREFIX = "replay_after_"
+
     domain_total = defaultdict(int)
     for seg_name, _, _ in segs:
         domain_total[seg_name.split("/")[-1]] += 1
+    seg_widths_K = [(cum_n[i + 1] - cum_n[i]) / 1000.0 for i in range(n_segs)]
+    median_width = sorted(seg_widths_K)[n_segs // 2] if n_segs else 1.0
+
     domain_seen: dict[str, int] = defaultdict(int)
+    narrow_label_idx = 0  # Counter for staggering narrow labels
     for i, (seg_name, _, _) in enumerate(segs):
         domain = seg_name.split("/")[-1]
         domain_seen[domain] += 1
-        sup = (
-            SUP.get(domain_seen[domain], f"^{domain_seen[domain]}")
-            if domain_total[domain] > 1
-            else ""
-        )
         x_mid = (cum_n[i] + cum_n[i + 1]) / 2.0 / 1000.0
-        short = DOMAIN_SHORT.get(domain, domain)
+        is_narrow = seg_widths_K[i] < 0.4 * median_width
+        is_replay = domain.startswith(REPLAY_PREFIX)
+
+        if is_replay:
+            # Replay segs (Phase 8): show short ▼Rk label where k = which
+            # replay slot (1-5). The full name overflows in 240-2K wide bands.
+            # Find the replay slot index by counting prior replay segs.
+            n_prior_replay = sum(
+                1 for j in range(i)
+                if segs[j][0].split("/")[-1].startswith(REPLAY_PREFIX)
+            )
+            label = f"▼R{n_prior_replay + 1}"
+            color = "#888"
+            fontsize = 7
+        elif is_narrow:
+            # Other narrow segs (smoke runs): drop superscript, abbreviate
+            short = DOMAIN_SHORT.get(domain, domain)[:4]
+            label = short
+            color = "#444"
+            fontsize = 7
+        else:
+            sup = (
+                SUP.get(domain_seen[domain], f"^{domain_seen[domain]}")
+                if domain_total[domain] > 1
+                else ""
+            )
+            short = DOMAIN_SHORT.get(domain, domain)
+            label = f"{short}{sup}"
+            color = "#222"
+            fontsize = 9
+
+        # Place label position:
+        #   - main wide segs at top (y=0.97)
+        #   - replay narrow segs DROPPED below (y=0.85) so they don't collide
+        #     with neighboring wide-seg labels at the same x range
+        #   - other narrow segs (smoke runs) staggered at 0.97/0.91
+        if is_replay:
+            y_frac = 0.85
+        elif is_narrow:
+            y_frac = 0.97 if (narrow_label_idx % 2 == 0) else 0.91
+            narrow_label_idx += 1
+        else:
+            y_frac = 0.97
         ax.text(
             x_mid,
-            ymax * 0.97,
-            f"{short}{sup}",
+            ymax * y_frac,
+            label,
             ha="center",
             va="top",
-            fontsize=9,
-            alpha=0.85,
-            fontweight="bold",
+            fontsize=fontsize,
+            alpha=0.95 if is_replay else 0.85,
+            fontweight="bold" if (not is_narrow or is_replay) else "normal",
+            color=color,
         )
 
     # --- Segment boundary dividers ---
