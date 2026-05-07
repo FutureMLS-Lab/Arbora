@@ -6,7 +6,13 @@
 #SBATCH --gres=gpu:8
 #SBATCH --cpus-per-task=72
 #SBATCH --mem=1200G
-#SBATCH --time=12:00:00
+#SBATCH --time=24:00:00
+# Note (2026-05-08): with draft_accumulation_steps=8, each "Training: Xstep"
+# log line covers 8 micro-batches → ~13s/step on Qwen 4B (vs ~1s/step at
+# accumulate=1). 6 segs × 24K reqs × 32 reqs/opt-step = 750 opt-steps/seg
+# × 13s ≈ 2.7h/seg. 6 segs ≈ 16h total. 12h was insufficient — bumped
+# to 24h. First job (90274) used 12h limit and was expected to time out
+# at seg 4/5; data still useful for headline drop comparison (segs 0-2).
 #SBATCH --output=experiments/Aurora-demo1/logs/aurora_ablate_accumulate_%j.log
 #SBATCH --error=experiments/Aurora-demo1/logs/aurora_ablate_accumulate_%j.log
 #SBATCH --chdir=/data/home/chuyi2024/rw/speculative-decoding/SpecForge
