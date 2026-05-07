@@ -220,10 +220,11 @@ def plot_bins(
     bin_kind_label: str,
     out_path: Path,
     title_suffix: str,
+    seg_n_samples: list[int] | None = None,
 ) -> None:
     """One figure with the same X-axis convention as plot_AL_vs_requests.py:
 
-    - x = **cumulative** requests served by SGLang (0 → n_segs × per_seg)
+    - x = **cumulative** requests served by SGLang
     - y = acc_len (trainer-log scale: floor = 0, NOT 1)
     - background = domain-colored bands; same-domain repeats get progressively
       darker alpha so 4 code segments in the 4round_codereuse run are visually
@@ -232,12 +233,27 @@ def plot_bins(
     - per-bin mean as a dense red line spanning all segments + std fill band
     - random-init baseline at y=0 (per README §10.bis: trainer-log
       ``simulated_acc_len`` has range [0, K], NOT the SGLang [1, K+1])
+
+    Variable-length segments (e.g., Phase 8 replay slots with 240/480/720
+    reqs vs base 24K): pass ``seg_n_samples`` (per-seg actual counts read
+    from traffic_timeline.csv n_samples column). When given, x-positions
+    and tick spacing track the actual cumulative reqs per segment instead
+    of the uniform ``per_seg`` assumption. Without it, falls back to
+    uniform behaviour (Phase 6/7 sequential / 4round runs unchanged).
     """
     setup_style()
     fig, ax = plt.subplots(figsize=(15, 6))
 
     n_segs = len(segs)
-    total_K = n_segs * per_seg / 1000.0
+    # Per-seg cumulative req boundaries. cum_n[i] = sum of n_samples[0..i-1].
+    # cum_n has length n_segs + 1. For uniform runs this equals s * per_seg.
+    if seg_n_samples is not None and len(seg_n_samples) == n_segs:
+        cum_n = [0]
+        for n in seg_n_samples:
+            cum_n.append(cum_n[-1] + int(n))
+    else:
+        cum_n = [s * per_seg for s in range(n_segs + 1)]
+    total_K = cum_n[-1] / 1000.0
 
     # --- ymax: scale purely to actual data (no fixed floor — smoke runs only
     #     reach ~1.0 so a hardcoded 4.2 floor would leave half the canvas empty).
@@ -247,8 +263,8 @@ def plot_bins(
     domain_occ_bg: dict[str, int] = defaultdict(int)
     alpha_steps = [0.10, 0.16, 0.22, 0.28]
     for s, (seg_name, _, _) in enumerate(segs):
-        x0 = s * per_seg / 1000.0
-        x1 = (s + 1) * per_seg / 1000.0
+        x0 = cum_n[s] / 1000.0
+        x1 = cum_n[s + 1] / 1000.0
         domain = seg_name.split("/")[-1]
         occ = domain_occ_bg[domain]
         domain_occ_bg[domain] += 1
@@ -297,7 +313,7 @@ def plot_bins(
             continue
         xs_mid = np.array(
             [
-                (s * per_seg + (r["bin_start_req"] + r["bin_end_req"]) / 2.0) / 1000.0
+                (cum_n[s] + (r["bin_start_req"] + r["bin_end_req"]) / 2.0) / 1000.0
                 for r in seg_rows
             ]
         )
@@ -344,7 +360,7 @@ def plot_bins(
             if domain_total[domain] > 1
             else ""
         )
-        x_mid = (i + 0.5) * per_seg / 1000.0
+        x_mid = (cum_n[i] + cum_n[i + 1]) / 2.0 / 1000.0
         short = DOMAIN_SHORT.get(domain, domain)
         ax.text(
             x_mid,
@@ -360,7 +376,7 @@ def plot_bins(
     # --- Segment boundary dividers ---
     for i in range(1, n_segs):
         ax.axvline(
-            i * per_seg / 1000.0,
+            cum_n[i] / 1000.0,
             color="black",
             linestyle=":",
             alpha=0.30,
@@ -377,12 +393,12 @@ def plot_bins(
     ax.set_xlim(0, total_K)
     ax.set_ylim(0, ymax)
     # One tick per segment boundary so ticks line up with the shading.
-    tick_step = per_seg / 1000.0
-    ax.set_xticks(np.arange(0, total_K + tick_step / 2, tick_step))
-    ax.set_xticklabels(
-        [f"{t:g}" for t in np.arange(0, total_K + tick_step / 2, tick_step)]
-    )
-    ax.set_title(f"AL trajectory across {int(total_K)}K requests — {title_suffix}")
+    # For variable-length runs (Phase 8 with replays), this places ticks at
+    # the actual cumulative req counts per segment, not uniform multiples.
+    tick_xs = [c / 1000.0 for c in cum_n]
+    ax.set_xticks(tick_xs)
+    ax.set_xticklabels([f"{t:g}" for t in tick_xs], fontsize=8)
+    ax.set_title(f"AL trajectory across {total_K:.1f}K requests — {title_suffix}")
     ax.legend(loc="lower right", fontsize=10)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -428,6 +444,23 @@ def main() -> int:
         print("FATAL: traffic_timeline.csv has no rows", file=sys.stderr)
         return 1
     per_seg = per_seg_requests_from_timeline(timeline_path, default=PER_SEG_DEFAULT)
+
+    # Per-seg actual n_samples (Phase 8 replay slots are NOT uniform per_seg —
+    # they're 240/480/720/960/1200 reqs for B' or 400-2000 for A). Read
+    # n_samples per row so plot bands and ticks track the real cumulative
+    # x positions.
+    seg_n_samples: list[int] = []
+    with open(timeline_path) as f:
+        for r in csv.DictReader(f):
+            ec = (r.get("exit_code") or "").strip()
+            if ec and ec != "0":
+                continue
+            try:
+                seg_n_samples.append(int(r.get("n_samples", per_seg)))
+            except (ValueError, TypeError):
+                seg_n_samples.append(per_seg)
+    if len(seg_n_samples) != len(segs):
+        seg_n_samples = None  # type: ignore  # falls back to uniform inside plot_bins
 
     cum_req, seg_idx = steps_to_cum_requests_ts(step_ts, segs, per_seg=per_seg)
     # Within-segment reqs: subtract the segment offset.
@@ -494,6 +527,7 @@ def main() -> int:
             bin_kind_label=f"pct_{args.bin_pct:g}",
             out_path=plot_prefix.with_name(plot_prefix.name + "_pct.png"),
             title_suffix=f"percentile bins ({args.bin_pct:g}% wide)",
+            seg_n_samples=seg_n_samples,
         )
     if reqs_rows:
         plot_bins(
@@ -506,6 +540,7 @@ def main() -> int:
             bin_kind_label=f"reqs_{args.bin_reqs}",
             out_path=plot_prefix.with_name(plot_prefix.name + "_reqs.png"),
             title_suffix=f"absolute-reqs bins ({args.bin_reqs} reqs wide)",
+            seg_n_samples=seg_n_samples,
         )
     return 0
 
