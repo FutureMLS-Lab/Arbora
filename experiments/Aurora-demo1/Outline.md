@@ -1035,25 +1035,51 @@ relevance.
 parses 1920 bench cells across 3 runs (Phase 6 codetwice/4round + Phase 7
 Llama codetwice), extracts mean accept_len + tokens/sec per cell.
 
-**Headline result — per-domain throughput cost from forgetting**:
+**Headline result — per-domain throughput cost from forgetting**
+(full-expand 2026-05-08, 3056 bench cells across 4 runs):
 
-| Run | Domain | Peak tok/s | Trough tok/s | **Cost** |
-|---|---|---:|---:|---:|
-| Phase 6 codetwice (Qwen 4B) | math | 528.5 | 426.6 | **−19.3%** |
-| | code | 400.9 | 230.1 | **−42.6%** |
-| | commonsense | 365.2 | 212.2 | **−41.9%** |
-| | finance | 379.9 | 209.5 | **−44.9%** |
-| | chat | 385.7 | 204.5 | **−47.0%** |
-| Phase 7 codetwice (Llama 8B) | math | 351.1 | 235.5 | −32.9% |
-| | code | 367.6 | 142.1 | **−61.3%** |
-| | commonsense | 300.0 | 142.6 | −52.5% |
-| | finance | 321.9 | 141.6 | −56.0% |
-| | chat | 312.4 | 140.7 | −54.9% |
-| Phase 6 4round (Qwen 4B) | math | 668.0 | 224.6 | **−66.4%** |
-| | code | 416.6 | 220.5 | −47.1% |
-| | commonsense | 361.6 | 209.4 | −42.1% |
-| | finance | 351.7 | 199.5 | −43.3% |
-| | chat | 343.6 | 191.4 | −44.3% |
+| Run | Domain | Peak tok/s | Trough tok/s | **Cost** | n cells |
+|---|---|---:|---:|---:|---:|
+| Phase 6 codetwice (Qwen 4B) | math | 528.5 | 426.6 | **−19.3%** | 72 |
+| | code | 400.9 | 230.1 | **−42.6%** | 72 |
+| | commonsense | 365.2 | 212.2 | **−41.9%** | 72 |
+| | finance | 379.9 | 209.5 | **−44.9%** | 72 |
+| | chat | 385.7 | 204.5 | **−47.0%** | 72 |
+| Phase 6 4round (Qwen 4B) | math | 621.3 | 423.9 | **−31.8%** | 240 |
+| | code | 446.1 | 230.8 | **−48.3%** | 240 |
+| | commonsense | 402.7 | 211.2 | **−47.5%** | 240 |
+| | finance | 409.4 | 207.7 | **−49.3%** | 240 |
+| | chat | 411.6 | 198.8 | **−51.7%** | 240 |
+| Phase 7 codetwice (Llama 8B) | math | 351.1 | 235.5 | −32.9% | 72 |
+| | code | 367.6 | 142.1 | **−61.3%** | 72 |
+| | commonsense | 300.0 | 142.6 | −52.5% | 72 |
+| | finance | 321.9 | 141.6 | −56.0% | 72 |
+| | chat | 312.4 | 140.7 | −54.9% | 72 |
+| Phase 7 4round (Llama 8B) | math | 469.5 | 239.7 | **−48.9%** | 224 |
+| | code | 401.5 | 143.2 | **−64.3%** | 224 |
+| | commonsense | 331.3 | 143.0 | −56.8% | 224 |
+| | finance | 344.6 | 141.9 | −58.8% | 224 |
+| | chat | 327.6 | 141.3 | −56.9% | 224 |
+
+**Cross-cut takeaways** (with 4-run coverage):
+
+1. **codetwice → 4round transition consistently increases cost**: same target,
+   moving from 1 isolation gap (codetwice) to 4 isolation gaps (4round) raises
+   throughput cost on every domain. E.g. Qwen 4B chat: 47% (codetwice) → 52%
+   (4round); Llama 8B code: 61% (codetwice) → 64% (4round). The cost ramp
+   tracks the AL drop ramp (Fig 15: 18× isolation effect).
+
+2. **Llama 8B costs more than Qwen 4B at every (shape, domain) cell**: e.g.
+   code 4round: Qwen 48% vs Llama 64% (+16 pts). The "bigger model has more to
+   forget" pattern is monetized in throughput.
+
+3. **Math is consistently the lowest-cost domain**: 19-49% across all runs —
+   highest peak tok/s domain, biggest absolute headroom even after forgetting.
+
+4. **chat 4round on Qwen 4B = 51.7% production cost is the headline number for
+   industrial relevance**: a 24K-req chat-like burst after isolation cuts chat
+   throughput to ~half. That translates to 2× compute cost per chat token in
+   the post-isolation regime.
 
 **Throughput-to-AL regression (per-domain, linear fit n=384 each)**:
 - math: 204 tok/s gain per +1 AL
