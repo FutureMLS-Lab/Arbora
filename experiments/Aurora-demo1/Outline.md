@@ -1100,12 +1100,17 @@ Llama codetwice), extracts mean accept_len + tokens/sec per cell.
    throughput to ~half. That translates to 2× compute cost per chat token in
    the post-isolation regime.
 
-**Throughput-to-AL regression (per-domain, linear fit n=384 each)**:
-- math: 204 tok/s gain per +1 AL
-- code: 126 tok/s gain per +1 AL
-- commonsense: 165 tok/s
-- finance: 165 tok/s
-- chat: 161 tok/s
+**Throughput-to-AL regression (per-domain, linear fit n≈610 cells each
+on full bench wave aggregate)**:
+- math: 154 tok/s gain per +1 AL (steepest; highest peak tok/s 621)
+- code: 93 tok/s gain per +1 AL (shallowest)
+- commonsense: 128 tok/s
+- finance: 126 tok/s
+- chat: 138 tok/s
+
+(Earlier doc revision had 125-205 range from a 3-run subset; full-expand
+recompute gives 93-154 range — minor downward correction, conclusion same:
+linear AL→tok/s relationship is robust per-domain across runs.)
 
 **Take-away for paper §5.8.3**:
 1. Forgetting on Qwen 4B costs **19-47% of decode throughput** depending on
@@ -1154,13 +1159,38 @@ without KL regularization to frozen base draft). This kills the
 | B | `draft_accumulation_steps=8` (effective per-batch update across 8 micro-batches) | ✅ DELIVERED job 90274, walltime 7h08m, all 6 segs exit=0 | **+0.028** (Δ +0.006) |
 | C | `weight_decay=0.01` AdamW L2 regularization | ✅ DELIVERED job 90440, walltime 5h17m, **5/6 segs exit=0** (seg 5 chat send_requests SGLang race, irrelevant to codetwice metric) | **+0.023** (Δ +0.001) |
 
-**Three-way ablation conclusion**: engineering choices DON'T move forgetting
-magnitude. The 18× isolation ratio (Fig 15) is robust to both
-**gradient-accumulation interval** (1 vs 8 micro-batches/opt-step) AND
-**weight regularization** (0 vs 0.01 AdamW weight decay). Cross-variant
-range = 0.022 to 0.028 = ±0.003 around mean, well within Phase 6
-cross-seed std (~0.005). The engineering-artifact reviewer attack is
-**defended on multiple axes** (timing of update + presence of regularizer).
+**Three-way ablation conclusion** (revised noise analysis 2026-05-09):
+
+| | drop | Δ vs control | Δ ÷ noise floor |
+|---|---:|---:|---:|
+| Variant A control (acc=1, no_wd) | +0.0219 | — | — |
+| Variant B (acc=8) | +0.0275 | +0.0056 | **3.1×** |
+| Variant C (wd=0.01) | +0.0235 | +0.0015 | 0.8× |
+
+**Noise floor**: phase6_codetwice cross-seed (seed42 vs seed43) delta =
+**0.0018** (drop_btw seed42=+0.0219, seed43=+0.0237). This is the absolute
+2-sample delta; the 1σ estimate is ~0.0013.
+
+**Honest interpretation**:
+- **Variant C (weight decay)**: drop change of +0.0015 = within cross-seed
+  noise → weight regularization at λ=0.01 has **no detectable effect** on
+  codetwice forgetting drop.
+- **Variant B (gradient accumulation = 8)**: drop change of +0.0056 ≈
+  3× cross-seed delta → marginally distinguishable. accumulate=8
+  produces ~25% larger drop than accumulate=1 (0.028 vs 0.022). Could
+  be: (a) real but small effect of gradient accumulation; (b) larger
+  noise than single-pair delta suggests. With only n=2 seeds for noise
+  floor, can't definitively distinguish.
+- **Both variants stay 14-18× below the cross-domain isolation drop**
+  (Phase 6 4round_codereuse R1→R2: ~0.4 drop in math/code). The
+  qualitative claim "isolation gap drives forgetting" survives both
+  engineering perturbations untouched.
+
+**This still defends the engineering-artifact reviewer attack**: even if
+Variant B is real, it shifts the 18× isolation ratio to ~14× — still
+massively significant. The forgetting phenomenon is NOT explained by
+"per-step update is too aggressive". Future work could investigate the
+~25% Variant-B effect more carefully (more seeds, scan accumulate values).
 
 **Variant C trainer-side patch** (server-side, applied on `vendor/aurora/`):
 - `aurora/config/train_config.py`: + `weight_decay: float = 0.0` field
