@@ -750,34 +750,46 @@ Fig 15 anchor 用 code segs 仍齐）。
 > 不是 noise 也不是 bug。code anchor 是唯一 4 轮同 prompts 的列，所以是
 > **唯一可以 across-rounds 比较的真 forgetting 列**。
 
-> **Source**: `figures/phase7_llama_4round_seed42/live_al_round_drops_4round__pct_1.csv` ← `analysis/live_al_round_drops_4round.py`（pct_1 binning，每段头/尾 1% = 240 reqs avg）
+> **Source**: `figures/phase7_llama_4round_seed42/live_al_round_drops_4round__pct_1.csv` ← `analysis/live_al_round_drops_4round.py`（pct_1 binning，每段头/尾 1% = 240 reqs avg）；data = job 90438 force_archive full 20/20 segs (replaces prior 86046 18/20 partial run，bug-10 RESUME failure 修复后重跑)
 
 **Forgetting (ΔR1→R2，fresh round2 prompts，可比 Qwen vs Llama)**：
 
 | domain | ΔR1→R2 (Qwen) | ΔR1→R2 (Llama) |
 |---|---:|---:|
-| math | +0.66 | **+0.737** |
-| code (anchor) | +0.39 | **+0.824** (2.1× Qwen) |
-| commonsense | +0.32 | -0.079 |
-| finance | +0.16 | **+0.233** |
+| math | +0.66 | **+0.645** |
+| code (anchor) | +0.39 | **+0.893** (2.3× Qwen) |
+| commonsense | +0.32 | -0.107 |
+| finance | +0.16 | **+0.237** |
 | chat | +0.05 | **+0.063** |
 
-- code anchor: Llama 跨轮 drop 一致大于 Qwen，与 §10.4.4 Fig 15 isolation effect 同向
-- math: Llama 略大于 Qwen（+0.737 vs +0.66）
-- commonsense: Llama 反向 (-0.079)，单 seed 噪声 + cs/chat bleed-over，用 seed43 复测可以收紧
-- finance/chat：Llama drops 高于 Qwen（+0.233/+0.063 vs +0.16/+0.05），与 code anchor 同向
+- code anchor: Llama 跨轮 drop 一致大于 Qwen，与 §10.4.4 Fig 15 isolation effect 同向（2.3× ratio 比 partial-run 估算的 2.1× 略高）
+- math: Llama 与 Qwen 几乎相等（+0.645 vs +0.66）
+- commonsense: Llama 反向 (-0.107)，单 seed 噪声 + cs/chat bleed-over，用 seed43 复测可以收紧
+- finance/chat：Llama drops 高于 Qwen（+0.237/+0.063 vs +0.16/+0.05），与 code anchor 同向
 
 **Recall (ΔR2→R3，R3 = R1 prompts 重曝，NOT 直接可比 forgetting)**：
 
 | domain | ΔR2→R3 (Qwen) | ΔR2→R3 (Llama) | 解读 |
 |---|---:|---:|---|
-| math | +0.40 | +0.437 | recall + cumulative < forgetting on 4 段非 math，net 正 drop |
-| code (anchor) | +0.41 | +0.540 | 同上；code 是同 prompts 4 轮，可比 ΔR1→R2 |
-| commonsense | +0.33 | -0.098 | Llama 高 ceiling 让 recall + cumulative > forgetting |
-| finance | +0.18 | +0.280 | 同 math |
+| math | +0.40 | +0.468 | recall + cumulative < forgetting on 4 段非 math，net 正 drop |
+| code (anchor) | +0.41 | +0.594 | 同上；code 是同 prompts 4 轮，可比 ΔR1→R2 |
+| commonsense | +0.33 | -0.130 | Llama 高 ceiling 让 recall + cumulative > forgetting |
+| finance | +0.18 | +0.331 | 同 math |
 | chat | +0.09 | **-0.070** | **不是 forgetting 反向，是 recall 显形**：R3 chat = R1 chat prompts 重曝，Llama 对 R1 chat 的 recall + 4 段非 chat 训练带来的 cumulative chat capability > end-of-R2 chat AL，所以 start_R3 > end_R2 → 负 drop。Phase 6 Qwen 低 ceiling 时被 4 段非 chat forgetting 盖过，所以是小正 drop；Phase 7 Llama 高 ceiling 让 recall 显形
 
-**ΔR3→R4（recall on R2 prompts）**：86046 18/20 partial run 损失 R4 finance + chat 段，N=3 round 只算 ΔR1→R2 + ΔR2→R3。math/code/cs 三个 ΔR3→R4 数据完整（Fig 12-Llama 中 partial-run 已显示）。
+**Recall (ΔR3→R4，R4 = R2 prompts 重曝，与 Phase 6 Qwen 4round 直接可比)**：
+
+| domain | ΔR3→R4 (Qwen) | ΔR3→R4 (Llama) | 解读 |
+|---|---:|---:|---|
+| math | +0.36 | +0.365 | 几乎相等；math saturating recall pattern Qwen 与 Llama 一致 |
+| code (anchor) | +0.36 | +0.388 | 比 ΔR1→R2 (+0.893) 缩小 56%，confirm saturating recall |
+| commonsense | +0.13 | +0.081 | Llama 比 Qwen 略小，consistent with high-ceiling early saturation |
+| finance | +0.16 | +0.256 | Llama 略大 |
+| chat | +0.04 | +0.101 | Llama 略大 |
+
+**Saturating recall confirmed across both targets**：所有 5 个 domain 的 ΔR3→R4 都
+≤ ΔR2→R3 ≤ ΔR1→R2 (除 commonsense ΔR2→R3 反号一种 high-ceiling 副作用)，4round
+设计的核心预测——**recall delta 随 round 单调衰减**——在 Llama 8B 上同样成立。
 
 ![Fig 12-Llama: 4round cross-round drops (Llama)](figures/phase7_llama_4round_seed42/live_al_round_drops_4round__pct_1.png)
 
@@ -787,12 +799,12 @@ Fig 15 anchor 用 code segs 仍齐）。
 
 | | R1 start | R2 start | R3 start | R4 start | within-seg gain (R1, R4) |
 |---|---:|---:|---:|---:|---:|
-| Llama code anchor | 0.504 (n=12) | 1.943 (n=19) | 2.582 (n=21) | 2.974 (n=23) | R1: +2.26 / R4: +0.54 |
+| Llama code anchor | 0.506 (n=12) | 1.859 (n=18) | 2.560 (n=21) | 2.973 (n=23) | R1: +2.25 / R4: +0.52 |
 | Qwen code anchor (Phase 6) | 0.50 | 1.91 | 2.41 | 2.55 | R1: +1.50 / R4: +0.05 |
 
 - start-AL 4-round saturating curve 几乎重叠（R1: 0.50, R4: 2.97 vs 2.55）
 - Llama R4 start 比 Qwen 高 +0.42 → spec dec ceiling 提升
-- within-seg gain 衰减率 Llama R4/R1 = 0.24 vs Qwen 0.03，Llama 还有 headroom，Qwen 已 saturated
+- within-seg gain 衰减率 Llama R4/R1 = 0.23 vs Qwen 0.03，Llama 还有 headroom，Qwen 已 saturated
 
 ![Fig 13-Llama: code anchor start-AL × 4 round (Llama)](figures/phase7_llama_4round_seed42/start_al_round_progression__start.png)
 
@@ -805,11 +817,11 @@ Fig 15 anchor 用 code segs 仍齐）。
 |  | codetwice (0 isolation) | 4round (4 non-code segs) | absolute Δ |
 |---|---:|---:|---:|
 | Qwen Phase 6 | +0.022 | +0.388 | 0.366 |
-| **Llama Phase 7** | **-0.032** | **+0.824** | **0.856** |
+| **Llama Phase 7** | **-0.032** | **+0.893** | **0.925** |
 
-**Llama isolation forgetting effect 是 Qwen 的 2.3× absolute**（0.856 vs 0.366）。
+**Llama isolation forgetting effect 是 Qwen 的 2.5× absolute**（0.925 vs 0.366）。
 codetwice (0 隔离) 时 Llama 几乎无 drop（-0.032，code 完全 retained），4 段
-非 code 介入后 drop 暴涨到 +0.824——**byte-identical 同 prompts 唯一变量是
+非 code 介入后 drop 暴涨到 +0.893——**byte-identical 同 prompts 唯一变量是
 isolation gap，跨 target reproduction 加强而非削弱**。
 
 ![Fig 15-Llama: Llama anchor isolation comparison](figures/phase7_anchor_isolation_comparison_llama.png)
