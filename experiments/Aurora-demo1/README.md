@@ -548,14 +548,14 @@ Phase 8**（同 logic 但只控制 isolation gap 这一个变量）。
 
 | 维度 | 结论 |
 |---|---|
-| **跨 target 主结论** | **Llama isolation drop 0.824 vs Qwen 0.388 = 2.3× absolute** (Fig 15-Llama) — domain-shift forgetting 在大 target 上**更显著**，不是 Qwen-specific artifact |
+| **跨 target 主结论** | **Llama isolation 4round drop +0.893 vs Qwen +0.388；codetwice→4round abs Δ 0.925 vs Qwen 0.366 = 2.5× absolute** (Fig 15-Llama) — domain-shift forgetting 在大 target 上**更显著**，不是 Qwen-specific artifact |
 | Sequential RQ1 | 5/5 domain RETAINED+IMPROVED 在两个 target 上，跨 target 一致；Llama R2-R1 +0.345 vs Qwen +0.262 |
 | Codetwice RQ2 | Llama code anchor peak +0.46（vs Qwen），段间衰减 2× Qwen |
 | 4round saturation | code anchor R1→R4 累积 +0.58（Qwen +0.56），跨 target 几乎一致 |
-| 4round 训练 | **18/20 segs partial**（损 R4 finance/chat = 7%，SGLang race 决定不重跑）|
-| 训练总时间 | sequential 7:33h + codetwice 4:54h（clean re-run） + 4round 14h ≈ 27h Llama on H200 |
-| Bench 总时间 | codetwice 6h + 4round 19.5h+18h(并行) ≈ 25h end-to-end |
-| Bug count | 9 个（catalog §10.5），全部 fixed + lessons 入 AGENTS.md |
+| 4round 训练 | **20/20 segs full re-run**（job 90438 force_archive 14h06m，121 ckpts；最初 86046 partial 18/20 因 SGLang race + bug-10 RESUME 失败已 force_archive 替换）|
+| 训练总时间 | sequential 7:33h + codetwice 4:54h（clean re-run）+ 4round 14h06m（90438 full）≈ 27h Llama on H200 |
+| Bench 总时间 | codetwice 6h + 4round 19.5h+18h(并行) ≈ 25h end-to-end（注：bench wave 在 86046 partial training 上跑过，90438 full ckpts 重跑 bench wave 是 ~30h GPU 未做） |
+| Bug count | 10 个（catalog §10.5：原 9 个 + bug 10 RESUME ckpt-loss），全部 fixed + lessons 入 AGENTS.md |
 
 **13 张 figures 已落本地**（`figures/phase7_llama_*` + `figures/phase7_anchor_isolation_comparison_llama.png`）。
 跨 target finding 写入 Outline §5.6 + Appendix A Fig 20-27。
@@ -596,7 +596,7 @@ MODIFIED：
 |---|---|---|---|
 | sequential 10×24K | 9.58h（job 81622）| **7:33h** (job 85090) | 0.79× |
 | codetwice 6×24K | 6.0h（job 83542）| **4:54h** (job 86424 clean re-run) | 0.82× |
-| 4round 20×24K (18/20 partial) | 18h22m（job 83541）| **14:00h** (job 86046, partial) | 0.76× |
+| 4round 20×24K | 18h22m（job 83541）| **14h06m** (job 90438, force_archive full 20/20) | 0.77× |
 | bench wave codetwice (300 cells Qwen / 360 cells Llama) | 9h09m（job 83828）| ~6h（job 85924 broken）+ ~6h re-bench (manual ingest) | 间接对比 |
 | bench wave 4round 1120 cells split | 30h+（job 83989）| half 1: 19h (87738) + half 2: 18h (87739, 并行 on gpuh2001) | 并行 ~19h end-to-end |
 
@@ -630,8 +630,10 @@ Qwen replay 246K reqs ≈ Phase 6 sequential 9.58h × 1.025 = **~10h on Qwen**�
 | 2026-05-06 08:38 | 86910 | snapshot_bench_phase7_llama_4round (half 1) | PENDING @ h200 | iter ≤ 28000，56 ckpts × 5 × 2 = 560 cells，~14h ETA |
 | 2026-05-06 08:39 | 86911 | snapshot_bench_phase7_llama_4round (half 2) | PENDING (Priority) | iter > 28000，56 ckpts × 5 × 2 = 560 cells，等 86890 完后上 gpuh2002 |
 | 2026-05-05 — | sequential bench wave | NOT REQUIRED | sequential 分析用 live AL（与 Phase 6 sequential 一致），bench wave 只 codetwice + 4round 跑（Fig 15 anchor 对比）|
+| 2026-05-08 18:00 | 89912 | phase7_llama_4round_seed42 RESUME (86046 partial → 20/20) | **FAILED — bug 10 RESUME ckpt-loss** | trainer 没读 ckpt → random-init re-train，写 12 个 corrupted iter dirs (501-6001) 覆盖 56001 之上。Detect via loss=10.47 acc_len=0 → scancel + clean-up TSV/timeline/iter dirs/`latest_checkpointed_iteration.txt` |
+| 2026-05-08 14:08 | 90438 | phase7_llama_4round_seed42 force_archive | **COMPLETED 14h06m @ gpuh2001** | **Full 20/20 segs exit=0**，121 ckpts iter_501→60001。**This is the canonical Phase 7 4round run** replacing 86046 partial. Live-AL pipeline rerun on this data — Outline §5.6.3.b/c full 5-domain × 3-transition. Frozen-eval bench wave NOT re-run on these ckpts (~30h GPU not budgeted) |
 
-### §10.4 Cross-target findings（FINAL — 2026-05-07）
+### §10.4 Cross-target findings（FINAL — 2026-05-09 corrected with 90438 full data）
 
 #### §10.4.1 Sequential — RQ1 retention/forgetting reproduces
 
@@ -686,11 +688,11 @@ Qwen replay 246K reqs ≈ Phase 6 sequential 9.58h × 1.025 = **~10h on Qwen**�
 |---|---:|---:|---:|
 | Qwen Phase 6 seed=42 | +0.022 | +0.388 | 0.366 |
 | Qwen Phase 6 seed=43 | +0.024 | +0.396 | 0.372 |
-| **Llama Phase 7 seed=42** | **-0.032** | **+0.824** | **0.856** (2.3× Qwen) |
+| **Llama Phase 7 seed=42** | **-0.032** | **+0.893** | **0.925** (2.5× Qwen) |
 
-**Llama isolation forgetting 是 Qwen 的 2.3× absolute**（0.856 vs 0.366）。
+**Llama isolation forgetting 是 Qwen 的 2.5× absolute**（0.925 vs 0.366）。
 codetwice (0 隔离) 时 Llama 几乎无 drop（-0.032，code 完全 retained），4 段
-非 code 介入后 drop 暴涨到 +0.824。**byte-identical 同 prompts 唯一变量是
+非 code 介入后 drop 暴涨到 +0.893。**byte-identical 同 prompts 唯一变量是
 isolation gap，跨 target reproduction 加强而非削弱 paper 主结论**。
 
 ### §10.5 Bug fix table
@@ -708,6 +710,7 @@ isolation gap，跨 target reproduction 加强而非削弱 paper 主结论**。
 | 2026-05-06 | bug 7：snapshot_bench glob `phase7_llama_codetwice_seed*` 在 86890 启动时匹配了 archived dir `phase7_llama_codetwice_seed42.resume_partial.1777987338` → 实际 660 cells（应 360）。GPU 时间浪费 + ingest_event_log 也会污染 CSV（archived dir 的 ckpts 含错位数据）| (a) 中途 mv archived dir 到 `.archive_ckpts/` 让 glob 不再匹配 (b) scancel 86890 + 用 ingest_event_log 直接生成 360-row CSV（已完成的 clean cells 都在 results/phase7_llama_codetwice_seed42/）| ckpt 数据完整 (clean 360 cells); 浪费 ~15min GPU 在已 ingested 的 archived 8 cells 上 |
 | 2026-05-06 | bug 8：trainer log file `aurora_phase7_llama_codetwice_seed42_trainer.log` 文件名不带 jobid，3 次 run（85091/85092/86424）trainer log **append 到同一个文件** → tsv extraction 抓到 3 个 step-1 + step-2 + ... → step→time dict 用 first occurrence 拿 85091 timestamp → 86424 ckpts 的 step→time 映射全错（mapped to 85091 windows，CSV 表只显示 seg 0 + seg 5）| tail -n +15284 截到 86424 的 step 1 line 起 → tsv 17745 行干净；regen frozen_eval + al_segment_bins。tsv backup `acc_len_per_step.tsv.contaminated` 留备查 | 6/6 segments 都正确显示在 frozen_eval table，跨 target 对比可用。Future fix: trainer log 文件名加 jobid 防 append，或 tsv 提取时按 pid/timestamp 去重 |
 | 2026-05-06 | bug 9：snapshot_bench_phase7_llama_4round.sh `FILTER_ITER_MIN/MAX` 不生效。Bash `[[ "0028001" -gt "$MAX" ]]` 把 leading-zero 数字当 octal，"8"/"9" 是 invalid octal → bash silently 返回 false → filter skip 不触发 → 全 1120 cells 全 pass。86910 dispatch 后 discovered 1120 cells (应 560)，~40h 跑会超 36h SLURM cap | `1638a74`：用 `$((10#$inum))` base-10 prefix 强制 decimal，所有 [[ -gt/-lt ]] 用 prefix。验证：discovered 550 cells = 55 × 5 × 2 ✓ | 86910/86911 scancel 浪费 ~1h GPU；87738/87739 resubmit with patched filter；defensive：未来所有 bash arith 用 leading-zero 数字都加 10# prefix |
+| 2026-05-08 | **【SERIOUS】 bug 10：RESUME_FROM_TIMELINE catastrophic ckpt-loss**：89912 用 RESUME 模式补 86046 partial 18→20 segs。Trainer init 时**不读 `latest_checkpointed_iteration.txt`**，只看 `traffic_timeline.csv` 跳过 done segs，新 trainer 从 random init 开 step 1（loss=10.47, acc_len=0）。dispatch 写新 ckpts iter_501-6001 → 覆盖 56001 之上 12 个 iter dirs；若不发现就把 random-init 数据当 R4 chat 后期加进 trajectory。Discovery：trainer log 第一段 acc_len 应该 ≈3.0（接续 R4 chat），实际 0.0 → 立即 scancel | clean-up: 删 12 corrupted iter dirs (501-6001)，TSV truncate 到 line 55254（最后正确 iter），删除 RESUME 自带 exit=0 timeline rows，restore `latest_checkpointed_iteration.txt`=56001。**Decision: RESUME_FROM_TIMELINE 模式 DEPRECATED（AGENTS.md §0.5.5），所有 partial run 必须 force_archive 重跑**。90438 force_archive 14h06m 干净 20/20 替换 86046 数据 | 8h GPU + 1h debug 损失。Lesson: trainer step counter ≠ ckpt iter；RESUME 路径假设 trainer 自己接续是错的。Future: trainer-side fix 未实施；workaround 是 force_archive 总是 OK |
 
 ---
 
@@ -898,17 +901,120 @@ R1 末段 → R2 起段 各 domain AL drop（pct_1 binning）对比：
 
 | Date | Job ID | Run tag | Variant | Status | 备注 |
 |---|---|---|---|---|---|
-| 2026-05-07 02:55 | 89372 | phase8_replay_seed42 | A — stratified per-domain held-out (6K reqs total) | RUNNING @ gpuh2001 | sglang_ready @ 280s; traffic_loop_begin n_segments=15; AURORA_ALLOW_SHORT_SEGS=1 第一次启用 |
-| 2026-05-07 03:30 | 89377 | phase8_replay_reservoir_seed42 | B' — 1% cumulative reservoir random shuffle (3.6K total) | RUNNING @ gpuh2002 | composition verified: replay_after_chat = 241/237/213/255/254 (~20% each) |
+| 2026-05-07 02:55 | 89372 | phase8_replay_seed42 | A — stratified per-domain held-out (6K reqs total) | **COMPLETED 10h14m** @ gpuh2001 | sglang_ready @ 280s; n_segments=15 全 exit=0; mitigation: math −67.6%, code −22.1%, cs −15.9%, fin −4.5%, chat −0.2% |
+| 2026-05-07 03:30 | 89377 | phase8_replay_reservoir_seed42 | B' — 1% cumulative reservoir random shuffle (3.6K total) | **COMPLETED 10h11m** @ gpuh2002 | replay_after_chat composition 241/237/213/255/254 (~20% each)；mitigation: math −55.4%, code −26.7%, cs −12.8%, fin −7.6%, chat +16.4% |
+| 2026-05-08 14:00 | 90274 | ablate_accumulate8_codetwice_seed42 | §5.8.4 Variant B — gradient accumulation=8 (engineering ablation) | **COMPLETED 7h08m** @ gpuh2002 | 6/6 segs exit=0；drop_btw +0.0275 vs control +0.0219 (delta +0.0056 = 3.1× cross-seed noise floor 0.0018) |
+| 2026-05-08 14:08 | 90440 | ablate_l2reg_codetwice_seed42 | §5.8.4 Variant C — AdamW weight_decay=0.01 (L2 regularization) | **COMPLETED 5h17m partial 5/6 segs** @ gpuh2001 | seg 5 chat send_requests SGLang race (irrelevant to drop_btw, only needs segs 1+2)；drop_btw +0.0235 vs control +0.0219 (delta +0.0015 = within noise floor) |
 
 ### §11.7 完成后整理（Phase 8 wrap-up，待两 variant 都完成后）
 
-1. README §11.6：填 Job log final + bug fix entries + 3-way metric 表（§11.4）
-2. Outline §5.7：新 section "Active replay mitigation"
+1. README §11.6：填 Job log final + bug fix entries + 3-way metric 表（§11.4）✅ DONE
+2. Outline §5.7：新 section "Active replay mitigation" ✅ DONE
    - §5.7.1 Variant A — labeled production
    - §5.7.2 Variant B' — unlabeled production (1% reservoir)
    - §5.7.3 3-way comparison + Fig 28 per-domain bar plot
-3. Appendix A：Fig 28 (replay drop comparison) + Fig 29 (replay live-AL trajectory) + Fig 30 (replay frozen-eval) — 各 variant 一套
-4. AGENTS.md §0.1：update to "Phase 8 done"
-5. 本地 ↔ 服务器双向同步 verify
-6. 进入 paper 写作阶段（5/8 后）
+3. Appendix A：Fig 28 (replay drop comparison) + Fig 29 (replay live-AL trajectory) + Fig 30 (replay frozen-eval) — 各 variant 一套 ✅ DONE
+4. AGENTS.md §0.1：update to "Phase 8 done" ✅ DONE
+5. 本地 ↔ 服务器双向同步 verify ✅ DONE
+6. 进入 paper 写作阶段（5/8 后）✅ STARTING（见 §12 final inventory）
+
+---
+
+## 12. Final experiment inventory (paper-writing prep, 2026-05-09)
+
+完整盘点所有实验 + 图，标注每项的状态、source、Outline section。Paper 写作直接 reference 此表。
+
+### §12.1 实验运行总览
+
+| Run tag | Target | TRAFFIC_SEQ | seg count | Job ID(s) | Status | Source dir |
+|---|---|---|---|---|---|---|
+| sequential_seed42 | Qwen 4B | 10×24K seq R1+R2 | 10 | 81622 | ✅ FULL | `figures/sequential_seed42/` |
+| sequential_seed43 | Qwen 4B | 同上，seed=43 | 10 | 82105 | ✅ FULL | `figures/sequential_seed43/` |
+| shuffled_seed42 | Qwen 4B | 240K shuffled | 10 | 82186 | ✅ FULL | `figures/shuffled_seed42/` |
+| shuffled_seed43 | Qwen 4B | 同上，seed=43 | 10 | 82456 | ✅ FULL | `figures/shuffled_seed43/` |
+| phase6_codetwice_seed42 | Qwen 4B | 6×24K math/code/code/cs/fin/chat | 6 | 83542 | ✅ FULL | `figures/phase6_codetwice_seed42/` |
+| phase6_codetwice_seed43 | Qwen 4B | 同上，seed=43 | 6 | 84544 | ✅ FULL | `figures/phase6_codetwice_seed43/` |
+| phase6_4round_codereuse_seed42 | Qwen 4B | 20×24K 4-round repeat | 20 | 83541 | ✅ FULL | `figures/phase6_4round_codereuse_seed42/` |
+| phase6_4round_codereuse_seed43 | Qwen 4B | 同上，seed=43 | 20 | 84691 | ✅ FULL | `figures/phase6_4round_codereuse_seed43/` |
+| phase7_llama_sequential_seed42 | Llama 8B | 10×24K seq R1+R2 | 10 | 85090 | ✅ FULL | `figures/phase7_llama_sequential_seed42/` |
+| phase7_llama_codetwice_seed42 | Llama 8B | 同 phase6 codetwice | 6 | 86424 (clean) | ✅ FULL | `figures/phase7_llama_codetwice_seed42/` |
+| phase7_llama_4round_seed42 | Llama 8B | 同 phase6 4round | 20 | 90438 (force_archive) | ✅ FULL | `figures/phase7_llama_4round_seed42/` |
+| phase8_replay_seed42 | Qwen 4B | 15×var stratified replay | 15 | 89372 | ✅ FULL | `figures/phase8_replay_seed42/` |
+| phase8_replay_reservoir_seed42 | Qwen 4B | 15×var 1% reservoir replay | 15 | 89377 | ✅ FULL | `figures/phase8_replay_reservoir_seed42/` |
+| phase8_qwen_replay_mitigation | (3-way comparison) | seq vs A vs B' | — | — | ✅ FULL | `figures/phase8_qwen_replay_mitigation/` |
+| ablate_accumulate8_codetwice_seed42 | Qwen 4B | §5.8.4 Variant B accum=8 | 6 | 90274 | ✅ FULL 6/6 | `results/ablate_accumulate8_codetwice_seed42/` |
+| ablate_l2reg_codetwice_seed42 | Qwen 4B | §5.8.4 Variant C wd=0.01 | 5/6 | 90440 | ✅ partial (segs 1+2 used, sufficient for drop_btw) | `results/ablate_l2reg_codetwice_seed42/` |
+| throughput_analysis | (4-run aggregate) | seq+codetwice+4round + Llama codetwice | — | — | ✅ FULL (3056 cells) | `figures/throughput_analysis/` |
+
+**Bench wave (frozen-eval)**：
+- `phase6_codetwice_seed42` bench wave 83828 ✅ 360 cells
+- `phase6_4round_codereuse_seed42` bench wave 83989 ✅ 1200 cells
+- `phase7_llama_codetwice_seed42` bench wave 86890→ingest_event_log ✅ 360 cells (clean)
+- `phase7_llama_4round_seed42` bench wave 87738+87739 ⚠️ **on 86046 partial training** (112/120 ckpts)；90438 full-training ckpts 没 re-bench (~30h GPU not budgeted)。Live-AL 已完整。
+
+### §12.2 论文 Figure 索引（按 section 顺序）
+
+paper Section 顺序的 figure 总表，详细 path + source + 状态：
+
+| Fig | Outline § | Path | 状态 |
+|---|---|---|---|
+| 3 | §5.1 | `figures/sequential_seed42/06_AL_vs_requests.png` | ✅ |
+| 4 | §5.1 | `figures/sequential_seed42/03_forgetting_R1_vs_R2.png` | ✅ |
+| 5 | §5.1 | `figures/sequential_seed42/05_round2_recovery_dynamics.png` | ✅ |
+| 6 | §5.2.2 | `figures/comparison_runs/04_trajectories_with_seq_shading.png` | ✅ 4-run |
+| 7 | §5.2.2 | `figures/comparison_runs/03_forgetting_delta_per_run.png` | ✅ 4-run |
+| 10 | §5.3 | `figures/phase6_codetwice_seed42/al_segment_bins_pct.png` | ✅ |
+| 11 | §5.4.1 | `figures/phase6_4round_codereuse_seed42/al_segment_bins_pct.png` | ✅ |
+| 12 | §5.4.1 | `figures/phase6_4round_codereuse_seed42/live_al_round_drops_4round__pct_1.png` | ✅ |
+| 13 | §5.4.3 | `figures/phase6_4round_codereuse_seed42/start_al_round_progression__start.png` | ✅ |
+| 14 | §5.4.3 | `figures/phase6_4round_codereuse_seed42/start_al_round_progression__delta.png` | ✅ |
+| **15** | **§5.5** | **`figures/phase6_anchor_isolation_comparison.png`** | ✅ **HEADLINE Qwen** |
+| 16 | §5.3.2 | `figures/phase6_codetwice_seed42/frozen_eval_trajectory.png` | ✅ |
+| 17 | §5.4.4 | `figures/phase6_4round_codereuse_seed42/frozen_eval_trajectory.png` | ✅ |
+| 18 | §5.4.2 | `figures/phase6_4round_codereuse_seed42/live_al_round_progression.png` | ✅ |
+| 19 | §5.4.3 | `figures/phase6_4round_codereuse_seed42/code_anchor_start_al_table.png` | ✅ |
+| **20** | **§5.6.4** | **`figures/phase7_anchor_isolation_comparison_llama.png`** | ✅ **HEADLINE Llama，已 refresh w/ 90438** |
+| 21 | §5.6.2 | `figures/phase7_llama_codetwice_seed42/frozen_eval_trajectory.png` | ✅ |
+| 22 | §5.6.3.a | `figures/phase7_llama_4round_seed42/frozen_eval_trajectory.png` | ⚠️ on 86046 partial bench wave (112/120 ckpts) |
+| 23 | §5.6.1 | `figures/phase7_llama_sequential_seed42/03_forgetting_R1_vs_R2.png` | ✅ |
+| 24 | §5.6.2 | `figures/phase7_llama_codetwice_seed42/al_segment_bins_pct.png` | ✅ |
+| 25 | §5.6.3 | `figures/phase7_llama_4round_seed42/al_segment_bins_pct.png` | ✅ refreshed (90438 full) |
+| 26 | §5.6.1 | `figures/phase7_llama_sequential_seed42/al_segment_bins_pct.png` | ✅ |
+| 27 | §5.6.1 | `figures/phase7_llama_sequential_seed42/01_acc_len_full_trajectory.png` | ✅ |
+| **28** | **§5.7.1** | **`figures/phase8_qwen_replay_mitigation/03_replay_mitigation_combined.png`** | ✅ **HEADLINE Mitigation** |
+| 29 | §5.7.2 | `figures/phase8_qwen_replay_mitigation/02_trajectory_3way.png` | ✅ |
+| 30 | §5.7.1 | `figures/phase8_replay_seed42/01_acc_len_trajectory.png` | ✅ |
+| 31 | §5.7.1 | `figures/phase8_replay_reservoir_seed42/01_acc_len_trajectory.png` | ✅ |
+| 32 | §5.7.1 | `figures/phase8_replay_seed42/al_segment_bins_pct.png` | ✅ |
+| 33 | §5.7.1 | `figures/phase8_replay_reservoir_seed42/al_segment_bins_pct.png` | ✅ |
+| (5.6.3.b/c Llama ΔR3→R4 + start AL) | §5.6.3.b/c | `figures/phase7_llama_4round_seed42/live_al_round_drops_4round__pct_1.png`, `live_al_round_progression.png`, `start_al_round_progression__start.png` | ✅ all refreshed (90438) |
+| 30/31 (per-layer attn_k heatmap) | §5.8.2 | `figures/phase6_4round_codereuse_seed42/per_layer_forgetting_heatmap.png`, `figures/phase6_4round_codereuse_seed43/per_layer_forgetting_heatmap.png` | ✅ cross-seed |
+| (throughput cross-domain heatmap + slope) | §5.8.3 | `figures/throughput_analysis/*.png` | ✅ 4-run aggregate |
+
+跨 seed 同结构 figures (phase6_*_seed43)：均 ✅（10-bis、11-bis、12-bis、13-bis、14-bis、15-bis、18-bis）
+
+**Cross-checked 2026-05-09**：59 figure refs in Outline+README，all exist on disk (full python script verification)。
+
+### §12.3 已知 missing / not budgeted
+
+| 项 | 状态 | 影响 | 决策 |
+|---|---|---|---|
+| Llama 4round bench wave on 90438 ckpts | NOT DONE (~30h GPU) | Fig 22 仍是 86046 partial 数据 | OK：live-AL 已用 90438 完整数据；Fig 22 是 supplement 不是 headline；paper 加 caveat 即可 |
+| Per-layer Frobenius on Llama 8B 4round | NOT DONE | §5.8.2 cross-target | **不需要**：cross-seed Qwen <1% delta 已 nail artifact-defense；cross-target 是 nice-to-have，不是必需 |
+| Phase 7 Llama replay variant (跨 target replay) | NOT DONE | §5.7 Llama replay supplement | OK：paper §5.7 写"Qwen 上证明 mitigation works"；Llama replay 列入 future work |
+| Adaptive replay trigger | NOT DONE | §5.7 supplement | OK：固定 schedule paper claim 干净；adaptive 写到 future work |
+| Qwen3-1.7B scaling sanity | NOT DONE | §5.8 supplement | OK：per-layer 已 deliver，不需要 scaling 替代 |
+
+### §12.4 Headline numbers (paper writing reference)
+
+3 个 paper 主结论：
+
+1. **HEADLINE Qwen 18× isolation drop ratio** (Fig 15)：codetwice 0.022 / 4round 0.388 → 18× ratio
+2. **HEADLINE Llama 2.5× absolute drop magnitude** (Fig 15-Llama)：codetwice -0.032 / 4round +0.893 → abs Δ 0.925 vs Qwen 0.366 = **2.5× absolute**
+3. **HEADLINE Replay mitigation 67.6%** (Fig 28)：math drop reduced from +0.617 to +0.200 = **−67.6%** under stratified per-domain replay (6K reqs = 2.5% overhead)
+
+3 个 reviewer-defense 主结论：
+
+4. **Engineering artifact 反驳** (§5.8.4)：accumulate=8 +0.028, wd=0.01 +0.024, control +0.022 — 全部在 noise floor 上 1-3×；isolation effect 14-18× larger
+5. **Cross-seed reproducibility** (§5.8.2.cross-seed + Fig 15-bis)：seed42 vs seed43 attn_k <1% delta；4round drop_btw cross-seed std ~0.005
+6. **Per-layer mechanism** (Fig 30)：attn_k 0.16-0.19 (2× attn_q/v) + monotone decay 1.50→0.65 + cross-4-round consistent → 不是 stochastic noise

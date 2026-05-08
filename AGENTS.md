@@ -13,20 +13,23 @@
 
 # §0 — Quick start （Claude / Codex / Cursor 必读）
 
-## §0.1 当前项目状态  *[PROJECT-SPECIFIC, 2026-05-07]*
+## §0.1 当前项目状态  *[PROJECT-SPECIFIC, 2026-05-09]*
 
 - **论文**：Domain-shift Forgetting in Online Speculative Decoding，**EMNLP submission**（deadline 2026-05-25）
 - **主实验目录**：`experiments/Aurora-demo1/`
 - **主图（headline）**：
   1. **Fig 15** `figures/phase6_anchor_isolation_comparison.png` — Qwen3-4B：codetwice (drop +0.022) vs 4round (+0.388) = **18× isolation drop ratio**（seed=43: 16.5×）
-  2. **Fig 15-Llama** `figures/phase7_anchor_isolation_comparison_llama.png` — Llama-3.1-8B：drop **0.824 vs Qwen 0.388 = 2.3× absolute**（cross-target reproduction，加强主结论）
-- **完成度**：
+  2. **Fig 15-Llama** `figures/phase7_anchor_isolation_comparison_llama.png` — Llama-3.1-8B：4round drop +0.893 vs codetwice -0.032，**abs Δ 0.925 = 2.5× Qwen 0.366**（cross-target reproduction，加强主结论）
+  3. **Fig 28** `figures/phase8_qwen_replay_mitigation/03_replay_mitigation_combined.png` — Replay mitigation：math drop −67.6%, code −22.1% under stratified replay (6K reqs = 2.5% overhead)
+- **完成度（实验全部就绪，进入 paper 写作阶段）**：
   - Phase 6 wrap-up ✅（Qwen seed=42 全套 + seed=43 cross-seed 4/4）
-  - **Phase 7 cross-target ✅**（Llama-3.1-8B sequential + codetwice + 4round 18/20 partial + 4 bench wave，跨 target reproduction 写入 Outline §5.6）
-- **当前 branch**：`claude/phase7-llama-replay`（Phase 7 wrap-up，sync 完后即结束）。即将 fork **`claude/phase8-replay-mitigation`** 跑 replay shape (RQ3 algorithmic mitigation)，新 session。
-- **Phase 7 lesson catalog**：9 个 bugs 全 fixed，所有 server / SLURM / bash arith / port collision / RESUME 教训 入 §0.5.5–§0.5.10
-- **Phase 8 启动入口**：新 session 进来读 `experiments/Aurora-demo1/README.md` **§11**（含 §11.0 启动 checklist、§11.1 实验设计、§11.2 执行步骤、§11.4 关键 metric、§11.5 风险防护）。**所有计划已写入 §11 本身，无需另外 plan 文件**。
-- **不要做**：动训练 pipeline 核心逻辑（`specforge/core/`、`scripts/train_eagle3.py`、`_run_aurora_core.sh`）——已冻结，cross-seed + cross-target reproducibility 都靠它们没改。**收尾期不接受"顺便重构"**。
+  - **Phase 7 cross-target ✅**（Llama sequential + codetwice + **4round full 20/20**, 90438 force_archive；live-AL 完整。Bench wave 在 86046 partial training 上跑过，90438 ckpts 重 bench 是 ~30h GPU not budgeted）
+  - **Phase 8 mitigation ✅**（Variant A stratified + B' reservoir，Outline §5.7）
+  - **Reviewer roadmap §5.8 ✅**：per-layer attn_k cross-seed (Qwen) + 4-run throughput + engineering ablation 3-way (A/B/C all done) + §3 CL theory + §1 stress-test framing
+  - **Final inventory** in `experiments/Aurora-demo1/README.md` §12
+- **当前 branch**：`claude/phase8-replay-mitigation` (HEAD ae5ca58 + this commit)
+- **Bug catalog**：10 个 bugs 全 fixed (原 9 + bug 10 RESUME ckpt-loss)，所有 server / SLURM / bash arith / port collision / RESUME 教训 入 §0.5.5–§0.5.10。**RESUME_FROM_TIMELINE 模式 DEPRECATED**：所有 partial run 必须 force_archive 重跑
+- **不要做**：动训练 pipeline 核心逻辑（`specforge/core/`、`scripts/train_eagle3.py`、`_run_aurora_core.sh`）——已冻结，cross-seed + cross-target reproducibility 都靠它们没改。**写作期不接受"顺便重构"**。
 
 > 本项目 "Aurora" 一词在仓库各处出现时一律指 `togethercomputer/aurora`（online speculator training framework，arXiv:2602.06932）——即本仓库 `experiments/Aurora-demo1/vendor/aurora/` 的 vendor。
 
