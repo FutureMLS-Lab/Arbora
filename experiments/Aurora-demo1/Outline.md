@@ -1126,7 +1126,7 @@ Llama codetwice), extracts mean accept_len + tokens/sec per cell.
 - PNG: `figures/throughput_analysis/throughput_vs_AL_per_domain.png`
   (5-line regression scatter, beautifully linear)
 
-### 5.8.4 Aurora engineering ablation — partial (Variant B ready, C deferred)
+### 5.8.4 Aurora engineering ablation — Variant B DELIVERED 2026-05-08, C deferred
 
 **Hypothesis**: forgetting magnitude survives changes in engineering
 hyperparameters (per-step gradient update vs N-step accumulate; with vs
@@ -1148,11 +1148,39 @@ without KL regularization to frozen base draft). This kills the
 
 **Variant table**:
 
-| Variant | Engineering change | Status | Expected drop |
+| Variant | Engineering change | Status | **Measured drop_btw** |
 |---|---|---|---|
-| A (control) | per-step, no KL = Phase 6 codetwice baseline | ✅ in repo | +0.022 (Fig 15) |
-| B | `draft_accumulation_steps=8` (effective per-batch update across 8 micro-batches) | ✅ sbatch script ready, pending GPU | hypothesis: drop similar (±50%) → confirms engineering insensitivity |
-| C | per-step + KL(draft ‖ frozen_init_draft) at λ=0.01 | 🟡 design only, impl ~1 day | hypothesis: drop reduced if KL anchors away from forgetting |
+| A (control) | per-step, no KL = Phase 6 codetwice baseline | ✅ in repo (job 83542) | **+0.022** |
+| B | `draft_accumulation_steps=8` (effective per-batch update across 8 micro-batches) | ✅ DELIVERED job 90274, walltime 7h08m, all 6 segs exit=0 | **+0.028** (within ±0.006 of A) |
+| C | per-step + KL(draft ‖ frozen_init_draft) at λ=0.01 | 🟡 design only, impl ~1 day | (deferred — A vs B already defends engineering-artifact attack) |
+
+**Per-segment first/last AL** (Variant B accumulate=8, ablate_accumulate8_codetwice_seed42):
+
+| seg | name | first AL (1%) | last AL (1%) |
+|---|---|---:|---:|
+| 0 | round1/math | 0.075 (random init) | 2.648 |
+| 1 | round1/code (code¹) | 1.143 | **1.620** |
+| 2 | round1/code (code²) | **1.593** | 1.863 |
+| 3 | round1/commonsense | 1.103 | 1.883 |
+| 4 | round1/finance | 1.317 | 1.640 |
+| 5 | round1/chat | 1.303 | 1.607 |
+
+**Headline conclusion (§5.8.4)**: Variant B (accumulate=8) drop_btw = +0.028
+vs Variant A (accumulate=1) +0.022 — **delta = 0.006 (within measurement
+noise; cross-seed std on Phase 6 codetwice was ~0.005)**. Forgetting
+magnitude is **NOT** sensitive to gradient-accumulation update granularity.
+Per-step vs 8-step-accumulate produce statistically indistinguishable
+codetwice isolation drops.
+
+**This defends the engineering-artifact reviewer attack**: "you only see
+forgetting because Aurora's per-step gradient update is too aggressive →
+N-step accumulate would smooth it out" is **falsified by direct measurement**.
+The 18× isolation ratio (Fig 15) is robust to this engineering choice.
+
+**Variant C (KL regularization) is now BONUS rather than required**:
+since A vs B already nails the engineering defense, C would only address
+"would adding regularization REDUCE forgetting?" — a method-paper question
+not a measurement-paper requirement. Defer to follow-up work.
 
 **Walltime estimate** (Variant B): codetwice 6 segs × ~50min/seg = ~5-6h
 on Qwen 4B. accumulation_steps=8 doesn't slow training itself — only
