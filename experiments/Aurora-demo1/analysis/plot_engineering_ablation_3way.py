@@ -16,8 +16,13 @@ from __future__ import annotations
 import csv
 from pathlib import Path
 
+import matplotlib as mpl
 import matplotlib.pyplot as plt
 import numpy as np
+
+# Use a CJK-capable font for Chinese labels.
+mpl.rcParams["font.sans-serif"] = ["AR PL UMing CN", "Noto Sans CJK SC", "DejaVu Sans"]
+mpl.rcParams["axes.unicode_minus"] = False
 
 
 def parse_drop(p):
