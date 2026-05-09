@@ -1,18 +1,8 @@
 # Domain-Shift Forgetting in Online Speculative Decoding
 
-> **状态（2026-05-09）** —— Phase 6（Qwen 4B 全套 + cross-seed） / Phase 7
-> （Llama 8B cross-target）实验完成，正在写作；Phase 8 MoS（§6）的 specialist
-> 训练 + router + bench 在 5/13-5/22 schedule 上（详见 `PLAN_MoS.md`）。
->
-> **三个 paper headline 数字**：
-> 1. **Fig 15**：Qwen 4B 上 codetwice (+0.022) vs 4round (+0.388) = **18× isolation drop ratio**（cross-seed seed=43 复测 16.5×）
-> 2. **Fig 15-Llama**：Llama 8B 上 codetwice (-0.032) vs 4round (+0.893) = abs Δ 0.925 = **2.5× Qwen 0.366**
-> 3. **§6 MoS (Mix of Speculators)**：将 forgetting 从训练-时问题转成 inference-time routing 问题（specialist 训练 + router + bench 详见 §6；实验数据 5/22 回填）
->
-> AL 数值统一 trainer 约定 floor=0；SGLang frozen-eval 原始 floor=1 在
-> `analysis/frozen_eval_trajectory.py` 自动 −1.0 转 floor=0。
->
-> 实验运行细节、SLURM job log、bug catalog 在 `README.md`，本文件只放 paper 内容。
+> **状态（2026-05-10）** —— Qwen 4B / Llama 8B 现有 traffic shape 实验完成，
+> 正在写作；MoS specialist 训练 + router + bench 待跑。运行细节、SLURM job log、
+> bug catalog 在 `README.md`，本文件只放 paper 内容。
 
 **核心论点**：把 EAGLE3 draft 训练从 *offline shuffle* 改为 *online sequential*，
 让 draft 跟随真实 traffic 持续更新，会暴露一个新的问题：**domain-shift
@@ -43,9 +33,9 @@ acceptance 能力——本文称为 **domain-shift forgetting**。spec dec 文�
 
 | # | 贡献 | 关键数字 |
 |---|---|---|
-| 1 | **首次系统证明 domain-shift forgetting 存在**：codetwice vs 4round 在 byte-identical prompts 下唯一变量是 isolation gap | Qwen 4B **18×** drop ratio；Llama 8B **2.5×** abs Δ |
+| 1 | **首次系统证明 domain-shift forgetting 存在**：codetwice vs 4round 在 byte-identical prompts 下唯一变量是 isolation gap | Qwen 4B **18×** \|drop\| ratio；Llama 8B **2.5×** abs Δ |
 | 2 | **三个可复用的 metric**：live-AL re-entry drop / frozen-eval cross-domain matrix / saturating start-AL curve | + 4 种 traffic shape (sequential / shuffled / codetwice / 4round_codereuse) |
-| 3 | **Mitigation —— Mix of Speculators (MoS)**：N 个 frozen specialist drafts + router，把 forgetting 从训练问题转成 inference-time routing 问题，对 traffic 非侵入式 | (实验数据 5/22 回填) |
+| 3 | **Mitigation —— Mix of Speculators (MoS)**：N 个 frozen specialist drafts + router，把 forgetting 从训练问题转成 inference-time routing 问题，对 traffic 非侵入式 | specialist + router + bench 待跑 |
 | 4 | **机制分析**：per-layer Frobenius 显示 attn_k 是 late-training 位移最大层；engineering ablation 排除工程超参 artifact | attn_k 0.132 > attn_q 0.120 > attn_v 0.057 |
 
 ### 1.3 Research questions
@@ -181,27 +171,27 @@ matrix；外加 mix_no_math ablation（mixed 训练集去掉 10K math 重训）�
 **Setup**：10 段 = round1/*（5 domain）→ round2/*（5 domain），seed=42。
 PER_SEGMENT=24K reqs。
 
-**度量**：每个 domain 的 forgetting drop = *R1/X 段最后 1000 reqs 的平均 AL*
-减 *R2/X 段最前 1000 reqs 的平均 AL*。drop > 0 表示 trainer 在 4 段非-X
-domain 训练后回到 X 时 acceptance 减少了——即真 forgetting。
+**度量**（贯穿全文）：**drop = 后段头 − 前段末 = R2/X 段前 1000 reqs 的平均 AL
+**减** R1/X 段后 1000 reqs 的平均 AL**。**drop < 0 即遗忘**——trainer 离开 X
+domain、又训了 4 段非-X 之后回到 X 时 acceptance 比离开前更低。
 
 **Per-domain forgetting drops (Qwen 4B seed=42)**：
 
-| Domain | R1/X 末 (last 1k reqs) | R2/X 头 (first 1k reqs) | drop = forgetting |
+| Domain | R1/X 末 (last 1k reqs) | R2/X 头 (first 1k reqs) | drop = R2 − R1 (<0 = forgot) |
 |---|---:|---:|---:|
-| math | 3.140 | 2.523 | **+0.617** |
-| code | 1.983 | 1.649 | +0.335 |
-| commonsense | 2.189 | 1.857 | +0.332 |
-| finance | 1.803 | 1.651 | +0.152 |
-| chat | 1.758 | 1.712 | +0.046 |
-| **mean** |  |  | **+0.296** |
+| math | 3.140 | 2.523 | **−0.617** |
+| code | 1.983 | 1.649 | −0.335 |
+| commonsense | 2.189 | 1.857 | −0.332 |
+| finance | 1.803 | 1.651 | −0.152 |
+| chat | 1.758 | 1.712 | −0.046 |
+| **mean** |  |  | **−0.296** |
 
-5/5 domain drop 全部 > 0：每个 domain 在 *离开后再回来* 都损失了一截
-acceptance。drop 大小随 domain ceiling 排序（math > code/cs > fin/chat）。
+5/5 domain drop 全部 < 0：每个 domain 在 *离开后再回来* 都损失了一截
+acceptance。|drop| 大小随 domain ceiling 排序（math > code/cs > fin/chat）。
 
-**Cross-seed 复测 (seed=43)**：5 个 domain drop 是 +0.618 / +0.349 / +0.330 /
-+0.158 / +0.057，mean +0.302（与 seed=42 mean +0.296 差 +0.006）。**主结论
-跨 seed 完全 reproducible**。
+**Cross-seed 复测 (seed=43)**：5 个 domain drop 是 −0.618 / −0.349 / −0.330 /
+−0.158 / −0.057，mean −0.302（与 seed=42 mean −0.296 差 0.006）。**主结论跨
+seed 完全 reproducible**。
 
 ![Fig 3: sequential live-AL 240K-req trajectory，10 段 domain 色背景，每个段交界都有可见 drop](figures/sequential_seed42/06_AL_vs_requests.png)
 
@@ -212,22 +202,22 @@ acceptance。drop 大小随 domain ceiling 排序（math > code/cs > fin/chat）
 **问题**：如果把同样 240K reqs 在每段内 5-domain 均匀混合（shuffled，无
 isolation），forgetting 应该消失。
 
-**度量**（同 §4.2）：每个 "positional" segment 的 R1/X end (last 1k) − R2/X start
-(first 1k)。shuffled 的 segment 名是位置标签，每段都是 5-domain 均匀混合，所以
-R1/X 与 R2/X 两段的内容几乎一样（都是 mixed）；如果训练只是单调 learning，drop
-应该 ≤ 0（R2 起点 ≥ R1 终点）。
+**度量**（同 §4.2）：每个 "positional" segment 的 drop = R2/X start (first 1k)
+**−** R1/X end (last 1k)，**drop < 0 = forgot**。shuffled 的 segment 是位置标签，
+每段都是 5-domain 均匀混合；如果训练只是单调 learning，drop 应该 ≥ 0
+（R2 起点不低于 R1 终点）。
 
 **结果（4 run × 5 domain）**：
 
 | | math | code | cs | fin | chat | mean |
 |---|---:|---:|---:|---:|---:|---:|
-| sequential seed=42 | +0.617 | +0.335 | +0.332 | +0.152 | +0.046 | **+0.296** |
-| sequential seed=43 | +0.618 | +0.349 | +0.330 | +0.158 | +0.057 | +0.302 |
-| shuffled seed=42 | −0.493 | −0.185 | −0.223 | −0.235 | −0.322 | **−0.291** |
-| shuffled seed=43 | −0.500 | −0.177 | −0.225 | −0.256 | −0.334 | −0.298 |
+| sequential seed=42 | −0.617 | −0.335 | −0.332 | −0.152 | −0.046 | **−0.296** |
+| sequential seed=43 | −0.618 | −0.349 | −0.330 | −0.158 | −0.057 | −0.302 |
+| shuffled seed=42 | +0.493 | +0.185 | +0.223 | +0.235 | +0.322 | **+0.291** |
+| shuffled seed=43 | +0.500 | +0.177 | +0.225 | +0.256 | +0.334 | +0.298 |
 
-→ **sequential 的 5/5 domain drop 都 > 0（forgetting）；shuffled 的 5/5 domain
-drop 都 < 0（持续 learning，没有 forgetting 可言）**。两个 run set 跨 seed 都
+→ **sequential 的 5/5 domain drop 都 < 0（forgetting）；shuffled 的 5/5 domain
+drop 都 > 0（持续 learning，没有 forgetting 可言）**。两个 run set 跨 seed 都
 高度 reproducible。这是 forgetting 由 *isolation* 引起的清晰 control 证据。
 
 ![Fig 6: sequential vs shuffled live-AL trajectory overlay（4-run）](figures/comparison_runs/04_trajectories_with_seq_shading.png)
@@ -244,17 +234,17 @@ forgetting？
 
 #### Live-AL：5 个段间切换的跌幅
 
-| 切换 | 前段末 (last 1%) | 新段头 (first 1%) | drop | 量级 |
+| 切换 | 前段末 (last 1%) | 新段头 (first 1%) | drop = 后 − 前 | 量级 |
 |---|---:|---:|---:|---|
-| math → code¹ | 3.158 | 0.690 | **−2.47** | 跨域，~60× SE |
+| math → code¹ | 3.158 | 0.690 | **−2.47** | 跨域，\|drop\| ~60× SE |
 | **code¹ → code²** | 2.004 | **1.982** | **−0.02** | 同域 back-to-back，**统计上不显著** |
-| code² → cs | 2.288 | 1.141 | −1.15 | 跨域，~30× SE |
-| cs → fin | 2.232 | 1.253 | −0.98 | 跨域，~25× SE |
-| fin → chat | 1.832 | 1.398 | −0.43 | 跨域，~10× SE |
+| code² → cs | 2.288 | 1.141 | −1.15 | 跨域，\|drop\| ~30× SE |
+| cs → fin | 2.232 | 1.253 | −0.98 | 跨域，\|drop\| ~25× SE |
+| fin → chat | 1.832 | 1.398 | −0.43 | 跨域，\|drop\| ~10× SE |
 
-**code¹ → code² 的同域 back-to-back drop = +0.022**（SE ≈ 0.04，p ≈ 0.55，
-in-noise）；4 个跨域切换 drop 全部 ≥ 10× SE（高度显著）→ **forgetting 是跨域
-现象，同域重曝几乎无 drop**。
+**code¹ → code² 的同域 back-to-back drop = −0.022**（SE ≈ 0.04，p ≈ 0.55，
+in-noise）；4 个跨域切换 |drop| 全部 ≥ 10× SE（高度显著）→ **forgetting 是
+跨域现象，同域重曝几乎无 drop**。
 
 ![Fig 10: codetwice 6 段完整 live-AL trajectory（trainer floor=0）](figures/phase6_codetwice_seed42/al_segment_bins_pct.png)
 
@@ -288,7 +278,7 @@ in-noise）；4 个跨域切换 drop 全部 ≥ 10× SE（高度显著）→ **f
 |---|---:|---:|---:|
 | code¹ end (live AL) | 2.004 | 1.985 | −0.019 |
 | code² start | 1.982 | 1.961 | −0.021 |
-| **code¹→code² drop** | **+0.022** | **+0.024** | **+0.002** |
+| **code¹→code² drop** | **−0.022** | **−0.024** | **−0.002** |
 
 → trained-end values cross-seed 几乎完全一致；只有 random init cold-start 有
 ±0.12 散布。**主 claim cross-seed 稳定**。
@@ -305,14 +295,16 @@ in-noise）；4 个跨域切换 drop 全部 ≥ 10× SE（高度显著）→ **f
 
 #### Code anchor cross-round forgetting drops（paper Table 2）
 
-| Transition | end of prev round | start of next round | drop = forgetting |
+度量同 §4.2：drop = 后段头 − 前段末（drop < 0 = forgot）。
+
+| Transition | end of prev round | start of next round | drop = next − prev (<0 = forgot) |
 |---|---:|---:|---:|
-| ΔR1→R2 | end_R1 code = 1.996 | start_R2 code = 1.608 | **+0.388** |
-| ΔR2→R3 | end_R2 code = 2.315 | start_R3 code = 1.908 | **+0.407** |
-| ΔR3→R4 | end_R3 code = 2.460 | start_R4 code = 2.093 | **+0.367** |
+| ΔR1→R2 | end_R1 code = 1.996 | start_R2 code = 1.608 | **−0.388** |
+| ΔR2→R3 | end_R2 code = 2.315 | start_R3 code = 1.908 | **−0.407** |
+| ΔR3→R4 | end_R3 code = 2.460 | start_R4 code = 2.093 | **−0.367** |
 
 每一行都是 *同一份 prompts* 在 4 段非-code 介入后的 acceptance drop——即真
-forgetting。3 轮 drop 紧密聚集在 +0.388 ± 0.020，**isolation 引发的 forgetting
+forgetting。3 轮 |drop| 紧密聚集在 0.388 ± 0.020，**isolation 引发的 forgetting
 是稳定信号**，不随训练总量衰减。
 
 ![Fig 11: 4round 20 段完整 live-AL trajectory](figures/phase6_4round_codereuse_seed42/al_segment_bins_pct.png)
@@ -326,13 +318,15 @@ forgetting。3 轮 drop 紧密聚集在 +0.388 ± 0.020，**isolation 引发的 
 > previously-seen prompts*，不是 forgetting。**只有 ΔR1→R2 一列对所有 5 个
 > domain 都是真 forgetting**（R2 是 fresh round2/* prompts）。
 
+每个 cell 都是 drop = next_round_start − prev_round_end，**drop < 0 = forgot**：
+
 | domain | ΔR1→R2 (forgetting) | ΔR2→R3 (recall on R1) | ΔR3→R4 (recall on R2) |
 |---|---:|---:|---:|
-| math | +0.66 | +0.40 | +0.43 |
-| **code (anchor)** | **+0.39** | **+0.41** | **+0.36** |
-| commonsense | +0.32 | +0.33 | +0.28 |
-| finance | +0.16 | +0.18 | +0.22 |
-| chat | +0.05 | +0.09 | +0.06 |
+| math | −0.66 | −0.40 | −0.43 |
+| **code (anchor)** | **−0.39** | **−0.41** | **−0.36** |
+| commonsense | −0.32 | −0.33 | −0.28 |
+| finance | −0.16 | −0.18 | −0.22 |
+| chat | −0.05 | −0.09 | −0.06 |
 
 ΔR1→R2 量级跟 domain ceiling 排序：math (3.5) > code/cs (~2.5) > fin/chat
 (~2.0)。
@@ -370,8 +364,6 @@ R4 start: 2.09 ┘ +0.18 (saturating)
 → R3→R4 marginal gain < 0.10，明显 saturating。anchor (code) 与 non-anchor
 saturation 速度同量级 → prompt-set diversity 对 saturation 影响有限。
 
-![Fig 18: 5 domain × 4 round × {start, end} dual binning](figures/phase6_4round_codereuse_seed42/live_al_round_progression.png)
-
 #### Frozen-eval 4round (paper Table 4 候选)
 
 每个 round 末（segs 4/9/14/19）的 frozen-eval AL：
@@ -406,42 +398,40 @@ R3→R4 +0.036) → frozen-eval 上 saturating curve 与 live-AL 同形。
 
 ![Fig 14-bis: 4round seed=43 increments](figures/phase6_4round_codereuse_seed43/start_al_round_progression__delta.png)
 
-![Fig 18-bis: 4round seed=43 dual-bin progression](figures/phase6_4round_codereuse_seed43/live_al_round_progression.png)
-
 ### 4.6 Headline —— Fig 15：codetwice vs 4round 18× isolation effect
 
 **直接对比**：codetwice (g=0) 和 4round (g=4) 的 code² start AL，**code 段输入
-byte-identical，唯一变量是 isolation gap**。
+byte-identical，唯一变量是 isolation gap**。drop = next − prev（drop < 0 = forgot）。
 
-| | codetwice (back-to-back) | 4round (4-seg gap) | ratio |
+| | codetwice (back-to-back) | 4round (4-seg gap) | \|drop\| ratio |
 |---|---:|---:|---:|
 | code¹ end | 2.004 | 1.996 | (control 干净，Δ=−0.008) |
 | **code² start** | **1.982** | **1.608** | — |
-| **isolation drop** | **+0.022** | **+0.388** | **18×** |
+| **isolation drop** | **−0.022** | **−0.388** | **18×** |
 
 - code¹ end 在两个实验中几乎完全一致（前 2 段都是 math+code 同 prompts）
   → 实验对照组干净。
 - code² start 差 −0.374 → 这就是 byte-identical 输入下，isolation 直接造成的
   forgetting 量化值。
 
-![Fig 15: 决定性对比图 codetwice vs 4round（18× isolation drop ratio）](figures/phase6_anchor_isolation_comparison.png)
+![Fig 15: 决定性对比图 codetwice vs 4round（18× |drop| ratio）](figures/phase6_anchor_isolation_comparison.png)
 
 **Cross-seed 验证**：
 
 | | seed=42 | seed=43 | Δ |
 |---|---:|---:|---:|
-| codetwice drop | +0.022 | +0.024 | +0.002 |
-| 4round drop | +0.388 | +0.396 | +0.008 |
-| **ratio** | **18×** | **16.5×** | — |
+| codetwice drop | −0.022 | −0.024 | −0.002 |
+| 4round drop | −0.388 | −0.396 | −0.008 |
+| **\|drop\| ratio** | **18×** | **16.5×** | — |
 
-→ ratio 跨 seed 基本不变（18× / 16.5×）；isolation drop 各自波动 < 0.01。
+→ ratio 跨 seed 基本不变（18× / 16.5×）；|drop| 各自波动 < 0.01。
 **Fig 15 cross-seed robust**。
 
 ![Fig 15-bis: anchor isolation comparison seed=43 (16.5× ratio)](figures/phase6_anchor_isolation_comparison_seed43.png)
 
 **Take-away (RQ1 + RQ3 hint)**：forgetting 由 *非自身 domain 间隔时间* 决定，
 跟 *是否同一份 prompts* 无关。byte-identical 同 prompts 在不同隔离时间下，
-drop 幅度差 18× ——这是 isolation 的直接 causal effect。**缩短 isolation gap
+|drop| 差 18×——这是 isolation 的直接 causal effect。**缩短 isolation gap
 是有效缓解策略**。
 
 ---
@@ -458,22 +448,23 @@ byte-compat：traffic segments 相同 jsonl、PER_SEGMENT=24K、4 traffic shape
 
 ### 5.1 Sequential —— per-domain forgetting drop, Qwen vs Llama
 
-度量与 §4.2 完全一致：drop = R1/X 末段 (last 1k reqs) − R2/X 头段 (first 1k reqs)。
+度量与 §4.2 完全一致：drop = R2/X 头段 (first 1k reqs) − R1/X 末段 (last 1k reqs)，
+**drop < 0 = forgot**。
 
 | Domain | Qwen 4B drop | Llama 8B drop |
 |---|---:|---:|
-| math | +0.617 | **+0.698** |
-| code | +0.335 | **+0.823** |
-| commonsense | +0.332 | +0.055 |
-| finance | +0.152 | +0.244 |
-| chat | +0.046 | +0.073 |
-| **mean** | **+0.296** | **+0.379** |
+| math | −0.617 | **−0.698** |
+| code | −0.335 | **−0.823** |
+| commonsense | −0.332 | −0.055 |
+| finance | −0.152 | −0.244 |
+| chat | −0.046 | −0.073 |
+| **mean** | **−0.296** | **−0.379** |
 
-- Llama mean drop 比 Qwen 高 +0.083（**8B target 整体 forgetting 更严重**）。
-- code 列上差距最大：Llama +0.823 vs Qwen +0.335（2.5×）—— 跟 §5.4 跨域
-  isolation effect Llama 比 Qwen 高 2.5× 同向。
-- commonsense 在 Llama 上反而很小 (+0.055)，单 seed 噪声范围；用 cross-seed
-  收紧需要 Llama seed=43（未做）。
+- Llama |mean drop| 比 Qwen 大 0.083（**8B target 整体 forgetting 更严重**）。
+- code 列上差距最大：Llama −0.823 vs Qwen −0.335（|drop| 2.5×）—— 跟 §5.4
+  跨域 isolation effect Llama 比 Qwen 大 2.5× 同向。
+- commonsense 在 Llama 上 |drop| 反而很小 (0.055)，单 seed 噪声范围；用
+  cross-seed 收紧需要 Llama seed=43（未做）。
 
 ![Fig 23-Llama: per-domain forgetting drop 对比 Qwen 4B vs Llama 8B](figures/sequential_forgetting/qwen_vs_llama_sequential.png)
 
@@ -504,41 +495,43 @@ byte-compat：traffic segments 相同 jsonl、PER_SEGMENT=24K、4 traffic shape
 
 #### Cross-round drops（Llama vs Qwen，pct_1 binning）
 
+度量同上：drop = next_round_start − prev_round_end，**drop < 0 = forgot**。
+
 **Forgetting (ΔR1→R2，fresh round2 prompts，可比)**：
 
 | domain | Qwen | Llama |
 |---|---:|---:|
-| math | +0.66 | +0.645 |
-| code (anchor) | +0.39 | **+0.893** |
-| commonsense | +0.32 | −0.107 |
-| finance | +0.16 | +0.237 |
-| chat | +0.05 | +0.063 |
+| math | −0.66 | −0.645 |
+| code (anchor) | −0.39 | **−0.893** |
+| commonsense | −0.32 | +0.107 |
+| finance | −0.16 | −0.237 |
+| chat | −0.05 | −0.063 |
 
-code anchor 上 Llama drop 是 Qwen 的 2.3×；commonsense 反向是 Llama 高 ceiling
-让 recall + cumulative > forgetting 的预期信号。
+code anchor 上 Llama |drop| 是 Qwen 的 2.3×；commonsense 反向是 Llama 高 ceiling
+让 recall + cumulative > forgetting 的预期信号（Llama 反而正向 +0.107）。
 
 **Recall on R1 prompts (ΔR2→R3)**：
 
 | domain | Qwen | Llama |
 |---|---:|---:|
-| math | +0.40 | +0.468 |
-| code (anchor) | +0.41 | +0.594 |
-| commonsense | +0.33 | −0.130 |
-| finance | +0.18 | +0.331 |
-| chat | +0.09 | **−0.070** |
+| math | −0.40 | −0.468 |
+| code (anchor) | −0.41 | −0.594 |
+| commonsense | −0.33 | +0.130 |
+| finance | −0.18 | −0.331 |
+| chat | −0.09 | **+0.070** |
 
 **Recall on R2 prompts (ΔR3→R4)**：
 
 | domain | Qwen | Llama |
 |---|---:|---:|
-| math | +0.36 | +0.365 |
-| code (anchor) | +0.36 | +0.388 |
-| commonsense | +0.13 | +0.081 |
-| finance | +0.16 | +0.256 |
-| chat | +0.04 | +0.101 |
+| math | −0.36 | −0.365 |
+| code (anchor) | −0.36 | −0.388 |
+| commonsense | −0.13 | −0.081 |
+| finance | −0.16 | −0.256 |
+| chat | −0.04 | −0.101 |
 
-→ 两个 target 都满足 ΔR3→R4 ≤ ΔR2→R3 ≤ ΔR1→R2（除 cs ΔR2→R3 反号），
-**多轮 saturating recall pattern 跨 target 一致**。
+→ 两个 target 都满足 |ΔR3→R4| ≤ |ΔR2→R3| ≤ |ΔR1→R2|（除 cs ΔR2→R3 在
+Llama 反号），**多轮 saturating recall pattern 跨 target 一致**。
 
 ![Fig 12-Llama: Llama 4round cross-round drops 5×3](figures/phase7_llama_4round_seed42/live_al_round_drops_4round__pct_1.png)
 
@@ -555,8 +548,6 @@ Llama R4 start 比 Qwen 高 +0.88（更高 spec-dec ceiling）；within-seg gain
 
 ![Fig 13-Llama: Llama code anchor start-AL × 4 round](figures/phase7_llama_4round_seed42/start_al_round_progression__start.png)
 
-![Fig 18-Llama: Llama 4round dual-bin start+end progression](figures/phase7_llama_4round_seed42/live_al_round_progression.png)
-
 #### Llama frozen-eval（112/120 ckpts，code anchor 段全齐）
 
 | Round | code seg AL (frozen-eval) | drop after cs |
@@ -572,15 +563,18 @@ Llama R4 start 比 Qwen 高 +0.88（更高 spec-dec ceiling）；within-seg gain
 
 ### 5.4 Cross-Target Headline —— Fig 15-Llama
 
-|  | codetwice (g=0) | 4round (g=4) | absolute Δ |
-|---|---:|---:|---:|
-| Qwen Phase 6 | +0.022 | +0.388 | 0.366 |
-| **Llama Phase 7** | **−0.032** | **+0.893** | **0.925** |
+度量同上：drop = next − prev（drop < 0 = forgot）。
 
-**Llama isolation forgetting 是 Qwen 的 2.5× absolute**（0.925 vs 0.366）。
-codetwice (0 隔离) 时 Llama 几乎无 drop（−0.032，code 完全 retained）；4 段非
-code 介入后 drop 暴涨到 +0.893——byte-identical 同 prompts 唯一变量是
-isolation gap，**跨 target reproduction 加强而非削弱主结论**。
+|  | codetwice (g=0) | 4round (g=4) | \|Δ\| (4round − codetwice 的绝对值) |
+|---|---:|---:|---:|
+| Qwen Phase 6 | −0.022 | −0.388 | 0.366 |
+| **Llama Phase 7** | **+0.032** | **−0.893** | **0.925** |
+
+**Llama isolation forgetting 的 |Δ| 是 Qwen 的 2.5×**（0.925 vs 0.366）。
+codetwice（0 隔离）时 Llama 几乎无 forgetting（drop +0.032，code 完全 retained
+甚至略有提升）；4 段非 code 介入后 drop 暴跌到 −0.893——byte-identical 同
+prompts 唯一变量是 isolation gap，**跨 target reproduction 加强而非削弱主
+结论**。
 
 ![Fig 15-Llama: Llama anchor isolation comparison（abs Δ 0.925 = 2.5× Qwen）](figures/phase7_anchor_isolation_comparison_llama.png)
 
@@ -593,9 +587,9 @@ speculator 的架构无关 (architecture-agnostic) 通病，且 *更大 target �
 ## 6. Mitigation —— Mix of Speculators (MoS) (RQ3)
 
 §4-§5 量化清楚：单个 draft 在 5-domain sequential traffic 上训完 R1，每个
-domain 在 R2 重新出现时都要丢一截 acceptance（Qwen 平均 +0.30，Llama 平均
-+0.38）。**根本原因**是 draft 一直在动——它在新 domain 上拟合的同时丢掉了
-旧 domain 的能力。
+domain 在 R2 重新出现时都要丢一截 acceptance（Qwen |drop| 平均 0.30，Llama
+|drop| 平均 0.38）。**根本原因**是 draft 一直在动——它在新 domain 上拟合的
+同时丢掉了旧 domain 的能力。
 
 **MoS 思路**：训 5 个独立的 draft（每个只在一个 domain 上训），训完就 *冻结*
 不再更新。inference 时来一个 request，由一个 router 决定调用哪个 draft。
@@ -637,15 +631,12 @@ ablation。
   我们 "如果 routing 100% 准确，MoS 能做到多好"。
 - **Heuristic router**：基于 prompt 的零样本分类（看 prompt 前几个 token /
   instruction 模板格式 → 推断 domain）。**production 可部署**——0 训练成本，
-  几行 if-else 实现。
-- **Ensemble (no router)**：5 个 specialist 同时 forward，取最长 accept。
-  **严格上界**——给出 "如果允许多花 5× memory + 10% latency，MoS 上限多高"。
-  production 不一定接受 5× memory，所以仅作参考数字，不主推。
+  几行 if-else 实现。Paper 主推这一种。
 
 **Router 的训练**：Heuristic 是规则匹配，不需要训练。Oracle 直接读 ground-truth
-label。Ensemble 不需要 router。**所以 §6 实验里没有 "训一个 router 模型" 的
-环节**——三种 variant 都是 "用现成的 / 规则的 / 暴力的" 路由方式。在本次实验
-范围内不做学习型 router（学习型 router 留作 follow-up）。
+label。**所以 §6 实验里没有 "训一个 router 模型" 的环节**——两种 variant 都是
+"用现成的 label / 规则匹配" 的路由方式。在本次实验范围内不做学习型 router
+（学习型 router 留作 follow-up）。
 
 **(3) 怎么 bench**
 
@@ -654,7 +645,7 @@ label。Ensemble 不需要 router。**所以 §6 实验里没有 "训一个 rout
 | Bench | 做什么 | 看什么 |
 |---|---|---|
 | **5×5 cross-domain matrix** | 每个 specialist × 每个 frozen eval domain pool 跑 200-400 unseen prompts | 验证 specialist 在自己 domain 上 AL 高、在别 domain 上 AL 低（specialization 起作用） |
-| **Production-realistic mixed traffic** | 用 §4.2 sequential 完整 240K traffic 跑：单 online draft (B1) / frozen pretrained-on-all draft (B2) / MoS-Oracle / MoS-Heuristic / MoS-Ensemble，测端到端 mean AL + tokens/sec | paper headline 数字：MoS-Heuristic 应该高于 B1 + B2 |
+| **Production-realistic mixed traffic** | 用 §4.2 sequential 完整 240K traffic 跑：单 online draft (B1) / frozen pretrained-on-all draft (B2) / MoS-Oracle / MoS-Heuristic，测端到端 mean AL + tokens/sec | paper headline 数字：MoS-Heuristic 应该高于 B1 + B2 |
 
 ### 6.2 期望结果
 
@@ -664,14 +655,13 @@ label。Ensemble 不需要 router。**所以 §6 实验里没有 "训一个 rout
 | B2 frozen pretrained-on-all draft | ~2.30（§3 baseline_round1） | 没有 per-domain 特化 |
 | **MoS-Oracle** | ≥ 2.55 | router 完美时的 MoS 上限 |
 | **MoS-Heuristic** | ≥ 2.50 | production-deployable，paper 主推 |
-| MoS-Ensemble | 严格上界 | 5× memory，仅作参考 |
 
-数据 5/22 回填。如果 MoS-Heuristic ≥ B1 + 0.10 AL，就能在 paper 里 claim
-"换一种部署方式比 online finetune 更稳定"。
+数据待 specialist 训完后回填。如果 MoS-Heuristic ≥ B1 + 0.10 AL，就能在 paper
+里 claim "换一种部署方式比 online finetune 更稳定"。
 
 ### 6.3 当前面临的 open questions
 
-下面 3 个问题需要在动手训 specialist 之前定下来：
+下面 2 个问题需要在动手训 specialist 之前定下来：
 
 1. **specialist 数据量该不该等于 sequential 单段（24K）？**
    - 倾向：是。这样跟 §4.2 baseline 是 1-to-1 控制，结果干净。
@@ -682,12 +672,8 @@ label。Ensemble 不需要 router。**所以 §6 实验里没有 "训一个 rout
 2. **router 用 Heuristic 还是顺手训一个轻量 classifier？**
    - 倾向：Heuristic 优先，足够支撑 paper 主推。学习型 classifier 留 follow-up
      （多一个训练 + 调参环节，scope 会爆）。
-3. **要不要做 Llama 8B specialist？**
-   - 倾向：当前 paper 只做 Qwen 4B。Llama 8B specialist 每个 ~5h × 5 = 25h
-     额外 GPU；deadline 前若 Qwen 主结果出来再决定要不要补。
 
-如果 3 个问题都按倾向方案走，§6 实验是：5 specialist (Qwen) + 3 router
-variant + 2 bench → 总 GPU ~12-15h，能在 5/22 前完成。
+按倾向方案，§6 实验是：5 specialist (Qwen 4B) + 2 router variant + 2 bench。
 
 ---
 
@@ -795,9 +781,10 @@ relative_movement = ‖W_{t+500} − W_t‖_F  /  ‖W_t‖_F
 
 **用的什么数据**：bench wave 在每个 EAGLE3 draft ckpt 上对 5 个 frozen-eval
 domain 各跑 360-1200 个 prompt，跑 SGLang HTTP server + spec-decoding，记录
-**tok/s**（output throughput，含 bonus token，这是 production 真实速率）。一共
-4 个 run × 5 eval domain = 20 cell（codetwice chat 列没有 cross-seg trough，
-列入 cell 但 cost 无意义，列在表里 = 18 行有效数据）。
+**tok/s**（output throughput，含 bonus token，这是 production 真实速率）。
+一共 **4 run × 5 domain = 20 cell**——codetwice chat 是最后一段、之后没有
+非-chat segment 提供 trough，所以 codetwice 的 chat 列两个 cell（Qwen + Llama）
+都是 0%，剩 18 个 cell 是非零有效数据。
 
 **先画 trajectory**——固定 eval domain 不变（例如 frozen-eval 始终是 math），
 看 trainer 切换不同训练 domain 时 math 的 tok/s 怎么变；x 轴是 ckpt step，
@@ -809,8 +796,8 @@ domain 各跑 360-1200 个 prompt，跑 SGLang HTTP server + spec-decoding，记
 
 **再聚合成单一 cost 数字**——`cost = (peak − trough) / peak × 100%`，peak
 取 trainer *正在训该 eval domain 的 segment* 内的 tok/s 最大值，trough 取
-首次 self-segment 之后的非-self segment 内的 tok/s 最小值。同样 4 run × 5
-domain = 18 个有效 cell：
+首次 self-segment 之后的非-self segment 内的 tok/s 最小值。20 cell 网格里
+18 cell 有非零 cost（剩两个 codetwice-chat cell trough 不存在，强制 0%）：
 
 ![Fig 35c: per-domain throughput cost 4 run (Qwen/Llama × codetwice/4round) × 5 domain](figures/throughput_analysis/cost_bars_4target_2shape.png)
 
@@ -832,54 +819,62 @@ domain = 18 个有效 cell：
 **production headline**：Qwen 4B 4round math 28.8%——训完一段 math 后再隔
 4 段非 math，math throughput 被拉掉近 1/3。
 
-完整数据表（18 个 cell × 4 列）落在
+完整数据表（20 cell，含两个 0% codetwice-chat 占位）落在
 `figures/throughput_analysis/production_cost_per_run_domain.csv`。
 
 ### 7.3 Engineering ablation —— 排除 "工程 artifact" 假说
 
-**reviewer 会问什么**：你看到的 forgetting 会不会其实是 Aurora 的工程实现
-artifact？per-step gradient update 太激进、缺 weight decay，导致权重被新 batch
-持续覆盖；换成 N-step accumulate 或加 L2 正则可能就没了。
+**Reviewer 会怀疑什么**：你看到的 forgetting 会不会其实只是 Aurora 工程实现
+artifact？比如 per-step gradient update 太激进、缺 weight decay，每个新 batch
+都把上一个 batch 的权重更新覆盖掉一部分；换成 N-step gradient accumulation
+或者加 L2 正则可能 forgetting 就消失了，那论文主结论就站不住。
 
-**这个 ablation 在测什么、用什么数据**：在 **codetwice 6 段** 上跑 3 个
-variant，**每个 variant 跟 baseline 比只改一个工程超参**，其它（target=Qwen 4B、
-seed=42、TRAFFIC_SEQ、per_seg=24K、lr）完全一致。指标用 codetwice 的
-**drop_btw = AL_end(code¹) − AL_start(code²)**——end_code¹ 取 round1 code 段
-末尾 1k 请求平均，start_code² 取 round2 code 段开头 1k 请求平均，**正值表示
-"练完 code 之后中间隔了 cs/fin 后再回来 code 时 AL 跌了多少"**，跟 §4.2 同
-metric。
+**这个 ablation 怎么直接回答这个怀疑**：在 codetwice 6 段（`math, code¹, code²,
+cs, fin, chat`）上跑 3 个 variant，**每个 variant 只改一个工程超参，其它一切
+（target=Qwen 4B / seed=42 / TRAFFIC_SEQ / per_seg=24K / lr / chat template）
+全部 byte-identical**。这样如果 forgetting 是工程 artifact，那 B 或 C 应该把
+drop 显著压小；如果不是，三个 variant 的 drop 应该几乎一样。
 
-| Variant | 改了什么（只改一项） | 用的数据 / 来源 run | drop_btw |
+**指标**：用 codetwice 同 metric `drop_btw = start_code² − end_code¹`——end_code¹
+取 round1 code 段末尾 1k 请求平均 AL，start_code² 取 round2 code 段开头 1k 请求
+平均 AL（drop < 0 = forgot）。codetwice 是 g=0 baseline，期望 drop_btw ≈ 0。
+
+| Variant | 改了什么（只改一项） | 来源 run | drop_btw |
 |---|---|---|---:|
-| **A** baseline | per-step update（Aurora 默认） | `phase6_codetwice_seed42`（seed=42） | +0.0219 |
-| **B** grad-accum | `draft_accumulation_steps=8`（每 8 个 micro-batch 才 step） | `phase4_codetwice_grad_accum_8` | +0.0275 |
-| **C** weight-decay | AdamW `weight_decay=0.01`（L2 正则） | `phase4_codetwice_wd_0p01` | +0.0235 |
+| **A** baseline | per-step update（Aurora 默认） | `phase6_codetwice_seed42` | **−0.0219** |
+| **B** grad-accum | `draft_accumulation_steps=8`（每 8 个 micro-batch 才 optimizer.step） | `phase4_codetwice_grad_accum_8` | **−0.0275** |
+| **C** weight-decay | AdamW `weight_decay=0.01`（L2 正则） | `phase4_codetwice_wd_0p01` | **−0.0235** |
 
-**噪声底怎么定**：拿 codetwice 跨 seed delta 当 noise floor——seed=42 +0.0219
-vs seed=43 +0.0237 (`phase6_codetwice_seed43`)，**delta = 0.0018，1σ ~0.0013**
-（two-sample）。任何 variant 与 A 的 |Δ| < 0.0018 都视作不可区分。
+**怎么知道 variant 之间的差异是不是真的差异**——这是 noise floor 的作用，
+分两步算：
 
-**对照表 + 解读**：
+1. **同 variant 跨 seed 重复**：A variant 在 seed=42 上 drop=−0.0219，在
+   seed=43 上 drop=−0.0237（用 `phase6_codetwice_seed43` 同 codetwice setup
+   重跑）。两次结果差 |Δ| = 0.0018。
+2. **这 0.0018 就是 "完全相同的实验、只换一个 random seed" 时 drop 自身
+   会抖动的幅度**——它不来自任何超参变化，只来自 random data shuffle。所以
+   任何 variant 跟 A 的 |Δ| 如果小于 0.0018，就是跟 "纯换 seed" 不可区分，
+   不能算 variant 真的让 drop 变化了。
 
-| Variant | drop_btw | Δ vs A (=+0.0219) | 与噪声底 0.0018 比 | 解读 |
+| Variant | |drop_btw| | \|Δ vs A\| | vs noise floor 0.0018 | 解读 |
 |---|---:|---:|---:|---|
-| B grad-accum | +0.0275 | **+0.0056** | 3.1× | accumulate=8 让 drop 比 per-step 多 ~25%；高于噪声但仍很小 |
-| C weight-decay | +0.0235 | +0.0015 | 0.8× | 在噪声底以内；weight_decay=0.01 对 drop 没可检测影响 |
+| B grad-accum | 0.0275 | **0.0056** | 3.1× | 高于 noise floor → 可观察到的真实效应；但 effect 仍非常小（drop 变大 ~25%） |
+| C weight-decay | 0.0235 | 0.0015 | 0.8× | 在 noise floor 以内 → weight_decay=0.01 对 drop 没有可检测的影响 |
 
-**关键判断（用 4round 数据校准 magnitude）**：3 个 variant 的 drop 都落在
-0.022-0.028 区间，而 §4.5 的 4round code anchor R1→R2 cross-round drop =
-**+0.39**（同样 metric，同样 Qwen 4B seed=42，唯一差别就是 isolation gap
-g=0→g=4）。**0.39 / 0.0275 = 14×**——
+**关键 calibration**——3 个 variant |drop_btw| 全部落在 0.022-0.028，而 §4.5
+的 4round code anchor R1→R2 |drop| = **0.388**（同一份 prompts，同一个 Qwen 4B
+seed=42，唯一不同就是 isolation gap g=0→g=4）。
 
-> 即便把工程超参 effect 算到最大 (B variant)，也只能 explain 4round 跨域
-> isolation drop 的 1/14。剩下的 13/14 是 isolation gap 本身造成的，**不
-> 是工程 artifact**。
+> 0.388 / 0.0275 = **14×**。即便把工程超参 effect 算到最大（B variant），
+> 也只能解释 4round 跨域 isolation 的 1/14。剩下 13/14 来自 isolation gap
+> 本身——**不是工程 artifact**。
 
-更直接的对照：把 A/B/C 三个 codetwice drop（最大 0.0275）跟 4round 跨域 drop
-0.39 放同一根 y 轴 → Fig 36 右 panel 三个矮 bar（< 0.03）vs 一根高 bar（0.39），
-肉眼即可判定 isolation drop 完全不在工程超参可解释的范围内。
+Fig 36 把这三个 variant 的小 drop（左 panel，y 轴 0–0.04）和 4round 的大 drop
+（右 panel，同 y 轴 0–0.45）画在一起：左边三根矮 bar 全部 < 0.03（noise floor
+红虚线 = ±0.0018，高度上几乎贴着 x 轴），右边一根 0.388 高 bar——肉眼即可
+判定 isolation 引起的 forgetting 完全不在工程超参可解释的范围内。
 
-![Fig 36: 3-way 工程消融 — left panel A/B/C drop 全部 < 0.03（噪声底 0.0018 的 1-3×内）；right panel 同 y 轴叠加 4round code anchor cross-round drop +0.39，14× 差距，工程超参不能解释 isolation forgetting](figures/engineering_ablation/3way_drop_comparison.png)
+![Fig 36: 3-way 工程消融 — left panel A/B/C |drop| all < 0.03（noise floor ±0.0018，红虚线）；right panel 同 y 轴叠加 4round code anchor R1→R2 |drop| 0.388，14× 差距，工程超参不能解释 isolation forgetting](figures/engineering_ablation/3way_drop_comparison.png)
 
 ---
 
@@ -896,8 +891,9 @@ g=0→g=4）。**0.39 / 0.0275 = 14×**——
   retain 93%（§4.4）。
 
 **RQ2 (quantification)** — 三个 metric × 四种 traffic shape：
-- **Live-AL re-entry drop**（pct_1 binning）：codetwice (g=0) +0.022 / 4round
-  (g=4) +0.388 → **18× ratio cross-seed reproducible（16.5× / 18×）**。
+- **Live-AL re-entry drop**（pct_1 binning，drop = next − prev）：codetwice
+  (g=0) −0.022 / 4round (g=4) −0.388 → **|drop| 18× ratio cross-seed
+  reproducible（16.5× / 18×）**。
 - **Saturating start-AL curve**（4round code anchor）：0.81 → 1.61 → 1.91 →
   2.09，increments halving，预测 plateau ~2.3。
 - **Frozen-eval cross-domain matrix**：5×5 矩阵 + 时间维度 ckpt × eval；code 段
@@ -912,11 +908,13 @@ single-online sequential baseline。详见 §6（实验数据 5/22 回填）。
 
 ### 8.2 Cross-target robustness
 
+drop = next − prev（drop < 0 = forgot）。
+
 | Headline | Qwen 4B | Llama 8B |
 |---|---:|---:|
-| codetwice drop | +0.022 | −0.032 |
-| 4round drop | +0.388 | +0.893 |
-| absolute Δ | 0.366 | **0.925 = 2.5× Qwen** |
+| codetwice drop | −0.022 | +0.032 |
+| 4round drop | −0.388 | −0.893 |
+| \|Δ\| (4round vs codetwice) | 0.366 | **0.925 = 2.5× Qwen** |
 
 → forgetting **不是 Qwen-specific artifact**，是 EAGLE3 online speculator 的
 架构无关现象。更大 target 上效应更显著。
@@ -927,8 +925,8 @@ single-online sequential baseline。详见 §6（实验数据 5/22 回填）。
   衰减最快，layernorm/embed 几乎不动）→ §7.1
 - **production cost**：4round 设置下 Qwen 4B forgetting 转 16-29% throughput
   损失，Llama 8B 20-35%；codetwice 设置下两个 target 都 < 17% → §7.2
-- **不是工程超参 artifact**：A/B/C 3-way 消融下 drop 都在 0.022-0.028 区间，
-  离 4round isolation drop 差 14-18× → §7.3
+- **不是工程超参 artifact**：A/B/C 3-way 消融下 |drop| 都在 0.022-0.028 区间，
+  离 4round isolation |drop| 0.388 差 14-18× → §7.3
 
 ---
 
@@ -960,8 +958,6 @@ floor=1 已在 `analysis/frozen_eval_trajectory.py` 自动 −1.0 转 floor=0。
 | 15-bis | §4.6 | `figures/phase6_anchor_isolation_comparison_seed43.png` | seed=43 cross-seed (16.5× ratio) |
 | 16 | §4.4 | `figures/phase6_codetwice_seed42/frozen_eval_trajectory.png` | Codetwice frozen-eval 5×36 trajectory |
 | 17 | §4.5 | `figures/phase6_4round_codereuse_seed42/frozen_eval_trajectory.png` | 4round frozen-eval 5×120 trajectory |
-| 18 | §4.5 | `figures/phase6_4round_codereuse_seed42/live_al_round_progression.png` | 5 domain × 4 round × {start, end} dual binning |
-| 18-bis | §4.5 | `figures/phase6_4round_codereuse_seed43/live_al_round_progression.png` | seed=43 dual-bin progression |
 | 19 | §4.5 | `figures/phase6_4round_codereuse_seed42/code_anchor_start_al_table.png` | code anchor start-AL × 4 window 表 |
 | **20** | **§5.4** | **`figures/phase7_anchor_isolation_comparison_llama.png`** | **Fig 15-Llama: 跨 target reproduction，abs Δ 0.925 = 2.5× Qwen** |
 | 21 | §5.2 | `figures/phase7_llama_codetwice_seed42/frozen_eval_trajectory.png` | Llama codetwice frozen-eval |
@@ -969,7 +965,6 @@ floor=1 已在 `analysis/frozen_eval_trajectory.py` 自动 −1.0 转 floor=0。
 | 23 | §5.1 | `figures/phase7_llama_sequential_seed42/03_forgetting_R1_vs_R2.png` | Llama sequential R1 vs R2 配对柱 |
 | 12-Llama | §5.3 | `figures/phase7_llama_4round_seed42/live_al_round_drops_4round__pct_1.png` | Llama 4round cross-round drops |
 | 13-Llama | §5.3 | `figures/phase7_llama_4round_seed42/start_al_round_progression__start.png` | Llama code anchor start-AL × 4 round |
-| 18-Llama | §5.3 | `figures/phase7_llama_4round_seed42/live_al_round_progression.png` | Llama 4round dual-bin progression |
 | 24 | §5.2 | `figures/phase7_llama_codetwice_seed42/al_segment_bins_pct.png` | Llama codetwice 6 段 trajectory |
 | 25 | §5.3 | `figures/phase7_llama_4round_seed42/al_segment_bins_pct.png` | Llama 4round 20 段 trajectory |
 | 26 | §5.1 | `figures/phase7_llama_sequential_seed42/al_segment_bins_pct.png` | Llama sequential segment bins |
