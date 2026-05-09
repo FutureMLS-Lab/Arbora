@@ -193,36 +193,33 @@ acceptance。|drop| 大小随 domain ceiling 排序（math > code/cs > fin/chat�
 −0.158 / −0.057，mean −0.302（与 seed=42 mean −0.296 差 0.006）。**主结论跨
 seed 完全 reproducible**。
 
-![Fig 3: sequential live-AL 240K-req trajectory，10 段 domain 色背景，每个段交界都有可见 drop](figures/sequential_seed42/06_AL_vs_requests.png)
-
-![Fig 4: per-domain forgetting drop（Qwen 4B sequential, seed=42 + seed=43），5/5 domain 全部 >0；drop 大小随 domain AL ceiling 排序](figures/sequential_forgetting/seq_vs_shuf_4run.png)
+![Fig 3: sequential live-AL 240K-req trajectory + 右侧 5-domain drop 表（10 段 domain 色背景，每对 R1/X end ↔ R2/X start 都有 drop < 0）](figures/sequential_seed42/06_AL_vs_requests.png)
 
 ### 4.3 Sequential vs Shuffled —— 控制：forgetting 来自 isolation，不是数据顺序
 
-**问题**：如果把同样 240K reqs 在每段内 5-domain 均匀混合（shuffled，无
-isolation），forgetting 应该消失。
+**问题**：如果把同样 240K reqs 在每段内 5-domain 均匀混合（shuffled，每段
+content 都是 5-domain 平均），forgetting 应该消失。
 
-**度量**（同 §4.2）：每个 "positional" segment 的 drop = R2/X start (first 1k)
-**−** R1/X end (last 1k)，**drop < 0 = forgot**。shuffled 的 segment 是位置标签，
-每段都是 5-domain 均匀混合；如果训练只是单调 learning，drop 应该 ≥ 0
-（R2 起点不低于 R1 终点）。
+**为什么 shuffled 不能直接用 §4.2 的 per-domain drop 表来对照**：shuffled run
+的 segment 名（round1/math 等）只是 *位置标签*，每段实际 jsonl 是 5-domain
+uniform mix。所以 "shuffled 的 R1/math end vs R2/math start" 比的不是同一个
+domain 跨轮的 acceptance——而是 "前段 mix 末尾 vs 后段 mix 开头"。这两段
+content 几乎一样，drop 只反映训练总量增长带来的 monotone learning，跟
+sequential 的 same-domain forgetting 不是同一个 metric。所以本节不再列
+shuffled 的 per-domain "drop" 表。
 
-**结果（4 run × 5 domain）**：
+**直接看 trajectory 对比就清楚**：
 
-| | math | code | cs | fin | chat | mean |
-|---|---:|---:|---:|---:|---:|---:|
-| sequential seed=42 | −0.617 | −0.335 | −0.332 | −0.152 | −0.046 | **−0.296** |
-| sequential seed=43 | −0.618 | −0.349 | −0.330 | −0.158 | −0.057 | −0.302 |
-| shuffled seed=42 | +0.493 | +0.185 | +0.223 | +0.235 | +0.322 | **+0.291** |
-| shuffled seed=43 | +0.500 | +0.177 | +0.225 | +0.256 | +0.334 | +0.298 |
+- **shuffled**：240K 全 trajectory 平滑上升，10 段 segment 边界没有任何可见
+  drop——因为每段内容相同，没有 "domain 切换" 这件事。
+- **sequential**：同样 240K，10 个段每个边界都有可见 drop（已在 Fig 3 端点
+  数据点上量化为 5/5 domain drop < 0）。
 
-→ **sequential 的 5/5 domain drop 都 < 0（forgetting）；shuffled 的 5/5 domain
-drop 都 > 0（持续 learning，没有 forgetting 可言）**。两个 run set 跨 seed 都
-高度 reproducible。这是 forgetting 由 *isolation* 引起的清晰 control 证据。
+→ **同样的 240K reqs，同样的随机种子，唯一改变 traffic 是否按 domain isolation
+分段**——shuffled 没有 forgetting 信号，sequential 有 5/5 domain drop。这是
+forgetting 由 *isolation* 引起的 control 证据。
 
-![Fig 6: sequential vs shuffled live-AL trajectory overlay（4-run）](figures/comparison_runs/04_trajectories_with_seq_shading.png)
-
-![Fig 7: per-domain forgetting drop —— sequential 4 run 全 >0、shuffled 4 run 全 <0](figures/sequential_forgetting/seq_vs_shuf_4run.png)
+![Fig 6: sequential vs shuffled live-AL trajectory overlay（4-run；shuffled 平滑无 drop，sequential 段间全部 drop）](figures/comparison_runs/04_trajectories_with_seq_shading.png)
 
 ### 4.4 Codetwice —— g=0 的 isolation baseline
 
@@ -856,7 +853,7 @@ drop 显著压小；如果不是，三个 variant 的 drop 应该几乎一样。
    任何 variant 跟 A 的 |Δ| 如果小于 0.0018，就是跟 "纯换 seed" 不可区分，
    不能算 variant 真的让 drop 变化了。
 
-| Variant | |drop_btw| | \|Δ vs A\| | vs noise floor 0.0018 | 解读 |
+| Variant | \|drop_btw\| | \|Δ vs A\| | vs noise floor 0.0018 | 解读 |
 |---|---:|---:|---:|---|
 | B grad-accum | 0.0275 | **0.0056** | 3.1× | 高于 noise floor → 可观察到的真实效应；但 effect 仍非常小（drop 变大 ~25%） |
 | C weight-decay | 0.0235 | 0.0015 | 0.8× | 在 noise floor 以内 → weight_decay=0.01 对 drop 没有可检测的影响 |
@@ -941,9 +938,7 @@ floor=1 已在 `analysis/frozen_eval_trajectory.py` 自动 −1.0 转 floor=0。
 | 2 | §4.1 | `../draft-demo2/figures_v1/vocab_coverage_matrix.png` | top-32K coverage ≥ 99.4% |
 | 3 | §4.2 | `figures/sequential_seed42/06_AL_vs_requests.png` | Sequential live AL 240K-req trajectory |
 | 3-bis | §4.2 | `figures/sequential_seed43/06_AL_vs_requests.png` | Sequential seed=43 cross-seed 对照 |
-| 4 | §4.2 | `figures/sequential_seed42/03_forgetting_R1_vs_R2.png` | Sequential R1 vs R2 配对柱 |
 | 6 | §4.3 | `figures/comparison_runs/04_trajectories_with_seq_shading.png` | seq vs shuffle live-AL overlay (4-run) |
-| 7 | §4.3 | `figures/sequential_forgetting/seq_vs_shuf_4run.png` | per-domain drop = R1/X end − R2/X start (4-run); seq 5/5 +, shuf 5/5 − |
 | 10 | §4.4 | `figures/phase6_codetwice_seed42/al_segment_bins_pct.png` | Codetwice 6 段 live-AL trajectory |
 | 10-bis | §4.4 | `figures/phase6_codetwice_seed43/al_segment_bins_pct.png` | Codetwice seed=43 cross-seed |
 | 11 | §4.5 | `figures/phase6_4round_codereuse_seed42/al_segment_bins_pct.png` | 4round 20 段 live-AL trajectory |

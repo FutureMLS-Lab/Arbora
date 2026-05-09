@@ -246,7 +246,7 @@ def _draw_bar_panel(ax, drops, bin_kind):
     ax.set_xlabel("domain")
     ax.set_title("Cross-round re-entry drop per (domain, transition)\n"
                  "drop = next round start - prev round end; values < 0 mean forgot")
-    ax.legend(loc="upper right", fontsize=9, title="round transition")
+    ax.legend(loc="upper left", fontsize=9, title="round transition", framealpha=0.92)
     ax.grid(axis="y", linestyle=":", alpha=0.3)
 
 

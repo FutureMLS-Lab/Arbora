@@ -448,7 +448,19 @@ def main():
             start_REQ.append(float(cum_req[in_seg[first_win // 2]]))
 
     setup_style()
-    fig, ax = plt.subplots(figsize=(15, 5.8))
+    # Sequential 10-seg runs get a right-side companion table listing per-
+    # domain (R1/X end, R2/X start, drop). Shuffled (also 10 seg) gets the
+    # plain single-axes layout because per-domain comparison is ill-posed
+    # there (uniform mix per segment - no domain identity).
+    is_sequential_with_table = (not shuffled_mode) and (len(segs) == 10)
+    if is_sequential_with_table:
+        fig = plt.figure(figsize=(18.5, 5.8))
+        gs = fig.add_gridspec(1, 2, width_ratios=[3.4, 1.0], wspace=0.04)
+        ax = fig.add_subplot(gs[0])
+        ax_table = fig.add_subplot(gs[1])
+    else:
+        fig, ax = plt.subplots(figsize=(15, 5.8))
+        ax_table = None
     cmap = plt.cm.tab20
 
     n_segs = len(segs)
@@ -544,32 +556,21 @@ def main():
             fontweight="bold",
         )
 
-    # For sequential 10-segment runs, draw a guide line + drop label between
-    # the matched (R1/X end) and (R2/X start) for each of 5 domains.
+    # For sequential 10-segment runs, build the per-domain drop table
+    # (rendered later as a right-side companion panel to this trajectory).
     n_segs = len(segs)
+    drop_table_rows: list[tuple[str, float, float, float]] = []
     if (not shuffled_mode) and n_segs == 10:
         for d in range(5):
             i1, i2 = d, d + 5
-            x1, y1 = end_REQ[i1] / 1000, end_AL[i1]
-            x2, y2 = start_REQ[i2] / 1000, start_AL[i2]
-            if any(np.isnan(v) for v in [y1, y2]):
+            r1_end = float(end_AL[i1])
+            r2_start = float(start_AL[i2])
+            if any(np.isnan(v) for v in [r1_end, r2_start]):
                 continue
-            ax.annotate(
-                "",
-                xy=(x2, y2),
-                xytext=(x1, y1),
-                arrowprops=dict(arrowstyle="->", color="#888", linewidth=0.9,
-                                connectionstyle="arc3,rad=-0.2"),
-                zorder=6,
+            domain = segs[i1][0].split("/")[-1]
+            drop_table_rows.append(
+                (domain, r1_end, r2_start, r2_start - r1_end)
             )
-            mid_x = (x1 + x2) / 2
-            mid_y = (y1 + y2) / 2 + 0.18
-            drop = y2 - y1
-            ax.text(mid_x, mid_y, f"Δ{drop:+.2f}", ha="center",
-                    fontsize=8.5, color="#444",
-                    bbox=dict(boxstyle="round,pad=0.18", fc="white",
-                              ec="#888", alpha=0.85),
-                    zorder=7)
 
     ymax = max(acc_lens.max() * 1.10, 4.2)
     # Iterate only over the actual segments present (n_segs), not the
@@ -640,11 +641,51 @@ def main():
         [f"{t:g}" for t in np.arange(0, total_K + tick_step / 2, tick_step)]
     )
 
+    # Right-panel table: per-domain (R1/X end, R2/X start, drop). Sequential
+    # 10-seg only - shuffled does not have well-defined same-domain pairs.
+    if ax_table is not None:
+        ax_table.axis("off")
+        if drop_table_rows:
+            mean_drop = float(np.mean([r[3] for r in drop_table_rows]))
+            cell_text = [
+                [d, f"{e:.2f}", f"{s:.2f}", f"{dr:+.2f}"]
+                for (d, e, s, dr) in drop_table_rows
+            ]
+            cell_text.append(["mean", "", "", f"{mean_drop:+.2f}"])
+            tbl = ax_table.table(
+                cellText=cell_text,
+                colLabels=["domain", "R1/X end", "R2/X start", "drop"],
+                cellLoc="center",
+                loc="center",
+                colWidths=[0.30, 0.22, 0.24, 0.22],
+            )
+            tbl.auto_set_font_size(False)
+            tbl.set_fontsize(10)
+            tbl.scale(1.0, 1.5)
+            for (r, c), cell in tbl.get_celld().items():
+                if r == 0:
+                    cell.set_facecolor("#e9eef5")
+                    cell.set_text_props(fontweight="bold")
+                if r == len(cell_text) and c == 0:
+                    cell.set_text_props(fontweight="bold")
+                if c == 3 and 1 <= r <= len(cell_text):
+                    txt = cell.get_text().get_text()
+                    if txt.startswith("-"):
+                        cell.get_text().set_color("#c0392b")
+                        cell.get_text().set_fontweight("bold")
+                    elif txt.startswith("+"):
+                        cell.get_text().set_color("#2a7a2a")
+            ax_table.set_title(
+                "Per-domain re-entry drop\n"
+                "(drop = R2/X start − R1/X end;  drop < 0 = forgot)",
+                fontsize=10, pad=8,
+            )
+
     run_tag = bdir.name.split("_FINAL_")[0]
     fig_dir = Path("experiments/Aurora-demo1/figures") / run_tag
     fig_dir.mkdir(exist_ok=True, parents=True)
     out = fig_dir / "06_AL_vs_requests.png"
-    plt.savefig(out)
+    plt.savefig(out, bbox_inches="tight")
     plt.close()
     print(f"  -> {out}  (timing={timing_mode})")
 
