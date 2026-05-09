@@ -67,7 +67,11 @@ DOMAIN_COLORS = {
     "chat": "#8c5fc4",
 }
 ANCHOR_DOMAIN = "code"
-DEFAULT_WINDOWS = [120, 240, 1000]
+# 2026-05-10: dropped W=120/240 from default — trainer warmup means math R1
+# has 0 logged trainer steps in those narrow windows (cold start from random
+# init), so math R1 disappears from the panels. W=1000 (~4.2% of segment) is
+# wide enough to capture math R1 (37 steps logged at start_AL=0.38).
+DEFAULT_WINDOWS = [1000]
 N_ROUNDS = 4
 TRANSITIONS = [(0, 1), (1, 2), (2, 3)]
 TRANSITION_LABELS = ["R1→R2", "R2→R3", "R3→R4"]
@@ -318,6 +322,11 @@ def plot_starts(
                 continue
             ys = [m for m, _ in d[W]]
             ax.plot(rounds, ys, "o-", **_domain_style(domain))
+            for r, y in zip(rounds, ys):
+                if np.isfinite(y):
+                    ax.text(r, y + 0.07, f"{y:.2f}", ha="center", va="bottom",
+                            fontsize=8, color=DOMAIN_COLORS[domain],
+                            fontweight="bold" if domain == ANCHOR_DOMAIN else "normal")
         pct = W / per_seg * 100.0
         ax.set_title(f"W = {W} reqs (~{pct:.2g}%)", fontsize=10)
         ax.set_xlabel("round occurrence")
@@ -375,6 +384,12 @@ def plot_deltas(
             vals = [m for m, _ in d[W]]
             deltas = [vals[b] - vals[a] for a, b in TRANSITIONS]
             ax.plot(transitions_x, deltas, "o-", **_domain_style(domain))
+            for tx, delta in zip(transitions_x, deltas):
+                if np.isfinite(delta):
+                    ax.text(tx, delta + 0.05, f"{delta:+.2f}", ha="center",
+                            va="bottom", fontsize=8,
+                            color=DOMAIN_COLORS[domain],
+                            fontweight="bold" if domain == ANCHOR_DOMAIN else "normal")
         ax.axhline(0, color="black", linewidth=0.5, alpha=0.4)
         pct = W / per_seg * 100.0
         ax.set_title(f"W = {W} reqs (~{pct:.2g}%)", fontsize=10)
@@ -382,7 +397,7 @@ def plot_deltas(
         ax.set_xticks(transitions_x)
         ax.set_xticklabels(TRANSITION_LABELS)
         ax.grid(True, linestyle=":", alpha=0.4)
-    bottom_axes[0].set_ylabel("Δ start AL  (next round start − this round start)")
+    bottom_axes[0].set_ylabel("Δ start AL  (next round start − this round start;  >0 = capability gain)")
     bottom_axes[-1].legend(loc="upper right", fontsize=8)
     run_tag = out_path.parent.name
     fig.suptitle(

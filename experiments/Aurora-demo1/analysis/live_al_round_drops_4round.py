@@ -12,8 +12,9 @@ For each binning kind (default = both ``reqs_1000`` and ``pct_1``), and for
 each of the 5 domains and each cross-round transition (R1→R2, R2→R3, R3→R4)
 it computes:
 
-    drop = mean_AL[end of prior round's last bin]
-         − mean_AL[start of next round's first bin]
+    drop = mean_AL[start of next round's first bin]
+         − mean_AL[end of prior round's last bin]
+         (negative = forgot across rounds)
 
 where "last bin" / "first bin" depends on the binning kind:
 
@@ -159,7 +160,7 @@ def compute_drops(seg_data: dict[int, dict]) -> dict[str, list[dict]]:
                     "transition": label,
                     "end_prior": end_prior,
                     "start_next": start_next,
-                    "drop": end_prior - start_next,
+                    "drop": start_next - end_prior,
                 }
             )
         out[domain] = rows
@@ -241,9 +242,10 @@ def _draw_bar_panel(ax, drops, bin_kind):
     ax.set_xticks(x)
     ax.set_xticklabels(domains_present, fontsize=10)
     unit_label = BIN_KIND_LABELS.get(bin_kind, bin_kind)
-    ax.set_ylabel(f"AL drop\n(end_prior − start_next)  [{unit_label}]")
+    ax.set_ylabel(f"AL drop = start_next - end_prior  (drop < 0 = forgot)\n[{unit_label}]")
     ax.set_xlabel("domain")
-    ax.set_title("Cross-round re-entry drop per (domain, transition)")
+    ax.set_title("Cross-round re-entry drop per (domain, transition)\n"
+                 "drop = next round start - prev round end; values < 0 mean forgot")
     ax.legend(loc="upper right", fontsize=9, title="round transition")
     ax.grid(axis="y", linestyle=":", alpha=0.3)
 
@@ -384,7 +386,7 @@ def _draw_trajectory_panel(ax, csv_path, bin_kind, drops):
     ax.set_xlabel(f"bin index across all 20 segments (binning = {bin_kind})")
     ax.set_ylabel("binned mean acc_len")
     ax.set_title("Live-AL trajectory  "
-                 "(▼ = end_prior_round data point;  ▲ = start_next_round data point;  drop = ▼ − ▲)")
+                 "(▼ = end_prior_round; ▲ = start_next_round; drop = ▲ − ▼; ▲ < ▼ means forgot)")
     ax.grid(True, linestyle=":", alpha=0.3)
 
 
@@ -410,10 +412,10 @@ def plot_grouped_bars(
         run_tag = csv_path.parent.name
         fig.suptitle(
             f"{run_tag}: live-AL cross-round drops with trajectory companion\n"
-            f"bin_kind = {bin_kind}    "
+            f"bin_kind = {bin_kind}; drop = next_round_start - prev_round_end (drop < 0 = forgot)\n"
             f"ΔR1→R2 = forgetting on fresh round2 prompts;    "
             f"ΔR2→R3 / ΔR3→R4 = recall on previously-seen R1/R2 prompts (same prompts re-exposed)",
-            fontsize=11, fontweight="bold", y=1.03,
+            fontsize=11, fontweight="bold", y=1.04,
         )
     else:
         fig, ax_bar = plt.subplots(figsize=(10, 5))
