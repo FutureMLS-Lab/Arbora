@@ -164,8 +164,36 @@ def plot_throughput_vs_AL(rows: list[dict], out_path: Path) -> None:
     print(f"  PNG: {out_path}")
 
 
+# Maps run → ordered TRAFFIC_SEQ segment domain names. Drives the "self-seg" /
+# "cross-seg" distinction below: a ckpt trained inside a self-seg is a peak
+# candidate; a ckpt trained inside a cross-seg AFTER first self-seg is a
+# trough candidate (forgetting state).
+RUN_SEGS_DOMAINS = {
+    "phase6_codetwice_seed42": ["math", "code", "code", "commonsense", "finance", "chat"],
+    "phase7_llama_codetwice_seed42": ["math", "code", "code", "commonsense", "finance", "chat"],
+    "phase6_4round_codereuse_seed42": ["math", "code", "commonsense", "finance", "chat"] * 4,
+    "phase7_llama_4round_seed42": ["math", "code", "commonsense", "finance", "chat"] * 4,
+}
+TRAIN_STEPS_PER_SEG = 3000  # uniform 24K reqs / dispatch_batch_size 8
+
+
+def _seg_idx_for_iter(it: int, n_segs: int) -> int:
+    return min(max((it - 2) // TRAIN_STEPS_PER_SEG, 0), n_segs - 1)
+
+
 def production_cost_table(rows: list[dict], out_csv: Path) -> None:
-    """For each (run, domain), compute tokens/sec at peak vs at trough."""
+    """For each (run, eval_domain), measure forgetting cost as
+
+        cost = (peak_self - trough_after_first_self_in_cross) / peak_self
+
+    where:
+      - "self segment" = trainer was on this eval domain during the segment
+      - peak_self = max tok/s on this eval domain among ckpts inside any self segment
+      - trough_after_first_self_in_cross = min tok/s on this eval domain among
+        ckpts inside any non-self segment AFTER the first self segment had
+        completed (so we're definitely measuring "what's left after leaving
+        the domain", not "before the model has seen this domain")
+    """
     by_run_dom: dict[tuple[str, str], list[dict]] = defaultdict(list)
     for r in rows:
         by_run_dom[(r["run"], r["domain"])].append(r)
@@ -174,25 +202,42 @@ def production_cost_table(rows: list[dict], out_csv: Path) -> None:
     for (run, domain), recs in sorted(by_run_dom.items()):
         if len(recs) < 5:
             continue
-        # Sort by iter; peak = max throughput, trough = min throughput
+        if run not in RUN_SEGS_DOMAINS:
+            continue
+        segs = RUN_SEGS_DOMAINS[run]
+        n_segs = len(segs)
+        self_seg_idxs = {i for i, n in enumerate(segs) if n == domain}
+        if not self_seg_idxs:
+            continue
+        first_self = min(self_seg_idxs)
+
         recs_sorted = sorted(recs, key=lambda r: r["iter"])
-        th_arr = np.array([r["tokens_per_sec"] for r in recs_sorted])
-        al_arr = np.array([r["accept_len"] for r in recs_sorted])
-        peak_idx = int(np.argmax(th_arr))
-        trough_idx = int(np.argmin(th_arr))
-        peak = recs_sorted[peak_idx]
-        trough = recs_sorted[trough_idx]
-        cost_pct = (peak["tokens_per_sec"] - trough["tokens_per_sec"]) / peak["tokens_per_sec"] * 100
+        peak_rec = None
+        trough_rec = None
+        for rec in recs_sorted:
+            si = _seg_idx_for_iter(int(rec["iter"]), n_segs)
+            if si in self_seg_idxs:
+                # peak candidate: any ckpt inside a self-seg
+                if peak_rec is None or rec["tokens_per_sec"] > peak_rec["tokens_per_sec"]:
+                    peak_rec = rec
+            elif si > first_self:
+                # trough candidate: cross-seg AFTER first self-seg started
+                if trough_rec is None or rec["tokens_per_sec"] < trough_rec["tokens_per_sec"]:
+                    trough_rec = rec
+
+        if peak_rec is None or trough_rec is None:
+            continue
+        cost_pct = (peak_rec["tokens_per_sec"] - trough_rec["tokens_per_sec"]) / peak_rec["tokens_per_sec"] * 100
         out.append({
             "run": run,
             "domain": domain,
             "n_cells": len(recs),
-            "peak_iter": peak["iter"],
-            "peak_AL": f"{peak['accept_len']:.3f}",
-            "peak_tok_per_sec": f"{peak['tokens_per_sec']:.1f}",
-            "trough_iter": trough["iter"],
-            "trough_AL": f"{trough['accept_len']:.3f}",
-            "trough_tok_per_sec": f"{trough['tokens_per_sec']:.1f}",
+            "peak_iter": peak_rec["iter"],
+            "peak_AL": f"{peak_rec['accept_len']:.3f}",
+            "peak_tok_per_sec": f"{peak_rec['tokens_per_sec']:.1f}",
+            "trough_iter": trough_rec["iter"],
+            "trough_AL": f"{trough_rec['accept_len']:.3f}",
+            "trough_tok_per_sec": f"{trough_rec['tokens_per_sec']:.1f}",
             "cost_pct": f"{cost_pct:.1f}",
         })
 

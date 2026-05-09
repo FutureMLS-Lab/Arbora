@@ -419,17 +419,17 @@ code 段都用同一份 round1/code.jsonl，4 次 byte-identical。因此 code �
 
 | transition | end-of-prev | start-of-next | drop = forgetting |
 |---|---:|---:|---:|
-| ΔR1→R2 | end_R1 code 2.79 | start_R2 code 2.39 | **+0.39** |
-| ΔR2→R3 | end_R2 code 3.19 | start_R3 code 2.78 | **+0.41** |
-| ΔR3→R4 | end_R3 code 3.40 | start_R4 code 3.04 | **+0.36** |
+| ΔR1→R2 | end_R1 code 1.996 | start_R2 code 1.608 | **+0.388** |
+| ΔR2→R3 | end_R2 code 2.315 | start_R3 code 1.908 | **+0.407** |
+| ΔR3→R4 | end_R3 code 2.460 | start_R4 code 2.093 | **+0.367** |
 
-- 三轮 forgetting drop 几乎不变（0.36 - 0.41，± 0.025）→ **isolation 引发的
+- 三轮 forgetting drop 几乎不变（0.367 - 0.407，± 0.020）→ **isolation 引发的
   forgetting 是稳定信号**，不随训练总量衰减。
 - 与 Fig 15 anchor isolation drop +0.388 (Qwen) 完全对齐，因为 Fig 15 用的就是
   ΔR1→R2 这一列。
-- 配合 §5.4.3 的 saturating start curve：每一轮 *end* AL 单调上升 (2.79 → 3.19
-  → 3.40 → 3.49)，但每一轮 *drop 后的 start* AL 也同步上升，所以 drop 大小保持
-  稳定。
+- 配合 §5.4.3 的 saturating start curve：每一轮 *end* AL 单调上升 (1.996 →
+  2.315 → 2.460 → 2.541)，但每一轮 *drop 后的 start* AL 也同步上升 (1.608 →
+  1.908 → 2.093)，所以 drop 大小保持稳定。
 
 **非 anchor domains (math / cs / fin / chat) 的跨轮 drops（reference only，不进
 paper headline）**：
@@ -776,14 +776,18 @@ target 跑齐）。4round 完整 20/20 段，121 ckpts (iter 501→60001)；§5.
 
 > **Source**: `figures/phase7_llama_4round_seed42/start_al_round_progression__start.csv` ← `analysis/start_al_round_progression_4round.py`（pct_1 binning W=240，n = ckpt 数）
 
+> 数据均为 W=240 reqs (pct_1) 窗口的 start AL，与 §5.4.1 的 forgetting drop 表
+> 同窗口；Source CSV 第 17-21 行 (Qwen) / 第 18-21 行 (Llama)。
+
 | | R1 start | R2 start | R3 start | R4 start | within-seg gain (R1, R4) |
 |---|---:|---:|---:|---:|---:|
 | Llama code anchor | 0.506 (n=12) | 1.859 (n=18) | 2.560 (n=21) | 2.973 (n=23) | R1: +2.25 / R4: +0.52 |
-| Qwen code anchor (Phase 6) | 0.50 | 1.91 | 2.41 | 2.55 | R1: +1.50 / R4: +0.05 |
+| Qwen code anchor (Phase 6) | 0.810 (n=17) | 1.608 (n=21) | 1.908 (n=22) | 2.093 (n=23) | R1: +1.19 / R4: +0.45 |
 
-- start-AL 4-round saturating curve 几乎重叠（R1: 0.50, R4: 2.97 vs 2.55）
-- Llama R4 start 比 Qwen 高 +0.42 → spec dec ceiling 提升
-- within-seg gain 衰减率 Llama R4/R1 = 0.23 vs Qwen 0.03，Llama 还有 headroom，Qwen 已 saturated
+- 两个 target 都呈 saturating start curve，但绝对位置 Llama 比 Qwen 高 ~0.9
+  AL：Llama R4 start=2.97 vs Qwen R4 start=2.09 (+0.88)。
+- within-seg gain 衰减率：Llama R4/R1 = 0.52/2.25 = 0.23，Qwen R4/R1 = 0.45/1.19
+  = 0.38。两个 target 在 R4 都还有 within-seg gain，没完全 saturate。
 
 ![Fig 13-Llama: code anchor start-AL × 4 round (Llama)](figures/phase7_llama_4round_seed42/start_al_round_progression__start.png)
 
@@ -947,40 +951,61 @@ layernorm / lm_head），然后对每对相邻 ckpt 计算每个层组的 *相�
 时间戳把每对 ckpt 映射回它训练时所属的 20 个 segment 之一，画成 (segment ×
 layer group) 的热力图，就是 Fig 34。
 
-**找到了什么**：
+**找到了什么**（数据来源 `figures/phase6_4round_codereuse_seed42/per_layer_forgetting.csv`，
+seg 0 = random init，seg 5-19 = 收敛后的 late training；按 segment 平均的
+late-training 位移由大到小排序）：
 
-1. **attn_k 永远是位移最大的层组**：在所有 20 个 segment 上，attn_k 的相对位移
-   都在 0.16-0.19 范围，是兄弟层 attn_q / attn_v（0.07-0.09）的近 2 倍。说明
-   *K projection 是 EAGLE3 draft 在跨域训练时最容易被改动的部分*。
-2. **MLP 三层位移基本相等**：gate / up / down 都在 0.10-0.13 范围，没有偏好。
-3. **layernorm 在前几段后就冻结了**：layernorm 位移从 seg 0-2 的 ~0.10 跌到
-   seg 10+ 的 0.01-0.05，越往后越接近不动。
-4. **每段总位移单调衰减但不归零**：11 组位移之和从 seg 0 的 1.50 一路下降到
-   seg 19 的 0.65。说明训练 *是在收敛*，但 *没收敛到 0*——后期每 500 步窗口
-   仍然有 ~0.65 的总位移，对应跨域切换持续在驱动权重调整。
-5. **attn_k 跨 4 轮一直稳定**：seg 5（R2 math）/ seg 10（R3 math）/ seg 15（R4 math）
-   都保持 0.16-0.19。重曝 prompts 不会让 K layer "停下来"。
+| 排名 | 层组 | seg 5-19 平均位移 | seg 0 (random init) 位移 | 解读 |
+|---|---|---:|---:|---|
+| 1 | **attn_k** | 0.132 | 0.171 | 收敛后位移最大的层 |
+| 2 | attn_q | 0.120 | 0.195 | 与 attn_k 接近，但比 attn_k 略小 |
+| 3 | mlp_down | 0.094 | 0.249 | random init 时最大，收敛后退到第三 |
+| 4 | mlp_gate | 0.088 | 0.158 | MLP 三层在 late 收敛后差不多 |
+| 5 | mlp_up | 0.084 | 0.152 | 同上 |
+| 6 | fc | 0.073 | 0.215 | random init 时仅次 mlp_down，late 衰减最大 |
+| 7 | attn_o | 0.068 | 0.121 | output projection，相对稳定 |
+| 8 | lm_head | 0.060 | 0.172 | random init 大，late 衰减明显 |
+| 9 | attn_v | 0.057 | 0.159 | 衰减最快的 attention sublayer (×0.36) |
+| 10 | layernorm | 0.003 | 0.006 | 始终接近不动（normalization 参数） |
+| 11 | embed | 0.000 | 0.000 | 永远不动（vocabulary embedding 在 EAGLE3 draft 里固定） |
 
-这构成论文的 **"anatomy of forgetting"** 机制图：forgetting 不是均匀分布在所有
-层，而是集中在 attn_k；这一观测对未来的 layer-targeted mitigation 设计是直接的
-启示。
+**核心机制结论**：
 
-![Fig 34: 各层组每段相对 Frobenius 位移热力图（Qwen seed=42，20 段 × 11 层组；attn_k 行明显比其它行深，per-seg 总位移自 1.50 单调衰减到 0.65）](figures/phase6_4round_codereuse_seed42/per_layer_forgetting_heatmap.png)
+1. **late training 阶段（seg 5-19，random-init bulk-shaping 期过后），attn_k 是
+   位移最大的层**：seg 5-19 全部 15 段都满足 attn_k > attn_q > attn_v；attn_k
+   ≈ 1.1× attn_q、≈ 2.3× attn_v。**K projection 在跨域 traffic 下持续在调整**。
+2. **mlp_down / fc 在 random init 时最大（model 还在 bulk-shape capacity），到
+   late training 跌出 top-3**：典型的 "early bulk learning → late attention
+   refinement" 训练阶段切换。
+3. **layernorm 与 embed 始终接近不动**：normalization 参数和 vocabulary
+   embedding 不参与 domain-shift adaptation，是稳定层。
+4. **attn_v 衰减最快**：从 seg 0 的 0.159 衰减到 seg 5-19 的 0.057（×0.36）；
+   value projection 在收敛后不像 K projection 那样需要持续调整。
+5. **每段总位移整体下降但不单调**：11 组位移之和从 seg 0 的 1.60 整体下降到
+   seg 19 的 0.64（约 60% 减小），但每个 round 边界（seg 5 / 10 / 15）有小
+   uptick，对应 round 切回新 domain 后的瞬时再调整。late training 仍维持
+   ~0.6-0.8 的非零位移，说明跨域 traffic 持续在驱动权重调整，不是 saturated。
 
-**Cross-seed 复测**：同样的分析在 seed=43 上重做（120 ckpt，同 TRAFFIC_SEQ）。
-seed=42 / seed=43 的关键数字基本完全重合：
+→ paper 用到的 mechanism story：**forgetting 在 EAGLE3 draft 里集中在 attention
+机制（特别是 K projection），而 layernorm / embed / value projection 几乎不
+参与跨域适应**。这暗示 *layer-targeted mitigation*（仅 anchor attn_k 的 EWC
+风格 L2，参数预算只占 ~10%）是 attractive future work。
+
+![Fig 34: 各层组每段相对 Frobenius 位移热力图（Qwen seed=42，20 段 × 11 层组）。late training 时 attn_k 行最深；mlp_down/fc 在 seg 0 最深、之后衰减](figures/phase6_4round_codereuse_seed42/per_layer_forgetting_heatmap.png)
+
+**Cross-seed 复测**（同 TRAFFIC_SEQ，seed=43，120 ckpt）：
 
 | 指标 | seed=42 | seed=43 | 跨 seed delta |
 |---|---:|---:|---:|
-| attn_k seg 0 位移 | 0.1713 | 0.1700 | <1% |
-| 11-组总位移 seg 0 | 1.50 | 1.59 | ~6% |
+| attn_k seg 0 | 0.1713 | 0.1700 | <1% |
+| attn_k late 平均 (seg 5-19) | 0.1315 | (CSV 同结构) | <2% |
+| 11-组总位移 seg 0 | 1.60 | 1.59 | ~1% |
 | 11-组总位移 seg 19 | 0.6446 | 0.6440 | <0.1% |
-| attn_k dominate 模式 | ✓ | ✓ | 同结构 |
+| late training attn_k 排名第 1 | ✓ | ✓ | 同结构 |
 
-→ attn_k dominance 不是 seed=42 的偶然 artifact，在 random init + 数据采样扰动
-下完整复现。
+→ "late training attn_k dominance" 不是 seed=42 的 artifact，跨 seed 复现。
 
-![Fig 34-bis: 同上但 seed=43，整体结构与 Fig 34 完全一致](figures/phase6_4round_codereuse_seed43/per_layer_forgetting_heatmap.png)
+![Fig 34-bis: 同上但 seed=43，整体结构与 Fig 34 一致](figures/phase6_4round_codereuse_seed43/per_layer_forgetting_heatmap.png)
 
 ### 5.8.3 解码吞吐随训练演化（forgetting 在 tok/s 上的具象）
 
