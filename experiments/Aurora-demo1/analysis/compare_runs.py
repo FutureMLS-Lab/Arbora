@@ -177,11 +177,14 @@ def parse_seg_ranges(timeline_csv, total_steps, step_ts=None):
     return ranges, total_s, segs
 
 
-def end_of_segment(acc_lens, ranges, frac=0.10, step_ts=None, segs=None):
-    """Mean acc_len in last `frac` of segment time (or last `frac` of steps if
-    no timestamps). Skips a 5% trailing margin to avoid the buffer-drain
-    transition into the next domain.
+def end_of_segment(acc_lens, ranges, tail_reqs=1000, per_segment_reqs=24000,
+                   step_ts=None, segs=None):
+    """Mean acc_len in the LAST `tail_reqs` requests of each segment. Default
+    1000 reqs unifies with the W=1000 reqs window used in
+    `live_al_round_progression_4round.py` and `start_al_round_progression_4round.py`.
+    `tail_reqs / per_segment_reqs` becomes the fraction of segment time/step-count.
     """
+    tail_frac = float(tail_reqs) / float(per_segment_reqs)
     ends = []
     for i, (s0, s1) in enumerate(ranges):
         n = s1 - s0
@@ -191,13 +194,12 @@ def end_of_segment(acc_lens, ranges, frac=0.10, step_ts=None, segs=None):
         if step_ts is not None and segs is not None:
             t0, t1 = segs[i][1], segs[i][2]
             dt = max(t1 - t0, 1)
-            win_end_t = t1 - 0.05 * dt
-            win_start_t = win_end_t - max(frac, 0.05) * dt
+            win_start_t = t1 - tail_frac * dt
             seg_ts = step_ts[s0:s1]
-            mask = (seg_ts >= win_start_t) & (seg_ts <= win_end_t)
+            mask = (seg_ts >= win_start_t) & (seg_ts <= t1)
             tail = acc_lens[s0:s1][mask]
         else:
-            tail = acc_lens[s1 - max(int(n * frac), 50) : s1]
+            tail = acc_lens[s1 - max(int(n * tail_frac), 50) : s1]
         ends.append(tail.mean() if len(tail) else 0.0)
     return np.array(ends)
 
@@ -224,7 +226,18 @@ def load_run(run_name):
     if not ranges:
         print(f"    timeline empty or invalid")
         return None
-    end_AL = end_of_segment(acc_lens, ranges, step_ts=step_ts, segs=segs)
+    per_seg = 24000
+    meta_p = src.parent / "run_meta.json"
+    if meta_p.exists():
+        try:
+            import json as _json
+            with open(meta_p) as f:
+                _m = _json.load(f)
+            per_seg = int(_m.get("per_segment", per_seg))
+        except Exception:
+            pass
+    end_AL = end_of_segment(acc_lens, ranges, tail_reqs=1000, per_segment_reqs=per_seg,
+                            step_ts=step_ts, segs=segs)
     return {
         "name": run_name,
         "acc_lens": acc_lens,
