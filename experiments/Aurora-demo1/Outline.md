@@ -1,8 +1,16 @@
 # Domain-Shift Forgetting in Online Speculative Decoding
 
-> **状态（2026-05-10）** —— Qwen 4B / Llama 8B 现有 traffic shape 实验完成，
-> 正在写作；MoS specialist 训练 + router + bench 待跑。运行细节、SLURM job log、
-> bug catalog 在 `README.md`，本文件只放 paper 内容。
+> **状态（2026-05-10）**
+> - **§4-§5 + §7（Phase 6 / 7）实验完成**：Qwen 4B / Llama 8B 全套 traffic shape
+>   + cross-seed + per-layer Frobenius + throughput cost + engineering ablation。
+>   sign 约定统一为 drop = next − prev（drop < 0 = forgot），Outline + 全部 figure 已校齐。
+> - **§6 MoS（Phase 8）部署中**：specialist data 已重新采样（chat/code/cs/math
+>   各 ~24K + finance 18.7K，不与 §4.2 240K bench 重叠）。SLURM job 94123
+>   specialists response gen RUNNING、94125 b2_mix gen PENDING。下游训练
+>   （`train_specialist.sh`）+ bench（`bench_mos.sh` 含 customjsonl benchmarker）
+>   skeleton 就绪，等 response gen 完成自动接力。
+>
+> 运行细节、SLURM job log、bug catalog 在 `README.md`，本文件只放 paper 内容。
 
 **核心论点**：把 EAGLE3 draft 训练从 *offline shuffle* 改为 *online sequential*，
 让 draft 跟随真实 traffic 持续更新，会暴露一个新的问题：**domain-shift

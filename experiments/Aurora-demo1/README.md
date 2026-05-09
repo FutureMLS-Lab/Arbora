@@ -15,32 +15,33 @@ submission（投稿目标 2026-05-02 确认）。
 
 ---
 
-## 当前进度（2026-05-05）
+## 当前进度（2026-05-10）
 
 | Phase | 状态 | 备注 |
 |---|---|---|
 | 0：setup_aurora.sh + preflight | ✅ | aurora env (py3.12) + `_sglang` fork @ `0f2df937` |
 | 0.5a：build_traffic_segments | ✅ | 10 segments (5 dom × 2 round × 24K) + baselines + 1K bootstrap |
 | 0.5b：两条 baseline pretrain (5 ep) | ✅ | round1: `epoch_4_step_37500` (job 81190, 2h17m) / round1_2: `epoch_4_step_75000` (81189, 4h35m) |
-| 1：static refs bench (2 × 5 = 10 cells) | ✅ | job 81279。round1_2 在 5/5 domain 反低于 round1（详见 §6 Findings） |
+| 1：static refs bench (2 × 5 = 10 cells) | ✅ | job 81279。round1_2 在 5/5 domain 反低于 round1 |
 | 0.5b-bis / 1-bis：round1_2 续训 5→8 ep + 重测 | ✅ | jobs 81299 / 81366。仍 4/5 domain 低于 round1 → 主图只画 baseline_round1 |
 | 2：smoke (10 × 1K) | ✅ | 经多轮 startup bug 修复后通过（详见 §5 startup bug 表） |
-| 3a：sequential_seed42 (10 × 24K = 240K) | ✅ | job 81622 / gpuh2001 / 9.58h / R1 2.13, R2 2.40, Δ +0.26 |
-| 3b：shuffled_seed42 | ✅ | job 82186 / gpuh2002 / 10.12h / R1 1.91, R2 2.24, Δ +0.33 |
-| ~~3c：sequential_seed43~~ | ❌ cancel | 算力优先级调整为 Phase 4 |
-| 4a：PER_SEGMENT=1000 (extreme) | 🟦 split-out | job 82678 / 0.80h |
-| 4b：PER_SEGMENT=8000 | 🟦 split-out | job 82679 / 3.72h |
-| 5：cross-PER_SEGMENT Scylla log-linear | 🟦 split-out | 5/5 domain R²≥0.97。**Scylla data-axis 属另一篇 paper，不进 forgetting paper**。Phase 4/5 figures 已存档 |
-| 6 (变体) smoke：codetwice + 4round | ✅ | jobs 83487 / 83488 |
-| 6 (变体) full：codetwice | ✅ | job 83542 / gpuh2001 / 6.0h / 6 段全 exit 0 / 36 ckpts |
-| 6 (变体) full：4round_codereuse | ✅ | job 83541 / gpuh2002 / 18h22min / 20 段全 exit 0 / 120 ckpts |
-| 6 (变体) DCP→HF convert | ✅ | `tools/patch_eagle3_hf.py`（绕开 vendor `convert_to_hf.py` t2d/d2t bug，详见 §4） |
-| 6 (变体) bench wave：codetwice | ✅ | job 83828 / 9h09min / 360 cells |
-| 6 (变体) bench wave：4round | ✅ | job 83989 / 30h+ / 1200 cells |
-| 6 (变体) live-AL + frozen-eval 分析 | ✅ | Outline §5.3-§5.4 全部填完 |
-| **Fig 15 决定性对比图** | ✅ | `figures/phase6_anchor_isolation_comparison.png`：codetwice +0.022 vs 4round +0.388 = **18× ratio** |
-| Cross-seed seed=43 (codetwice + 4round + sequential) | ✅ | jobs 84541 / 84542 / 84543。ratio **16.5×** (vs seed=42 18×)；主 claim cross-seed robust |
-| Cross-seed seed=43 shuffled | ✅ COMPLETED | 首次 (84544) seg 6 因 SGLang cache-flush race 中断；重提 **84833**（gpuh2001，10h23m，10/10 segments exit=0，race 未复发） |
+| 3a：sequential_seed42 (10 × 24K = 240K) | ✅ | job 81622 / gpuh2001 / 9.58h |
+| 3b：shuffled_seed42 | ✅ | job 82186 / gpuh2002 / 10.12h |
+| 4-5：PER_SEGMENT scaling | 🟦 split-out | Phase 4/5 figures 已存档（不进 forgetting paper） |
+| 6 (变体) full：codetwice / 4round | ✅ | jobs 83542 (codetwice 6h) / 83541 (4round 18h22m) |
+| 6 (变体) DCP→HF convert | ✅ | `tools/patch_eagle3_hf.py`（绕开 vendor t2d/d2t bug，详见 §4） |
+| 6 (变体) bench wave (codetwice + 4round) | ✅ | jobs 83828 / 83989 / 360 + 1200 cells |
+| **Fig 15 决定性对比图** | ✅ | `figures/phase6_anchor_isolation_comparison.png`：codetwice −0.022 vs 4round −0.388 = **18× \|drop\| ratio** |
+| Cross-seed seed=43 (codetwice + 4round + sequential + shuffled) | ✅ | jobs 84541-84833。ratio **16.5×** (vs seed=42 18×) |
+| Phase 7 Llama-3.1-8B (sequential / codetwice / 4round) | ✅ | jobs 86046 / 90438 / 90439 / etc。Fig 15-Llama \|Δ\| = 2.5× Qwen |
+| Phase 7 Llama 4round bench wave (49 ckpts missing hf/) | ⏳ | job 93894 pre-flight FAILED 5/10 02:46。`patch_eagle3_hf.py` PID 578787 running on login002；patch 完后重提 |
+| Per-layer Frobenius (§7.1) + throughput cost bars (§7.2) + engineering ablation (§7.3) | ✅ | refresh after sign-flip |
+| Sign convention sweep | ✅ 5/10 | drop = next − prev (drop < 0 = forgot) 整套 sweep 完成；Fig 15 / 15-Llama / 15-bis / 36 + all 4round drops *_pct_1.csv 全部 refresh |
+| Independent paper audit (REVIEW_PROMPT.md → REVIEW_REPORT.md) | ✅ 5/10 | 2 BLOCKER + 4 MAJOR + 5 MINOR；BLOCKER + MAJOR 全部修完 |
+| **Phase 8 MoS specialist data 重采样** | ✅ 5/10 | `tools/build_specialist_data.py`：HF source seed=42 shuffle [50K:74K] 切片，与 §4.2 240K bench 不重叠。chat 23997 / code 24000 / cs 24000 / **finance 18712** (HF source 上限) / math 24000 = total 114709 reqs |
+| Phase 8 MoS response generation (specialists + b2_mix) | 🏃 RUNNING | jobs **94123** (specialists, 5×24K，gpuh2002，5/10 03:36 启动) + **94125** (b2_mix 115K，PENDING) |
+| Phase 8 MoS specialist + B2 training (SpecForge offline) | ⏸ pending | 等 response gen 完，6 个 sbatch (`train_specialist.sh` for math/code/cs/finance/chat/b2_mix) |
+| Phase 8 MoS-Oracle + B2 bench on §4.2 240K | ⏸ pending | 等训练完，2 个 sbatch (`bench_mos.sh` mos_oracle / b2_mix)；用 `customjsonl` benchmarker 跑 round{1,2}/X.jsonl |
 
 详细数字、figure 路径、per-experiment finding 全部在 `Outline.md` §5。本表只跟踪
 SLURM job 状态。
@@ -1009,11 +1010,14 @@ paper Section 顺序的 figure 总表，详细 path + source + 状态：
 
 ### §12.4 Headline numbers (paper writing reference)
 
+度量约定：drop = next_round_start − prev_round_end，**drop < 0 = forgot**。
+跨 target 比较用 \|drop\| 或 ratio = drop / R1_end，绝对数值不可直接比。
+
 3 个 paper 主结论：
 
-1. **HEADLINE Qwen 18× isolation drop ratio** (Fig 15)：codetwice 0.022 / 4round 0.388 → 18× ratio
-2. **HEADLINE Llama 2.5× absolute drop magnitude** (Fig 15-Llama)：codetwice -0.032 / 4round +0.893 → abs Δ 0.925 vs Qwen 0.366 = **2.5× absolute**
-3. **HEADLINE Mix of Speculators (MoS) proposal** (paper §6)：N 个 frozen specialist drafts + router，把 forgetting 从训练问题转为 inference-time routing，对 production pipeline 非侵入式部署。实验数据 5/22 回填（schedule 见 `PLAN_MoS.md`）
+1. **HEADLINE Qwen 18× isolation \|drop\| ratio** (Outline §4.6 / Fig 15)：codetwice −0.022 / 4round −0.388 → **\|drop\| 18× ratio**（cross-seed seed=43 复测 16.5×）
+2. **HEADLINE Llama 2.5× absolute \|Δ\|** (§5.4 / Fig 15-Llama)：codetwice +0.032 / 4round −0.893 → \|Δ\| 0.925 vs Qwen 0.366 = **2.5× absolute**。Cross-target ratio 上 Qwen mean −12.5% vs Llama mean −14.7%，gap 主要来自 code (Qwen −16.9% vs Llama −29.7%, 1.76×)
+3. **HEADLINE Mix of Speculators (MoS) proposal** (Outline §6)：5 个 frozen specialist drafts (per-domain 24K 重新采样 + 多 epoch 训到 plateau) + Oracle label routing，把 forgetting 从训练问题转为 inference-time routing。Same-compute B2 baseline (5×24K mix) 做对照。实验数据待 specialists 训完 + bench 结果 aggregate（参考本 README §0 当前进度的 Phase 8 行）
 
 > Phase 8 Replay 数据（Variant A −67.6%/B' −55.4% on math）保留在本 README §11
 > 作为历史记录；由于测量位置 shift + production 不能注入合成请求，已不进
@@ -1021,6 +1025,6 @@ paper Section 顺序的 figure 总表，详细 path + source + 状态：
 
 3 个 reviewer-defense 主结论：
 
-4. **Engineering artifact 反驳** (§5.8.4)：accumulate=8 +0.028, wd=0.01 +0.024, control +0.022 — 全部在 noise floor 上 1-3×；isolation effect 14-18× larger
-5. **Cross-seed reproducibility** (§5.8.2.cross-seed + Fig 15-bis)：seed42 vs seed43 attn_k <1% delta；4round drop_btw cross-seed std ~0.005
-6. **Per-layer mechanism** (Fig 34 + 34-bis)：late training attn_k 是位移最大层（avg 0.132，> attn_q 0.120 > attn_v 0.057）+ 11-组总位移 1.60→0.64 整体衰减 + cross-seed reproducible → mechanism level evidence
+4. **Engineering artifact 反驳** (Outline §7.3)：accumulate=8 −0.0275, wd=0.01 −0.0235, control −0.0219 — \|Δ vs A\| 全部在 noise floor 0.0018 上 1-3×；isolation effect \|drop\| 0.388 = **14× larger** than max engineering effect
+5. **Cross-seed reproducibility** (Outline §4.5 + §4.6 + Fig 15-bis)：seed42 vs seed43 attn_k <1% delta；4round drop_btw cross-seed std ~0.005；\|drop\| ratio 18× / 16.5× 都很稳
+6. **Per-layer mechanism** (Outline §7.1 / Fig 34)：late training attn_k 是位移最大层（avg 0.132，> attn_q 0.120 > attn_v 0.057）+ 11-组总位移 1.60→0.64 整体衰减 + cross-seed reproducible → mechanism level evidence
