@@ -438,17 +438,19 @@ def main():
     end_AL = end_of_segment_AL(
         acc_lens, seg_idx, segs, step_ts=step_ts if step_ts is not None else None
     )
-    # Marker/table uses last 1k reqs (matches §4.2 / §4.5 table metric); the
-    # legacy ``end_AL`` (last-15% window) is still kept for stdout summary.
+    # Marker/table uses last/first 1% of segment (= 240 reqs at PER_SEG=24K),
+    # which is the pct_1 binning used by §4.2 / §4.5 / §7.3 drop tables. This
+    # keeps figure-marker numbers byte-identical to the Outline tables.
+    pct1_reqs = max(int(per_seg * 0.01), 30)
     end_AL_1k = end_of_segment_last_k(
         acc_lens, seg_idx, segs,
         step_ts=step_ts if step_ts is not None else None,
-        win_reqs=1000, per_seg=per_seg,
+        win_reqs=pct1_reqs, per_seg=per_seg,
     )
     start_AL = start_of_segment_AL(
         acc_lens, seg_idx, segs,
         step_ts=step_ts if step_ts is not None else None,
-        win_reqs=1000, per_seg=per_seg,
+        win_reqs=pct1_reqs, per_seg=per_seg,
     )
 
     # Marker x-position: at the cum_req of the steady-state window's center
@@ -717,8 +719,8 @@ def main():
                     elif txt.startswith("+"):
                         cell.get_text().set_color("#2a7a2a")
             ax_table.set_title(
-                "Per-domain re-entry drop\n"
-                "(drop = R2/X start − R1/X end;  drop < 0 = forgot)",
+                "Per-domain re-entry drop  (last/first 1% of segment)\n"
+                "drop = R2/X start − R1/X end;  drop < 0 = forgot",
                 fontsize=10, pad=8,
             )
 

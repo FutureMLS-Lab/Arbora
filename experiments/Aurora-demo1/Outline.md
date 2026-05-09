@@ -114,7 +114,7 @@ deterministic shuffle 后切成 round1 / round2 各 5 × 24K。所有训练实�
 | **Frozen-eval AL** | snapshot bench wave 在 5 个 unseen 200-400 prompt set 上跑，SGLang floor=1 减 bonus 后 = floor=0 | [0, 5] | 真实 capability 测度；unseen prompts；论文主依赖 |
 
 **测量窗口**：所有 "end-of-segment" / "start-of-segment" AL 数字都用每段
-**最后 / 最前 1000 reqs（W=1000）** 取均值，与 §4.5 的 W=1000 reqs binning
+**最后 / 最前 1% （pct_1 bin，约 240 reqs at PER_SEG=24K）** 取均值，与 §4.5 的 pct_1 binning
 统一。
 
 ### 3.3 Four traffic shapes
@@ -171,13 +171,14 @@ matrix；外加 mix_no_math ablation（mixed 训练集去掉 10K math 重训）�
 **Setup**：10 段 = round1/*（5 domain）→ round2/*（5 domain），seed=42。
 PER_SEGMENT=24K reqs。
 
-**度量**（贯穿全文）：**drop = 后段头 − 前段末 = R2/X 段前 1000 reqs 的平均 AL
-**减** R1/X 段后 1000 reqs 的平均 AL**。**drop < 0 即遗忘**——trainer 离开 X
+**度量**（贯穿全文）：**drop = 后段头 − 前段末 = R2/X 段前 1% 的平均 AL
+**减** R1/X 段后 1% 的平均 AL**（pct_1 binning，PER_SEG=24K 时 1% ≈ 240 reqs；
+跟 §4.5 4round drops 与 §7.3 ablation 同一种窗口）。**drop < 0 即遗忘**——trainer 离开 X
 domain、又训了 4 段非-X 之后回到 X 时 acceptance 比离开前更低。
 
 **Per-domain forgetting drops (Qwen 4B seed=42)**：
 
-| Domain | R1/X 末 (last 1k reqs) | R2/X 头 (first 1k reqs) | drop = R2 − R1 (<0 = forgot) |
+| Domain | R1/X 末 (last 1% bin) | R2/X 头 (first 1% bin) | drop = R2 − R1 (<0 = forgot) |
 |---|---:|---:|---:|
 | math | 3.140 | 2.523 | **−0.617** |
 | code | 1.983 | 1.649 | −0.335 |
@@ -445,7 +446,7 @@ byte-compat：traffic segments 相同 jsonl、PER_SEGMENT=24K、4 traffic shape
 
 ### 5.1 Sequential —— per-domain forgetting drop, Qwen vs Llama
 
-度量与 §4.2 完全一致：drop = R2/X 头段 (first 1k reqs) − R1/X 末段 (last 1k reqs)，
+度量与 §4.2 完全一致：drop = R2/X 头段 (first 1% bin) − R1/X 末段 (last 1% bin)，
 **drop < 0 = forgot**。绝对数值在不同 ceiling 的 target 之间不可直接对比，因此
 增加一列 **drop_ratio = drop / R1/X 末段 AL**，表示 "forgetting 占该 domain
 acceptance 能力的比例"——这才是跨 target 真正可比的指标。

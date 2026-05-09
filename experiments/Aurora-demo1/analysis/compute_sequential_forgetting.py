@@ -1,8 +1,12 @@
 """Compute per-domain forgetting drop for sequential / shuffled runs.
 
-Convention: drop = R2/X start (first 1k reqs) - R1/X end (last 1k reqs).
+Convention (matches §4.5 4round drops + §7.3 ablation - pct_1 binning):
+    drop = R2/X start (first 1% bin) - R1/X end (last 1% bin)
 - drop < 0 = forgot acceptance ability across rounds
 - drop > 0 = continuous learning (no isolation)
+
+At PER_SEG=24K, 1% = 240 reqs. pct_1 binning is segment-length-normalized
+so cross-PER_SEG comparisons (codetwice 6-seg vs 4round 20-seg) line up.
 
 Run on cluster:
     python analysis/compute_sequential_forgetting.py
@@ -18,17 +22,8 @@ RUNS = [
     "phase7_llama_sequential_seed42",
 ]
 
-PER_SEG = 24000
-WIN_REQS = 1000  # last 1k reqs of R1/X, first 1k reqs of R2/X
-
 
 def per_domain_drops(run):
-    """Average AL over the last/first 1k reqs of each domain segment.
-
-    Uses al_segment_bins.csv reqs_1000 binning (1k-req aligned). For 24K
-    segments, 1k reqs = 1 bin. So R1/X end = the last reqs_1000 bin's
-    mean_AL; R2/X start = the first reqs_1000 bin's mean_AL.
-    """
     csv_path = Path(f"experiments/Aurora-demo1/results/{run}/al_segment_bins.csv")
     if not csv_path.exists():
         print(f"{run}: missing CSV ({csv_path})")
@@ -36,13 +31,13 @@ def per_domain_drops(run):
     rows = list(csv.DictReader(open(csv_path)))
     seg_first, seg_last, seg_max = {}, {}, {}
     for r in rows:
-        if r["bin_kind"] != "reqs_1000":
+        if r["bin_kind"] != "pct_1":
             continue
         s = int(r["seg_idx"])
         idx = int(r["bin_idx"])
         seg_max[s] = max(seg_max.get(s, -1), idx)
     for r in rows:
-        if r["bin_kind"] != "reqs_1000" or float(r["mean_AL"]) <= 0:
+        if r["bin_kind"] != "pct_1" or float(r["mean_AL"]) <= 0:
             continue
         s = int(r["seg_idx"])
         idx = int(r["bin_idx"])
@@ -70,7 +65,7 @@ def main():
         out = per_domain_drops(run)
         if out is None:
             continue
-        print(f"\n{run}: drop = R2/X start (first 1k) - R1/X end (last 1k); drop < 0 = forgot")
+        print(f"\n{run}: drop = R2/X start (first 1%) - R1/X end (last 1%); drop < 0 = forgot")
         print(f"{'domain':>12}  {'R1_end':>8}  {'R2_start':>9}  {'drop':>7}  {'ratio':>7}")
         print("-" * 55)
         total = 0
