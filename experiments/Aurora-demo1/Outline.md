@@ -933,7 +933,9 @@ intervention**：
 - **5.8.2 forgetting 集中在哪里？** —— per-layer Frobenius 位移分析，发现 attn_k
   是 EAGLE3 draft 中位移最大的层，且这一 pattern 跨 seed 稳定。
 - **5.8.3 forgetting 的 production cost 是多少？** —— bench wave 把 AL drop 翻译成
-  解码吞吐损失，Qwen 4B 各 domain 损失 19-47%，Llama 8B 最高 61%。
+  解码吞吐损失。4round 设置下：Qwen 4B 16-29%（math 最大）、Llama 8B 20-35%
+  （math 最大）；codetwice 设置下两个 target 都低于 17%，与 18× AL drop ratio
+  同向。
 - **5.8.4 是否是 Aurora 工程超参 artifact？** —— 3-way 消融（per-step / accumulate=8 /
   weight_decay=0.01）显示 forgetting drop 对工程超参不敏感（相对 14-18× isolation
   drop 几乎可忽略）。
@@ -1023,48 +1025,49 @@ tok/s 恢复甚至超过前一次峰值。
 
 ![Fig 35b: 4round_codereuse (Qwen 4B) 解码吞吐演化；20 段、code 4 轮锚定。eval=code 橙线在每个 code 段都先升后跌，4 轮峰值递增（饱和形状），跨域跌幅与 §5.4 live-AL drop 同向](figures/throughput_analysis/tok_s_trajectory_phase6_4round_codereuse_seed42.png)
 
-**整 run 的 peak / trough tok/s 比例**（每个 run 每个 eval domain 的 peak 是
-trainer 训练该 domain 时的 tok/s 上限，trough 是 trainer 离开后的 tok/s 下限，
-ratio 就是 forgetting 给该 domain 带来的 production cost 上限）：
+**Production cost = (peak − trough) / peak**：peak 取自 *trainer 当前训练该
+eval domain 的 segments* (self-seg) 内的最大 tok/s；trough 取自 *第一次 self-seg
+之后的非-self segments* (cross-seg) 内的最小 tok/s。这个定义保证我们测的是
+"trainer 离开 domain 后真实的 forgetting 损失"，而不是 "训练前 vs 训练后的
+improvement gap"。
 
 | Run | Domain | Peak tok/s | Trough tok/s | **Cost** | n cells |
 |---|---|---:|---:|---:|---:|
-| Phase 6 codetwice (Qwen 4B) | math | 528.5 | 426.6 | **−19.3%** | 72 |
-| | code | 400.9 | 230.1 | **−42.6%** | 72 |
-| | commonsense | 365.2 | 212.2 | **−41.9%** | 72 |
-| | finance | 379.9 | 209.5 | **−44.9%** | 72 |
-| | chat | 385.7 | 204.5 | **−47.0%** | 72 |
-| Phase 6 4round (Qwen 4B) | math | 621.3 | 423.9 | **−31.8%** | 240 |
-| | code | 446.1 | 230.8 | **−48.3%** | 240 |
-| | commonsense | 402.7 | 211.2 | **−47.5%** | 240 |
-| | finance | 409.4 | 207.7 | **−49.3%** | 240 |
-| | chat | 411.6 | 198.8 | **−51.7%** | 240 |
-| Phase 7 codetwice (Llama 8B) | math | 351.1 | 235.5 | −32.9% | 72 |
-| | code | 367.6 | 142.1 | **−61.3%** | 72 |
-| | commonsense | 300.0 | 142.6 | −52.5% | 72 |
-| | finance | 321.9 | 141.6 | −56.0% | 72 |
-| | chat | 312.4 | 140.7 | −54.9% | 72 |
-| Phase 7 4round (Llama 8B) | math | 469.5 | 239.7 | **−48.9%** | 224 |
-| | code | 401.5 | 143.2 | **−64.3%** | 224 |
-| | commonsense | 331.3 | 143.0 | −56.8% | 224 |
-| | finance | 344.6 | 141.9 | −58.8% | 224 |
-| | chat | 327.6 | 141.3 | −56.9% | 224 |
+| Phase 6 codetwice (Qwen 4B) | math | 527.9 | 440.3 | **−16.6%** | 72 |
+| | code | 400.5 | 364.3 | −9.0% | 72 |
+| | commonsense | 355.3 | 348.4 | −2.0% | 72 |
+| | finance | 374.8 | 372.2 | −0.7% | 72 |
+| Phase 6 4round (Qwen 4B) | math | 620.7 | 441.6 | **−28.8%** | 240 |
+| | code | 445.5 | 353.7 | **−20.6%** | 240 |
+| | commonsense | 402.4 | 335.0 | −16.7% | 240 |
+| | finance | 409.1 | 335.5 | −18.0% | 240 |
+| | chat | 411.0 | 343.5 | −16.4% | 240 |
+| Phase 7 codetwice (Llama 8B) | math | 344.8 | 301.0 | **−12.7%** | 72 |
+| | code | 367.0 | 317.6 | **−13.5%** | 72 |
+| | commonsense | 282.5 | 284.1 | ≈ 0 | 72 |
+| | finance | 321.0 | 314.1 | −2.1% | 72 |
+| Phase 7 4round (Llama 8B) | math | 468.9 | 305.4 | **−34.9%** | 224 |
+| | code | 400.5 | 281.8 | **−29.6%** | 224 |
+| | commonsense | 324.7 | 259.4 | −20.1% | 224 |
+| | finance | 344.5 | 266.0 | −22.8% | 224 |
+| | chat | 327.3 | 255.7 | −21.9% | 224 |
 
-**4-run aggregate 关键 takeaway**：
+> codetwice 的 chat 行因为 chat 是最后一段、之后没有 cross-seg 给 trough 取
+> 值，所以在表里缺。codetwice 其它 domain 的 cost 比 4round 显著小，因为只有
+> 1-2 个 cross-seg 取 trough（最多 5 段非-self）。
 
-1. **codetwice → 4round 在所有 (target, domain) cell 上都让 cost 增加**：把
-   isolation gap 从 0（codetwice）放到 4（4round），同 target 同 domain 的
-   throughput cost 一致变大。例：Qwen 4B chat 47% (codetwice) → 52% (4round)；
-   Llama 8B code 61% (codetwice) → 64% (4round)。cost 增量与 Fig 15 的 AL drop
-   增量同向（18× isolation effect）。
-2. **Llama 8B 在每个 (shape, domain) cell 上都比 Qwen 4B cost 更高**：例如
-   code 4round Qwen 48% vs Llama 64% (+16 pts)。"大模型记得多但忘得也多" 在
-   throughput 上同样成立。
-3. **math 在所有 run 上 cost 最低**（19-49% 区间）：peak tok/s 最高的 domain，
-   即使 forgetting 后绝对 headroom 最大。
-4. **Qwen 4B chat 4round 的 51.7% 是 industrial relevance 的 headline 数字**：
-   一段 24K-req chat-like burst 在 isolation 之后让 chat throughput 减半，相当于
-   post-isolation 阶段 chat token 成本翻倍。
+**Cross-cut 关键 takeaway**：
+
+1. **4round 比 codetwice forgetting cost 大很多**：例 Qwen math 16.6% → 28.8%、
+   code 9.0% → 20.6%。同 target 同 domain，*只有 isolation gap 大小变了*，
+   throughput cost 就上一个台阶——这一现象与 Fig 15 的 18× AL drop ratio 同向。
+2. **Llama 8B forgetting cost 比 Qwen 4B 高**：4round math 28.8% (Qwen) →
+   34.9% (Llama)，code 20.6% → 29.6%。Llama 8B 的 *绝对 throughput headroom*
+   也更大（peak math 469 vs 621），所以损失绝对值（~165 vs ~180 tok/s）相近，
+   但 Llama 比例更显著。
+3. **Qwen 4B 4round math 28.8% 是 industrial-relevant headline**：训完一段
+   math 后再隔 4 段非-math，math throughput 被拉掉 28.8%——production 部署里
+   一个 chat-heavy 时段把 math user 体验直接腰斩 1/3。
 
 **AL → throughput 的 per-domain 线性回归**（每个 domain n ≈ 610 cells，4-run
 aggregate）：
@@ -1082,12 +1085,12 @@ aggregate）：
 
 **核心结论**：
 
-1. Qwen 4B 的 forgetting 转化为 **19-47% 解码吞吐损失**；Llama 8B code domain
-   损失高达 **61%**——不是抽象的 AL 数字，而是直接 production cost。
-2. **math 在所有 run 上 cost 比例最低**（19-49%），但其 absolute peak tok/s
-   最高（621），所以即使 forgetting 之后 absolute headroom 仍然最大。
-3. **跨 target 一致**：codetwice → 4round 在所有 (target, domain) 上都让 cost
-   上升，量级与 §5.5 Fig 15 的 18× isolation effect 同向。
+1. Qwen 4B 4round 各 domain 的 forgetting 转化为 **16-29% 解码吞吐损失**；
+   Llama 8B 4round 是 **20-35%**——不是抽象 AL 数字而是直接 production cost。
+2. **跨 traffic shape 的 cost 差距与 AL drop 的 18× isolation effect 同向**：
+   codetwice 的 cost 远低于 4round（math 16.6% → 28.8%、code 9.0% → 20.6%）。
+3. **跨 target 的 cost 差距也成立**：Llama 8B 比 Qwen 4B forgetting cost 比例
+   更大，与 §5.6.4 Fig 15-Llama 的 2.5× absolute Δ 同向。
 
 ### 5.8.4 工程超参 3-way 消融（排除"工程 artifact"假说）
 
