@@ -574,14 +574,14 @@ Llama R4 start 比 Qwen 高 +0.85（更高 spec-dec ceiling）。**两个 target
 
 ![Fig 13-Llama: Llama code anchor start-AL × 4 round](figures/phase7_llama_4round_seed42/start_al_round_progression__start.png)
 
-#### Llama frozen-eval（112/120 ckpts，code anchor 段全齐）
+#### Llama frozen-eval（120/120 ckpts，5/10 补完 8 个缺失 ckpts，bench 数据完整）
 
 | Round | code seg AL (frozen-eval) | drop after cs |
 |---|---:|---:|
-| R1 (seg 1) | 1.71 | −0.30 |
-| R2 (seg 6) | 2.12 | −0.26 |
+| R1 (seg 1) | 1.77 | −0.30 |
+| R2 (seg 6) | 2.11 | −0.26 |
 | R3 (seg 11) | 2.24 | −0.21 |
-| R4 (seg 16) | 2.29 | −0.21 |
+| R4 (seg 16) | 2.30 | −0.21 |
 
 ![Fig 22: Llama 4round frozen-eval trajectory](figures/phase7_llama_4round_seed42/frozen_eval_trajectory.png)
 
@@ -1014,7 +1014,7 @@ floor=1 已在 `analysis/frozen_eval_trajectory.py` 自动 −1.0 转 floor=0。
 | 19 | §4.5 | `figures/phase6_4round_codereuse_seed42/code_anchor_start_al_table.png` | code anchor start-AL × 4 window 表 |
 | **20** | **§5.4** | **`figures/phase7_anchor_isolation_comparison_llama.png`** | **Fig 15-Llama: 跨 target reproduction，abs Δ 0.925 = 2.5× Qwen** |
 | 21 | §5.2 | `figures/phase7_llama_codetwice_seed42/frozen_eval_trajectory.png` | Llama codetwice frozen-eval |
-| 22 | §5.3 | `figures/phase7_llama_4round_seed42/frozen_eval_trajectory.png` | Llama 4round frozen-eval (112/120 ckpts) |
+| 22 | §5.3 | `figures/phase7_llama_4round_seed42/frozen_eval_trajectory.png` | Llama 4round frozen-eval (120/120 ckpts, refreshed 5/10 after job 94129) |
 | 23 | §5.1 | `figures/phase7_llama_sequential_seed42/03_forgetting_R1_vs_R2.png` | Llama sequential R1 vs R2 配对柱 |
 | 12-Llama | §5.3 | `figures/phase7_llama_4round_seed42/live_al_round_drops_4round__pct_1.png` | Llama 4round cross-round drops |
 | 13-Llama | §5.3 | `figures/phase7_llama_4round_seed42/start_al_round_progression__start.png` | Llama code anchor start-AL × 4 round |

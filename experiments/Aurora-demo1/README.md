@@ -34,7 +34,7 @@ submission（投稿目标 2026-05-02 确认）。
 | **Fig 15 决定性对比图** | ✅ | `figures/phase6_anchor_isolation_comparison.png`：codetwice −0.022 vs 4round −0.388 = **18× \|drop\| ratio** |
 | Cross-seed seed=43 (codetwice + 4round + sequential + shuffled) | ✅ | jobs 84541-84833。ratio **16.5×** (vs seed=42 18×) |
 | Phase 7 Llama-3.1-8B (sequential / codetwice / 4round) | ✅ | jobs 86046 / 90438 / 90439 / etc。Fig 15-Llama \|Δ\| = 2.5× Qwen |
-| Phase 7 Llama 4round bench wave (49 ckpts missing hf/) | ⏳ | job 93894 pre-flight FAILED 5/10 02:46。`patch_eagle3_hf.py` PID 578787 running on login002；patch 完后重提 |
+| Phase 7 Llama 4round bench wave (8 missing ckpts iter_56501-60001) | ✅ 5/10 | 93894 失败 (49 ckpts unpatched) → patch_eagle3_hf.py 修完 → 94129 跑 80 cell 全 exit=0，trajectory CSV 1200/1200 rows 完整，Fig 22 已 refresh |
 | Per-layer Frobenius (§7.1) + throughput cost bars (§7.2) + engineering ablation (§7.3) | ✅ | refresh after sign-flip |
 | Sign convention sweep | ✅ 5/10 | drop = next − prev (drop < 0 = forgot) 整套 sweep 完成；Fig 15 / 15-Llama / 15-bis / 36 + all 4round drops *_pct_1.csv 全部 refresh |
 | Independent paper audit (REVIEW_PROMPT.md → REVIEW_REPORT.md) | ✅ 5/10 | 2 BLOCKER + 4 MAJOR + 5 MINOR；BLOCKER + MAJOR 全部修完 |
@@ -953,7 +953,7 @@ R1 末段 → R2 起段 各 domain AL drop（pct_1 binning）对比：
 - `phase6_codetwice_seed42` bench wave 83828 ✅ 360 cells
 - `phase6_4round_codereuse_seed42` bench wave 83989 ✅ 1200 cells
 - `phase7_llama_codetwice_seed42` bench wave 86890→ingest_event_log ✅ 360 cells (clean)
-- `phase7_llama_4round_seed42` bench wave 87738+87739 ⚠️ **on 86046 partial training** (112/120 ckpts)；90438 full-training ckpts 没 re-bench (~30h GPU not budgeted)。Live-AL 已完整。
+- `phase7_llama_4round_seed42` bench wave: 初轮 87738+87739 跑 86046 partial (112/120 ckpts)；5/10 job 94129 补跑 missing iter_56501-60001 8 个 ckpts，120/120 现已完整 (`frozen_eval_trajectory_phase7_llama_4round.csv` 1200 rows)。
 
 ### §12.2 论文 Figure 索引（按 section 顺序）
 
@@ -978,7 +978,7 @@ paper Section 顺序的 figure 总表，详细 path + source + 状态：
 | 19 | §5.4.3 | `figures/phase6_4round_codereuse_seed42/code_anchor_start_al_table.png` | ✅ |
 | **20** | **§5.6.4** | **`figures/phase7_anchor_isolation_comparison_llama.png`** | ✅ **HEADLINE Llama，已 refresh w/ 90438** |
 | 21 | §5.6.2 | `figures/phase7_llama_codetwice_seed42/frozen_eval_trajectory.png` | ✅ |
-| 22 | §5.6.3.a | `figures/phase7_llama_4round_seed42/frozen_eval_trajectory.png` | ⚠️ on 86046 partial bench wave (112/120 ckpts) |
+| 22 | §5.6.3.a | `figures/phase7_llama_4round_seed42/frozen_eval_trajectory.png` | ✅ 120/120 ckpts (refreshed 5/10 after job 94129) |
 | 23 | §5.6.1 | `figures/phase7_llama_sequential_seed42/03_forgetting_R1_vs_R2.png` | ✅ |
 | 24 | §5.6.2 | `figures/phase7_llama_codetwice_seed42/al_segment_bins_pct.png` | ✅ |
 | 25 | §5.6.3 | `figures/phase7_llama_4round_seed42/al_segment_bins_pct.png` | ✅ refreshed (90438 full) |
@@ -1002,7 +1002,7 @@ paper Section 顺序的 figure 总表，详细 path + source + 状态：
 
 | 项 | 状态 | 影响 | 决策 |
 |---|---|---|---|
-| Llama 4round bench wave on 90438 ckpts | NOT DONE (~30h GPU) | Fig 22 仍是 86046 partial 数据 | OK：live-AL 已用 90438 完整数据；Fig 22 是 supplement 不是 headline；paper 加 caveat 即可 |
+| ~~Llama 4round bench wave on 90438 ckpts~~ | ✅ DONE 5/10 | job 94129 补跑 missing 8 ckpts iter_56501-60001；120/120 ckpts 现已完整 | resolved |
 | Per-layer Frobenius on Llama 8B 4round | NOT DONE | §5.8.2 cross-target | **不需要**：cross-seed Qwen <1% delta 已 nail artifact-defense；cross-target 是 nice-to-have，不是必需 |
 | Phase 7 Llama replay variant (跨 target replay) | NOT DONE | §5.7 Llama replay supplement | OK：paper §5.7 写"Qwen 上证明 mitigation works"；Llama replay 列入 future work |
 | Adaptive replay trigger | NOT DONE | §5.7 supplement | OK：固定 schedule paper claim 干净；adaptive 写到 future work |
