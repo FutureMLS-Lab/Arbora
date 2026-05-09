@@ -714,6 +714,8 @@ bench wave 仍是 86046 partial 数据（112/120 ckpts），重跑 bench wave �
 
 ![Fig 23-Llama: sequential R1 vs R2 forgetting (Llama)](figures/phase7_llama_sequential_seed42/03_forgetting_R1_vs_R2.png)
 
+![Fig 26: Llama sequential live-AL segment bins (per-segment dynamics, complementary to Fig 27)](figures/phase7_llama_sequential_seed42/al_segment_bins_pct.png)
+
 ![Fig 27-Llama: sequential live-AL full trajectory (Llama, 240K reqs)](figures/phase7_llama_sequential_seed42/01_acc_len_full_trajectory.png)
 
 #### 5.6.2 Codetwice — frozen-eval AL by segment (RQ1 + RQ2)
@@ -733,7 +735,7 @@ bench wave 仍是 86046 partial 数据（112/120 ckpts），重跑 bench wave �
 - **段间衰减幅度 Llama 大 2× Qwen**：seg 2→3 Llama drop 0.38 vs Qwen 0.19
 - "大模型记得多但忘得也多"假设双轨 reproduce
 
-![Fig 5.6.2: Llama codetwice frozen-eval trajectory](figures/phase7_llama_codetwice_seed42/frozen_eval_trajectory.png)
+![Fig 21: Llama codetwice frozen-eval trajectory](figures/phase7_llama_codetwice_seed42/frozen_eval_trajectory.png)
 
 ![Fig 24-Llama: codetwice live-AL 6-segment trajectory (Llama, paper Fig 10 equivalent)](figures/phase7_llama_codetwice_seed42/al_segment_bins_pct.png)
 
@@ -943,6 +945,18 @@ intervention**：
 
 ![Fig 29: 3-way trajectory overlay (Qwen 4B sequential vs stratified vs reservoir)](figures/phase8_qwen_replay_mitigation/02_trajectory_3way.png)
 
+**Per-variant single-run trajectories** (supplementary，验证每个 variant
+的 15-segment 各 segment 末段稳定性，replay slot 在 trajectory 上以窄
+条带可见):
+
+![Fig 30: Variant A stratified replay 15-段 single-run trajectory](figures/phase8_replay_seed42/01_acc_len_trajectory.png)
+
+![Fig 31: Variant B' 1% reservoir replay 15-段 single-run trajectory](figures/phase8_replay_reservoir_seed42/01_acc_len_trajectory.png)
+
+![Fig 32: Variant A stratified replay live-AL across 246K cumulative reqs (al_segment_bins)](figures/phase8_replay_seed42/al_segment_bins_pct.png)
+
+![Fig 33: Variant B' 1% reservoir replay live-AL across 243.6K cumulative reqs (al_segment_bins)](figures/phase8_replay_reservoir_seed42/al_segment_bins_pct.png)
+
 ---
 
 ## 5.8 Reviewer feedback audit + measurement-paper roadmap (2026-05-07)
@@ -1026,7 +1040,7 @@ to EWC but layer-targeted) could be a cheap mitigation — measurable with
 groups). The 1.50→0.65 monotone decrease + persistent attn_k dominance
 across 4 rounds is 论文 **anatomy of forgetting** 的核心证据图。
 
-![Fig 30: per-layer Frobenius movement heatmap (Qwen seed=42, 20 segs × 11 layer groups)](figures/phase6_4round_codereuse_seed42/per_layer_forgetting_heatmap.png)
+![Fig 34: per-layer Frobenius movement heatmap (Qwen seed=42, 20 segs × 11 layer groups)](figures/phase6_4round_codereuse_seed42/per_layer_forgetting_heatmap.png)
 
 **Outputs**:
 - CSV: `figures/phase6_4round_codereuse_seed42/per_layer_forgetting.csv` (220 rows)
@@ -1050,7 +1064,7 @@ The "K-projection is the most plastic part of the speculator" finding is
 a robust property of the EAGLE3-on-Qwen architecture under non-stationary
 training, not a stochastic accident.
 
-![Fig 30-bis: per-layer Frobenius movement heatmap, Qwen seed=43 (cross-seed validation, structure identical to seed=42)](figures/phase6_4round_codereuse_seed43/per_layer_forgetting_heatmap.png)
+![Fig 34-bis: per-layer Frobenius movement heatmap, Qwen seed=43 (cross-seed validation, structure identical to seed=42)](figures/phase6_4round_codereuse_seed43/per_layer_forgetting_heatmap.png)
 
 **Outputs**:
 - CSV: `figures/phase6_4round_codereuse_seed43/per_layer_forgetting.csv` (220 rows)
@@ -1176,7 +1190,7 @@ linear AL→tok/s relationship is robust per-domain across runs.)
 - PNG: `figures/throughput_analysis/throughput_vs_AL_per_domain.png`
   (5-line regression scatter, beautifully linear)
 
-![Fig 31: throughput vs AL per-domain regression (n≈610 cells/domain across 4 runs Qwen+Llama)](figures/throughput_analysis/throughput_vs_AL_per_domain.png)
+![Fig 35: throughput vs AL per-domain regression (n≈610 cells/domain across 4 runs Qwen+Llama)](figures/throughput_analysis/throughput_vs_AL_per_domain.png)
 
 ### 5.8.4 Aurora engineering ablation — Variant B DELIVERED 2026-05-08, C deferred
 
@@ -1296,7 +1310,7 @@ shifts to ~14× under accumulate=8 — still massively significant. The
 forgetting phenomenon is NOT explained by the engineering choices we
 tested。
 
-![Fig 32: §5.8.4 工程消融 3-way 对比 — A 控制 / B accumulate=8 / C weight_decay=0.01。左：3 个 drops 都 < 0.03，与 cross-seed 噪声底 0.0018 比 1.0-3.1×；右：max(A/B/C) drop +0.0275 vs 跨域隔离 drop +0.388 = 14× 差距，直观排除 \"工程 artifact\" 假说](figures/engineering_ablation/3way_drop_comparison.png)
+![Fig 36: §5.8.4 工程消融 3-way 对比 — A 控制 / B accumulate=8 / C weight_decay=0.01。左：3 个 drops 都 < 0.03，与 cross-seed 噪声底 0.0018 比 1.0-3.1×；右：max(A/B/C) drop +0.0275 vs 跨域隔离 drop +0.388 = 14× 差距，直观排除 \"工程 artifact\" 假说](figures/engineering_ablation/3way_drop_comparison.png)
 
 ### 5.8.5 §3 CL theory anchoring — concrete writing plan (1-2 days)
 
@@ -1486,13 +1500,26 @@ result by 2026-05-12 (5-day deadline from today).
 | 31 | §5.7.1 | `figures/phase8_replay_reservoir_seed42/01_acc_len_trajectory.png` | 1% reservoir replay variant single-run 15-segment trajectory |
 | 32 | §5.7.1 | `figures/phase8_replay_seed42/al_segment_bins_pct.png` | Stratified replay live-AL across actual cumulative reqs (replay segs visible as narrow bands) |
 | 33 | §5.7.1 | `figures/phase8_replay_reservoir_seed42/al_segment_bins_pct.png` | Reservoir replay live-AL across 243.6K actual cumulative reqs |
+| **34** | **§5.8.2** | **`figures/phase6_4round_codereuse_seed42/per_layer_forgetting_heatmap.png`** | **per-layer Frobenius movement heatmap (Qwen seed=42, 20 segs × 11 layer groups) — attn_k 主导 + 1.50→0.65 单调衰减** |
+| 34-bis | §5.8.2.cross-seed | `figures/phase6_4round_codereuse_seed43/per_layer_forgetting_heatmap.png` | per-layer heatmap seed=43 cross-seed validation（与 Fig 34 结构一致 <1% delta）|
+| **35** | **§5.8.3** | **`figures/throughput_analysis/throughput_vs_AL_per_domain.png`** | **throughput vs AL 5-line regression（n≈610 cells/domain × 4 runs Qwen+Llama），AL→tok/s 线性关系 + 19-61% domain-shift production cost** |
+| **36** | **§5.8.4** | **`figures/engineering_ablation/3way_drop_comparison.png`** | **engineering-artifact 3-way 消融（A control / B accumulate=8 / C wd=0.01），全 < 噪声底 3.1×；右 panel 跨域隔离 drop 14× 大于工程消融，直接 falsify "engineering artifact" 假说** |
 
 > Fig 6/7 已升级为 4-run（seq+shuf × seed=42+43），同图 4 条 trajectory 直接呈
 > seq-vs-shuf 对比 + cross-seed reproducibility。详见 §5.2.2。
 
-> Fig 20-23 是 Phase 7 cross-target Llama 系列 (§5.6)，与 Fig 1-19 同结构对应
+> Fig 20-27 是 Phase 7 cross-target Llama 系列 (§5.6)，与 Fig 1-19 同结构对应
 > Qwen Phase 6 figures。Fig 20 是 paper 第二头条，证明 isolation effect 不是
 > Qwen-specific。
+
+> Fig 28-33 是 Phase 8 replay mitigation (§5.7)，Fig 28 是 paper 第三头条
+> （algorithmic mitigation result）。
+
+> Fig 34-36 是 reviewer-defense §5.8 系列：anatomy of forgetting (per-layer) /
+> production cost (throughput) / engineering artifact 反驳 (3-way ablation)。
+
+> Llama variants （`12-Llama` / `13-Llama` / `18-Llama`）是 Phase 7 4round 的
+> 跨 target 对照图，与 Qwen Fig 12/13/18 同结构。
 
 **Tables (paper 必入)**：
 
