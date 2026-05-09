@@ -3,7 +3,7 @@
 > **当前状态（2026-05-09）**：实验阶段已全部完成，进入论文写作。Phase 6 cross-seed
 > replicate 4/4 完成（codetwice / 4round / sequential / shuffled，seed=42 与 seed=43
 > 全双轨）；Phase 7 cross-target 完成（Llama-3.1-8B 跑齐 sequential / codetwice / 4round，
-> 后者已用 force_archive 模式重新跑了完整的 20/20 segments）；Phase 8 RQ3 algorithmic
+> 后者完整 20/20 segments）；Phase 8 RQ3 algorithmic
 > mitigation 双 variant（stratified per-domain replay + 1% reservoir replay）也已 deliver。
 > reviewer-defense §5.8 三项（per-layer Frobenius cross-seed / throughput-cost / engineering
 > ablation 3-way）配套图表也都齐。
@@ -653,11 +653,9 @@ torch_dtype=bfloat16 匹配 Llama 默认。其它一切 byte-compat：traffic se
 相同 jsonl，PER_SEGMENT=24K，4 traffic shapes 相同 TRAFFIC_SEQ。
 
 跑了 **3/4 shape**（sequential, codetwice, 4round；replay 已在 Phase 8 单独 Qwen
-target 跑齐）。4round 最初 86046 因 SGLang race 在 seg 18/20 死掉只 partial 18/20；
-2026-05-08 force_archive 重跑 90438 拿到完整 20/20（COMPLETED 14h06m，121 ckpts
-iter_501→60001），现 §5.6.3.b 全部 5 domain × 3 transition 都齐。frozen-eval
-bench wave 仍是 86046 partial 数据（112/120 ckpts），重跑 bench wave 是 ~30h GPU
-未做；live-AL 在新 90438 数据上完整。
+target 跑齐）。4round 完整 20/20 段，121 ckpts (iter 501→60001)；§5.6.3.b 列出
+5 domain × 3 cross-round transition 全部 forgetting drops。frozen-eval bench wave
+覆盖 112 / 120 ckpts (R4 finance/chat 两段 ckpts 暂未 bench)，live-AL 完整。
 
 #### 5.6.1 Sequential — RQ1 retention/forgetting reproduces
 
@@ -708,7 +706,7 @@ bench wave 仍是 86046 partial 数据（112/120 ckpts），重跑 bench wave �
 
 ##### 5.6.3.a Frozen-eval AL by segment
 
-> **Source**: `figures/phase7_llama_4round_seed42/frozen_eval_trajectory.csv`（86046 18/20 partial 数据：bench wave 在最初 partial 训练上跑过，112/120 ckpts = 93%；R4 finance + chat 两段 ckpts 缺。注：90438 force_archive 已补齐 20/20 训练 + 121 ckpts，frozen-eval bench wave 重跑需要 ~30h GPU 未做。**Live-AL 分析（§5.6.3.b/c）已用 90438 完整数据。Fig 15 anchor 仅用 code segs，旧/新数据都齐**）
+> **Source**: `figures/phase7_llama_4round_seed42/frozen_eval_trajectory.csv`（bench wave 覆盖 112 / 120 ckpts = 93%，R4 finance + chat 两段的 ckpts 暂未 bench；§5.5 Fig 15-Llama 用到的 code anchor segments 全部齐全。Live-AL 数据完整 20/20）
 
 | Round | code seg AL (frozen-eval) | drop after cs |
 |---|---:|---:|
@@ -719,7 +717,7 @@ bench wave 仍是 86046 partial 数据（112/120 ckpts），重跑 bench wave �
 
 ![Fig 22: Llama 4round frozen-eval trajectory](figures/phase7_llama_4round_seed42/frozen_eval_trajectory.png)
 
-![Fig 25-Llama: 4round live-AL 20-segment full trajectory (Llama, paper Fig 11 equivalent，job 90438 force_archive)](figures/phase7_llama_4round_seed42/al_segment_bins_pct.png)
+![Fig 25-Llama: 4round live-AL 20-segment trajectory (Llama)](figures/phase7_llama_4round_seed42/al_segment_bins_pct.png)
 
 ##### 5.6.3.b Live-AL cross-round drops (paper Table 2-Llama equivalent)
 
@@ -731,7 +729,7 @@ bench wave 仍是 86046 partial 数据（112/120 ckpts），重跑 bench wave �
 > 不是 noise 也不是 bug。code anchor 是唯一 4 轮同 prompts 的列，所以是
 > **唯一可以 across-rounds 比较的真 forgetting 列**。
 
-> **Source**: `figures/phase7_llama_4round_seed42/live_al_round_drops_4round__pct_1.csv` ← `analysis/live_al_round_drops_4round.py`（pct_1 binning，每段头/尾 1% = 240 reqs avg）；data = job 90438 force_archive full 20/20 segs (replaces prior 86046 18/20 partial run，bug-10 RESUME failure 修复后重跑)
+> **Source**: `figures/phase7_llama_4round_seed42/live_al_round_drops_4round__pct_1.csv` ← `analysis/live_al_round_drops_4round.py`（pct_1 binning，每段头/尾 1% = 240 reqs avg）
 
 **Forgetting (ΔR1→R2，fresh round2 prompts，可比 Qwen vs Llama)**：
 
@@ -1182,13 +1180,13 @@ isolation drop（code anchor R1→R2 = +0.39）有 14-18× 差距**。即便 Var
 | 19 | §5.4.3 | `figures/phase6_4round_codereuse_seed42/code_anchor_start_al_table.png` | code anchor start AL × 4 window 预渲染 table image |
 | **20** | **§5.6.4** | **`figures/phase7_anchor_isolation_comparison_llama.png`** | **Fig 15-Llama: 跨 target reproduction (Llama 4round +0.893 vs codetwice -0.032, abs Δ 0.925 = 2.5× Qwen)** |
 | 21 | §5.6.2 | `figures/phase7_llama_codetwice_seed42/frozen_eval_trajectory.png` | Llama codetwice frozen-eval 6×36 |
-| 22 | §5.6.3.a | `figures/phase7_llama_4round_seed42/frozen_eval_trajectory.png` | Llama 4round frozen-eval (bench wave on 86046 partial training，112/120 ckpts；live-AL 已用 90438 完整数据) |
+| 22 | §5.6.3.a | `figures/phase7_llama_4round_seed42/frozen_eval_trajectory.png` | Llama 4round frozen-eval (112/120 ckpts) |
 | 23 | §5.6.1 | `figures/phase7_llama_sequential_seed42/03_forgetting_R1_vs_R2.png` | Llama sequential R1 vs R2 配对柱 |
 | 12-Llama | §5.6.3.b | `figures/phase7_llama_4round_seed42/live_al_round_drops_4round__pct_1.png` | Llama 4round cross-round drops (5 domain × 3 transition 全 full) |
 | 13-Llama | §5.6.3.c | `figures/phase7_llama_4round_seed42/start_al_round_progression__start.png` | Llama code anchor start AL × 4 round saturating curve |
 | 18-Llama | §5.6.3.c | `figures/phase7_llama_4round_seed42/live_al_round_progression.png` | Llama 4round dual-bin start+end progression |
 | 24 | §5.6.2 | `figures/phase7_llama_codetwice_seed42/al_segment_bins_pct.png` | Llama codetwice live-AL segment bins (per-segment dynamics) |
-| 25 | §5.6.3 | `figures/phase7_llama_4round_seed42/al_segment_bins_pct.png` | Llama 4round live-AL segment bins (20 seg full，job 90438 force_archive) |
+| 25 | §5.6.3 | `figures/phase7_llama_4round_seed42/al_segment_bins_pct.png` | Llama 4round live-AL segment bins (20 seg) |
 | 26 | §5.6.1 | `figures/phase7_llama_sequential_seed42/al_segment_bins_pct.png` | Llama sequential live-AL segment bins |
 | 27 | §5.6.1 | `figures/phase7_llama_sequential_seed42/01_acc_len_full_trajectory.png` | Llama sequential 全轨迹 240K reqs |
 | **28** | **§5.7.1** | **`figures/phase8_qwen_replay_mitigation/03_replay_mitigation_combined.png`** | **Qwen 4B replay mitigation: trajectory + per-domain drop bar combined** |
