@@ -32,9 +32,22 @@ def latest_epoch_dir(out_dir: Path) -> Path | None:
 
 
 def find_train_log(variant: str) -> Path | None:
-    candidates = sorted((EXP_DIR / "logs").glob(f"mos_train_*{variant}*.log"),
-                        key=lambda p: p.stat().st_mtime)
-    return candidates[-1] if candidates else None
+    """Find the SLURM log for a specialist training job.
+
+    SLURM names log as `mos_train_mos_train_<jobid>.log` (not variant-named),
+    so we cross-reference by reading the log content for the variant name.
+    Pick the most recent log whose content mentions `variant: <variant>`.
+    """
+    candidates = sorted((EXP_DIR / "logs").glob("mos_train_*.log"),
+                        key=lambda p: p.stat().st_mtime, reverse=True)
+    for p in candidates:
+        try:
+            head = p.read_text(errors="replace")[:5000]
+        except OSError:
+            continue
+        if f"variant: {variant})" in head or f"variant: {variant}\n" in head:
+            return p
+    return None
 
 
 def grep_log_errors(log_path: Path) -> tuple[bool, list[str]]:
