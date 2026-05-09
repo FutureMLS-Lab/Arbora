@@ -190,11 +190,18 @@ def parse_segment_step_ranges_ts(step_ts, segs):
     return ranges, segs[-1][2] - segs[0][1]
 
 
-def end_of_segment_metrics(acc_lens, seg_ranges, frac=0.10, step_ts=None, segs=None):
-    """Mean acc_len in the last 15% of segment time (skipping last 5% as
-    transition margin). When step_ts and segs are given, windowing is by time
-    inside [start_unix, end_unix]; otherwise by step index inside seg_ranges.
-    """
+def end_of_segment_metrics(acc_lens, seg_ranges, tail_reqs=1000,
+                           per_segment_reqs=24000, step_ts=None, segs=None):
+    """Mean acc_len in the LAST `tail_reqs` requests of each segment. Default
+    1000 reqs matches the W=1000 reqs window used in `live_al_round_progression_4round.py`
+    and `start_al_round_progression_4round.py` so all paper measurements share
+    a single end-of-segment tail definition.
+
+    `tail_reqs / per_segment_reqs` is converted to a fraction of segment-time
+    (when step_ts is available) or a fraction of segment-step-count (legacy
+    fallback). Both modes match because trainer step rate is approximately
+    constant within a segment (dispatch_batch_size fixed)."""
+    tail_frac = float(tail_reqs) / float(per_segment_reqs)
     ends = []
     for i, (s0, s1) in enumerate(seg_ranges):
         n = s1 - s0
@@ -204,17 +211,13 @@ def end_of_segment_metrics(acc_lens, seg_ranges, frac=0.10, step_ts=None, segs=N
         if step_ts is not None and segs is not None:
             t0, t1 = segs[i][1], segs[i][2]
             dt = max(t1 - t0, 1)
-            win_end_t = t1 - 0.05 * dt
-            win_start_t = win_end_t - 0.15 * dt
+            win_start_t = t1 - tail_frac * dt
             seg_ts = step_ts[s0:s1]
-            mask = (seg_ts >= win_start_t) & (seg_ts <= win_end_t)
+            mask = (seg_ts >= win_start_t) & (seg_ts <= t1)
             tail = acc_lens[s0:s1][mask]
         else:
-            margin = max(int(n * 0.05), 30)
-            win = max(int(n * 0.15), 100)
-            end = s1 - margin
-            start = max(s0, end - win)
-            tail = acc_lens[start:end]
+            win = max(int(n * tail_frac), 30)
+            tail = acc_lens[s1 - win:s1]
         if len(tail) == 0:
             tail = acc_lens[s0:s1]
         ends.append(float(tail.mean()))
@@ -633,10 +636,23 @@ def main():
 
     steps, accs, acc_lens, step_ts = parse_acc_len(backup_dir / "acc_len_per_step.tsv")
     segs = load_segments(backup_dir / "traffic_timeline.csv")
+    # PER_SEGMENT from run_meta drives "last 1000 reqs" window — must match
+    # build_traffic_segments default (24K) unless run overrode PER_SEGMENT.
+    per_seg = 24000
+    meta_p = backup_dir / "run_meta.json"
+    if meta_p.exists():
+        try:
+            import json as _json
+            with open(meta_p) as f:
+                _m = _json.load(f)
+            per_seg = int(_m.get("per_segment", per_seg))
+        except Exception:
+            pass
     if step_ts is not None:
         seg_ranges, total_seconds = parse_segment_step_ranges_ts(step_ts, segs)
         end_al = end_of_segment_metrics(
-            acc_lens, seg_ranges, step_ts=step_ts, segs=segs
+            acc_lens, seg_ranges, tail_reqs=1000, per_segment_reqs=per_seg,
+            step_ts=step_ts, segs=segs
         )
         print(f"Timing: per-step timestamps from TSV (exact mapping)")
     else:
@@ -646,7 +662,8 @@ def main():
             file=sys.stderr,
         )
         seg_ranges, total_seconds = parse_segment_step_ranges_legacy(segs, steps[-1])
-        end_al = end_of_segment_metrics(acc_lens, seg_ranges)
+        end_al = end_of_segment_metrics(acc_lens, seg_ranges,
+                                        tail_reqs=1000, per_segment_reqs=per_seg)
     print(f"Total: {steps[-1]} steps, {total_seconds}s. Segment step ranges:")
     for seg, (s0, s1), e in zip(SEGMENTS, seg_ranges, end_al):
         print(f"  {seg:25s}: steps [{s0:>6d}, {s1:>6d})  end_AL={e:.3f}")
