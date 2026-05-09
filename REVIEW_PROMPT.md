@@ -17,22 +17,29 @@ short paper 投稿前的最终 dry run，**找出关键设计/数字/图的潜�
 
 ## 必读起点（按顺序）
 
-1. `experiments/Aurora-demo1/Outline.md` — paper outline + 数字（约 1500 行）
-2. `experiments/Aurora-demo1/README.md` §10 / §11 / §12 — 实验运行细节（job log + bug
-   catalog + final inventory）
+1. `experiments/Aurora-demo1/Outline.md` — paper outline + 数字（约 1000 行）
+2. `experiments/Aurora-demo1/README.md` §10 / §11 / §12 — 实验运行细节（job log
+   + bug catalog + final inventory）
 3. `AGENTS.md` §0.1 — 项目状态 / branch
 4. 关键代码文件（按需打开）：
    - `experiments/Aurora-demo1/analysis/al_segment_bins.py` — 主 binning 逻辑
    - `experiments/Aurora-demo1/analysis/plot_AL_vs_requests.py` —
-     `steps_to_cum_requests_ts` (cum_req 计算)
+     `steps_to_cum_requests_ts` (cum_req 计算) + Fig 3 layout (trajectory + 右侧 table)
+   - `experiments/Aurora-demo1/analysis/compute_sequential_forgetting.py` —
+     §4.2 sequential drop = R2_start - R1_end (next - prev), pct_1 binning
+   - `experiments/Aurora-demo1/analysis/live_al_round_drops_4round.py` —
+     §4.5 4round cross-round drops, pct_1 binning
+   - `experiments/Aurora-demo1/analysis/start_al_round_progression_4round.py` —
+     §4.5 start-AL saturation + delta progression (W=1000 only after 2026-05-10
+     drop of W=120/240; 这两个窗口在 math R1 cold start 数据为空)
    - `experiments/Aurora-demo1/analysis/frozen_eval_trajectory.py` —
      SGLang floor=1 → trainer floor=0 的 `--subtract-bonus` 应用点
-   - `experiments/Aurora-demo1/analysis/compare_replay_3way.py` /
-     `plot_phase8_replay_trajectory.py` — Phase 8 mitigation 的可视化
    - `experiments/Aurora-demo1/analysis/per_layer_forgetting.py` — Frobenius
      位移分析
    - `experiments/Aurora-demo1/analysis/throughput_per_domain.py` /
-     `plot_throughput_trajectory.py` — §5.8.3 throughput 链路
+     `plot_throughput_cost_bars.py` — §7.2 throughput cost + grouped bar 图链路
+   - `experiments/Aurora-demo1/analysis/plot_sequential_forgetting.py` —
+     §5.1 cross-target qwen vs llama ratio comparison (drop / R1_end)
 5. 关键 vendor 代码（验证 trainer 端 AL 定义）：
    - `vendor/aurora/aurora/training/eagle3_trainer.py:395-415` —
      `train/simulated_acc_len` 的精确计算（`sum_i Π(acc_j) for j ≤ i`，floor=0）
@@ -41,165 +48,196 @@ short paper 投稿前的最终 dry run，**找出关键设计/数字/图的潜�
 
 ## 审计 Checklist（请按这个列表逐条核验）
 
-### 1. Bonus token convention（floor=0 vs floor=1）
+### 1. 度量方向约定（贯穿全文）
+
+paper 全文统一使用 **drop = next - prev**（后段头 − 前段末）：
+- drop < 0 = 遗忘（trainer 离开该 domain 后再回来时 AL 跌了）
+- drop > 0 = monotone learning（无 isolation）
+
+请验证：
+
+- [ ] §4.2 / §4.3 / §4.4 / §4.5 / §4.6 / §5.1 / §5.3 / §5.4 / §7.3 / §8 所有
+      drop 数字符号一致（forgetting 都是负号）。
+- [ ] Fig 3 (sequential trajectory + 右侧 table)、Fig 12 (4round drops)、
+      qwen_vs_llama plot 的标签都明确写出 "drop = next - prev (drop < 0 =
+      forgot)" 或 "drop = R2/X start − R1/X end"。
+- [ ] §4.6 headline ratio 用的是 **|drop| ratio = 18×**（不是带符号 ratio）。
+- [ ] §5.4 cross-target 用的是 **|Δ| (4round vs codetwice)**（不是带符号差）。
+- [ ] 任何 "+0.388" / "+0.022" 等老符号没漏改干净。
+
+### 2. Bonus token convention（floor=0 vs floor=1）
 
 paper 主张 *所有 AL 数字统一 trainer 约定 floor=0（不含 bonus token）*。请验证：
 
 - [ ] trainer log 的 `acc_len=X.XX` 字段就是 `simulated_acc_len`，**不含 bonus**
-  （在 vendor 代码里精确确认）。
+      （在 vendor 代码里精确确认）。
 - [ ] 所有读 `acc_len_per_step.tsv` 的 analysis 脚本（live-AL pipeline）都是 floor=0。
 - [ ] 所有读 SGLang event log / `frozen_eval_trajectory.csv` 的脚本都正确 subtract
-  bonus（默认 `--subtract-bonus 1.0`）。**特别检查**：
+      bonus（默认 `--subtract-bonus 1.0`）。**特别检查**：
   - `analysis/frozen_eval_trajectory.py` 的 subtract 是否生效；
-  - `analysis/forgetting_metrics.py` / `forgetting_metrics_4round.py` 是否正确
-    处理（README §7 说明）；
   - `tools/ingest_event_log.py` 输出的 `AL_mean` 是 floor=1 raw（注意，下游必须
     显式 subtract）；
-- [ ] Outline 主表（§5.3 / §5.4 / §5.5 / §5.6 / §5.7）所有数字之间是 *同一坐标系
-  比较*，不存在 mixed convention。
+- [ ] §7.2 throughput cost 用 tok/s（含 bonus，production-realistic），与 AL 是
+      不同 metric，不需要做 floor 对齐。Outline 是否清晰区分了 "AL=floor 0
+      production-deduplicated" vs "tok/s=floor 1 production-realistic"？
+- [ ] Outline 主表（§4.x / §5.x / §7.x）所有数字之间是 *同一坐标系比较*，不存
+      在 mixed convention。
 
-### 2. Segment 定义 + cum_req 计算
+### 3. Drop window 约定（pct_1 = last/first 1%）
 
-`al_segment_bins.py` 与 `steps_to_cum_requests_ts` 对 *变长 segment* 的处理：
+paper 全文统一 **pct_1 binning**（last 1% / first 1% bin，PER_SEG=24K 时 ≈
+240 reqs/bin）。请验证：
 
-- [ ] 对 Phase 8 replay slot（240-2000 reqs）：seg_n_samples 是否正确传入？
-  确认 cum_starts / within_reqs 用的是 per-seg 真实 reqs，不是全局 per_seg=24K。
-  跑下面这个 sanity 验证 (cluster 端):
-  ```bash
-  conda run -n specforge python -c "
-  import csv
-  rows = list(csv.DictReader(open(
-    'experiments/Aurora-demo1/results/phase8_replay_seed42/al_segment_bins.csv')))
-  for s in range(15):
-      seg_rows = [r for r in rows if int(r['seg_idx'])==s and r['bin_kind']=='pct_1']
-      if seg_rows:
-          last = max(seg_rows, key=lambda r: int(r['bin_idx']))
-          print(f'seg{s} {last[\"segment\"]:35} last_bin_end_req={last[\"bin_end_req\"]}')
-  "
-  ```
-  期望：replay-after-math last_bin_end_req ≈ 400，replay-after-chat ≈ 2000，
-  main segs = 24000。**任何偏差都是 bug**。
-- [ ] 对均匀 24K segs (Phase 6 / 7)：seg_n_samples=None fallback 路径是否确实给
-  出与早期版本 byte-compatible 的输出（commit c8559b5 之前的图作 baseline 对比）。
+- [ ] §4.2 sequential 的 `compute_sequential_forgetting.py` 读的是
+      `bin_kind == "pct_1"`，不是 reqs_1000 或其他 binning。
+- [ ] §4.5 4round 的 `live_al_round_drops_4round.py` 也是 pct_1。
+- [ ] §7.3 engineering ablation 的 drop_btw 0.0219 / 0.0275 / 0.0235 是 pct_1。
+- [ ] Fig 3 marker 用 `end_of_segment_last_k` / `start_of_segment_AL` with
+      `win_reqs = pct1_reqs = per_seg * 0.01 = 240` (PER_SEG=24K 时)，跟
+      Outline §4.2 table 数字 byte-identical。
+- [ ] §4.5 start_al_round_progression__start.png 的 W=1000 panel：math R1 = 0.38
+      （cold start trainer warmup 后捕获到的最早值）；W=120/240 panel **已被
+      去掉**因为 trainer warmup 让那两个窗口里 math R1 有 0 logged steps。
 
-### 3. End-of-segment AL 测量窗口
+### 4. Segment 定义 + cum_req 计算
 
-paper §5.2 / §5.6.1 / §10.4.1 所有 R1/R2 end-AL 表都该用 *last 1000 reqs*
-窗口（与 §5.4.3 的 W=1000 reqs 统一）。
+`al_segment_bins.py` 与 `steps_to_cum_requests_ts` 对均匀 24K segment 的处理：
 
-- [ ] 检查 `analysis/plot_phase3_results.py` 的 `end_of_segment_metrics`：
-  签名是 `tail_reqs=1000, per_segment_reqs=24000`，`tail_frac =
-  tail_reqs / per_segment_reqs`，从 `run_meta.json` 读 per_segment 而不是
-  hardcode。
-- [ ] 同检查 `analysis/compare_runs.py` 的 `end_of_segment` 函数。
-- [ ] Outline 表中数字是否对应 last-1k-reqs 窗口而不是更老的 last-15%-window？
-  快速对账：sequential_seed42 mean R2-R1 应该是 +0.234（last-1k-reqs），不是
-  +0.262（last-15%-window）。
+- [ ] codetwice 6×24K + 4round 20×24K + sequential 10×24K + shuffled 10×24K
+      所有 traffic_timeline.csv 的 n_samples 都是 24000。任何 segment exit_code
+      != 0 都是 BLOCKER。
+- [ ] cum_req 计算在 (Phase 6 / 7) 24K 等长 segment 下与早期版本 byte-compatible
+      （commit c8559b5 之前的图作 baseline 对比）。
 
-### 4. 4round_codereuse 的列含义
+### 5. 4round_codereuse 的列含义
 
-§5.4.1 的 ΔR1→R2 / ΔR2→R3 / ΔR3→R4 三列：
+§4.5 的 ΔR1→R2 / ΔR2→R3 / ΔR3→R4 三列：
 
 - [ ] **code anchor（4 轮全用 round1/code，byte-identical）的三个 ΔR 都是真
-  forgetting**——理由：每轮 code 段的 prompts 完全相同，所以每次 cross-round
-  drop 测的就是 "同一 prompt 在 4 段非-code 介入后的 acceptance 跌幅"。
+      forgetting**——理由：每轮 code 段的 prompts 完全相同，所以每次 cross-round
+      drop 测的就是 "同一 prompt 在 4 段非-code 介入后的 acceptance 跌幅"。
 - [ ] **non-anchor domains 的 ΔR2→R3 / ΔR3→R4 不是 forgetting**——R3 = round1/*
-  prompts 重曝、R4 = round2/* prompts 重曝，drop 测的是 *recall on previously-
-  seen prompts + cumulative training* 的合成量。Outline 是否正确区分这两类列、
-  没有把 non-anchor recall 列当 forgetting？
+      prompts 重曝、R4 = round2/* prompts 重曝，drop 测的是 *recall on previously-
+      seen prompts + cumulative training* 的合成量。Outline §4.5 是否清楚地标
+      注 "ΔR1→R2 = forgetting / ΔR2→R3 = recall on R1 / ΔR3→R4 = recall on R2"。
 
-### 5. Phase 8 replay schedule
+### 6. Causal 论点 (§4.6 Fig 15 18× isolation drop ratio)
 
-§5.7：Variant A (stratified per-domain held-out) vs Variant B' (1% reservoir cumulative)。
-
-- [ ] traffic_timeline.csv 的 15 段：5 个 main 24K segs + 5 个 replay slots
-  (400/800/1200/1600/2000 for A，240/480/720/960/1200 for B') + 5 个 R2 main
-  segs。**replay slot 数据 source 是否正确**：A 用每 domain pool[48K:50K]
-  held-out 切片，B' 用 trainer 累计已见 reqs 的 1% 随机打乱。
-- [ ] Fig 28 / 29 的 Sequential baseline 是 `sequential_seed42` (Qwen 4B Phase 6)
-  而不是 `phase7_llama_sequential_seed42` (Llama)——见 commit f526491。
-- [ ] §5.7.1 headline 数字 (math drop 缩 67.6% / code 22.1% / cs 15.9% / fin
-  4.5% / chat 0.2%) 是从 al_segment_bins 直接出还是 compare_replay_3way 的
-  derivative？数据 lineage 是否清晰可追溯到原始 acc_len_per_step.tsv？
-
-### 6. Causal 论点 (Fig 15 18× isolation drop ratio)
-
-§5.5 的核心 claim：codetwice (g=0) drop +0.022 vs 4round (g=4) drop +0.388 →
-18× ratio。这是 paper 的 #1 头条。
+§4.6 的核心 claim：codetwice (g=0) drop −0.022 vs 4round (g=4) drop −0.388 →
+**|drop| ratio 18×**。这是 paper 的 #1 头条。
 
 - [ ] codetwice 与 4round 是否真 *byte-identical prompts*？验证 md5：
-  `cache/dataset/aurora_segments/round1/code.jsonl` 在两个 run 的 timeline.csv
-  里指向的 jsonl 必须是同一个文件 (md5 相同)。
+      `cache/dataset/aurora_segments/round1/code.jsonl` 在两个 run 的
+      timeline.csv 里指向的 jsonl 必须是同一个文件 (md5 相同)。
 - [ ] 控制变量 strict：`--temperature 0` + `--no-shuffle` + 同 seed=42 + 同 lr
-  + 同 dispatch_batch_size + 同 model + 同 trainer hyperparams。任何一个不一致
-  都会让 18× ratio 不再是 *isolation 的 causal effect*。
+      + 同 dispatch_batch_size + 同 model + 同 trainer hyperparams。任何一个不一致
+      都会让 18× ratio 不再是 *isolation 的 causal effect*。
 - [ ] cross-seed (seed=43) 的 18× / 16.5× 跟 seed=42 是否 reproducible？
 
-### 7. Llama cross-target (Fig 15-Llama 2.5× absolute Δ)
+### 7. Llama cross-target (§5.4 Fig 15-Llama 2.5× absolute |Δ|)
 
-§5.6.4：Llama codetwice -0.032 vs 4round +0.893 → abs Δ 0.925 vs Qwen 0.366
+§5.4：Llama codetwice +0.032 vs 4round −0.893 → |Δ| 0.925 vs Qwen 0.366
 = 2.5× absolute magnitude。
 
 - [ ] Llama codetwice 跟 Llama 4round 是否真 byte-identical prompts（同
-  cache/dataset/aurora_segments/round1/code.jsonl）？
+      cache/dataset/aurora_segments/round1/code.jsonl）？
 - [ ] Llama 4round 的 20/20 segs 是否完整？检查
-  `experiments/Aurora-demo1/results/phase7_llama_4round_seed42/traffic_timeline.csv`
-  应有 20 行全部 exit_code=0，n_samples=24000。
+      `experiments/Aurora-demo1/results/phase7_llama_4round_seed42/traffic_timeline.csv`
+      应有 20 行全部 exit_code=0，n_samples=24000。
 - [ ] Llama 4round 的 acc_len_per_step.tsv 行数是否合理（应 ≈ 60000 step ×
-  1 line/step ≈ 58000-60000）。**特别检查 step1_count == 1**（防 bug 8 trainer
-  log append 污染）。
+      1 line/step ≈ 58000-60000）。**特别检查 step1_count == 1**（防 trainer
+      log append 污染）。
+- [ ] §5.1 / §5.3 cross-target 是否使用 **ratio (drop / R1_end)** 而不是 absolute
+      drop 做对比（不同 target 的 R1 end ceiling 不一样，绝对值不可比）。
+      Qwen mean ratio = −12.5% vs Llama mean ratio = −14.7%，
+      gap 主要来自 code (Qwen −16.9% vs Llama −29.7%, 1.76×)。
 
-### 8. Per-layer Frobenius (§5.8.2)
+### 8. Per-layer Frobenius (§7.1)
 
-attn_k dominance + 1.50→0.65 monotone decay + cross-seed delta <1%。
+attn_k late-training dominance + cross-seed reproducible。
 
-- [ ] `analysis/per_layer_forgetting.py` 的 layer-group mapping 是否覆盖 EAGLE3
-  draft 的全部 11 组参数（embed / fc / 4 attn / 3 mlp / layernorm / lm_head）？
+- [ ] §7.1 是否清楚说明数据来源是 `phase6_4round_codereuse_seed42` (Qwen 4B)？
+- [ ] §7.1 是否清楚说明 11 个 layer group 来源（EAGLE3 draft state_dict 的 named
+      params，覆盖 100% 参数：embed_tokens / fc / midlayer.self_attn.{q,k,v,o}_proj /
+      midlayer.mlp.{gate,up,down}_proj / 4 个 layernorm 合并 / lm_head）？
+- [ ] `analysis/per_layer_forgetting.py` 的 `LAYER_GROUPS` dict 跟 §7.1 描述一致。
 - [ ] `relative_movement = ‖W_{t+500} − W_t‖_F / ‖W_t‖_F` 这个比值是否对
-  embed / lm_head 这种 vocabulary scale 极大的层 dominantly 有效（不会被 norm
-  归一化掩盖）？
+      embed / lm_head 这种 vocabulary scale 极大的层 dominantly 有效（不会被 norm
+      归一化掩盖）？
 - [ ] `per_layer_forgetting.csv` 的 220 rows = 20 segs × 11 layer groups 吗？
-  (cross-seed 也是同结构 220 rows 吗)？
-- [ ] **paper claim**：attn_k 0.16-0.19 vs attn_q/v 0.07-0.09，**比值是否真的
-  ≥ 2× across all 20 segs**？随机抽 3 个 seg 验证。
+      (cross-seed 也是同结构 220 rows 吗)？
+- [ ] **paper claim**：attn_k late 平均 0.132，attn_q 0.120，attn_v 0.057 —
+      attn_k 是 late-training 位移最大的层。随机抽 3 个 seg 验证 attn_k > attn_q
+      > attn_v 顺序成立。
 
-### 9. Throughput (§5.8.3)
+### 9. Throughput (§7.2)
 
-- [ ] Fig 35a / 35b（新 trajectory chart）是否正确把 trainer ckpt iter 映射到
-  6/20 个 segment：codetwice 6 segs × 3000 train steps = 18000 steps；
-  4round 20 × 3000 = 60000 steps。
+- [ ] §7.2 cell 数：4 run (Qwen+Llama × codetwice+4round) × 5 domain = **20 cell
+      grid**；其中 codetwice chat 列 2 个 cell（Qwen + Llama）因为 chat 是最后一
+      段没有 cross-seg trough，强制 0%。剩 18 个有效 cell。Outline 是否清楚标注
+      这个 0% 占位？
+- [ ] Fig 35a / 35b（trajectory chart）是否正确把 trainer ckpt iter 映射到 6/20
+      个 segment？
+- [ ] Fig 35c (cost bar) 数据来源 `production_cost_per_run_domain.csv` 与
+      Outline §7.2 表数字是否一致？
 - [ ] cost summary table 的 peak/trough 是 *self-domain 的 peak* 还是 *任何
-  domain 的 peak*？（应该是 self-domain：trainer 训练这个 domain 时 eval=同
-  domain 的 tok/s peak vs trainer 离开后 eval=同 domain 的 tok/s trough）。
-- [ ] AL → tok/s slope 的 per-domain 数字（math 154 / code 93 / cs 128 /
-  fin 126 / chat 138）是否对得上 `throughput_per_cell.csv` 的 linear regression？
+      domain 的 peak*？（应该是 self-domain：trainer 训练这个 domain 时 eval=同
+      domain 的 tok/s peak vs trainer 离开后 eval=同 domain 的 tok/s trough）。
 
-### 10. 工程消融 §5.8.4
+### 10. 工程消融 §7.3
 
-- [ ] Variant A baseline 的 drop_btw +0.0219 = `seg 1 last AL − seg 2 first AL`
-  in `phase6_codetwice_seed42/al_segment_bins.csv` (pct_1 binning)，验证一致。
-- [ ] Variant B (`ablate_accumulate8_codetwice_seed42`) 跟 Variant A *只有*
-  `draft_accumulation_steps=8` 这一个工程超参不同（其它 lr / seed / batch_size /
-  TRAFFIC_SEQ 全部一致）？
-- [ ] Variant C (`ablate_l2reg_codetwice_seed42`) 跟 Variant A *只有*
-  `weight_decay=0.01` 这一个工程超参不同？
-- [ ] noise floor 0.0018 的来源：phase6_codetwice_seed42 (+0.0219) vs
-  phase6_codetwice_seed43 (+0.0237) 的 absolute delta。验证：
-  `seed=42 al_segment_bins.csv` 和 `seed=43 al_segment_bins.csv` 重新算
-  `seg 1 last − seg 2 first`。
+- [ ] Variant A baseline 的 drop_btw −0.0219 = `start_code² AL − end_code¹ AL`
+      in `phase6_codetwice_seed42/al_segment_bins.csv` (pct_1 binning)，验证一致。
+      **特别注意符号**：drop = next - prev，所以是负数。
+- [ ] Variant B (`phase4_codetwice_grad_accum_8`) 跟 Variant A *只有*
+      `draft_accumulation_steps=8` 这一个工程超参不同（其它 lr / seed / batch_size /
+      TRAFFIC_SEQ 全部一致）？
+- [ ] Variant C (`phase4_codetwice_wd_0p01`) 跟 Variant A *只有*
+      `weight_decay=0.01` 这一个工程超参不同？
+- [ ] noise floor 0.0018 的来源：phase6_codetwice_seed42 (−0.0219) vs
+      phase6_codetwice_seed43 (−0.0237) 的 absolute delta = 0.0018。验证：
+      `seed=42 al_segment_bins.csv` 和 `seed=43 al_segment_bins.csv` 重新算
+      `start_code² − end_code¹`（pct_1 binning）。
+- [ ] §7.3 是否清楚说明 noise floor 的逻辑：noise floor = "完全相同实验、只换
+      seed" 时 drop 自身抖动的幅度（不来自任何超参变化，只来自 random data
+      shuffle）。任何 variant 与 A 的 |Δ| < 0.0018 都视作 "跟纯换 seed 不可
+      区分"。
 
-### 11. Outline 整体一致性
+### 11. §6 MoS 设计（mitigation，实验数据待回填）
 
-- [ ] 所有 figure inline 引用的 path 都存在 disk 上（已验证 46/46，但 MAJOR
-  改动后请重验）。
-- [ ] Fig 编号无冲突（Fig 30/31/32 既出现在 Phase 8 single-run trajectory 也
-  出现在 §5.8 的早期 draft 里——确认现在是 Fig 30/31/32/33 给 Phase 8、Fig
-  34/34-bis/35/36 给 §5.8）。
-- [ ] Status block 的三个 paper headline 数字（18× / 2.5× / 67.6%）跟正文
-  §5.5 / §5.6.4 / §5.7.1 是否完全一致？
+§6 是 paper 的 RQ3 mitigation 部分。**实验数据正在收集中**（specialist 训练
++ B2 训练 + 三 system bench），但实验 *设计* 应该已经清楚。请审：
+
+- [ ] **specialist 训练数据 vs bench 数据**：specialist 训练用 *新采样* 的 24K
+      reqs/domain（与 §4.2 sequential 240K bench 不重叠）。Outline 是否清楚地论
+      证为何这样设计（避免 memorization advantage）？raw 5-domain corpora 是否
+      真有 ≥50K reqs 的 headroom 可以再抽 24K？
+- [ ] **B2 baseline 设计**：5×24K = 120K reqs mixed shuffle，同 SpecForge offline
+      + 同 epoch / lr。**与 MoS-Oracle 是 same-compute 对照**——5 specialist 总
+      训练数据 = 120K reqs，B2 也是 120K reqs；区别只是 "5 个 single-domain
+      independent" vs "1 个 mixed-domain"。
+- [ ] **Oracle router 0 训练**：bench 的 traffic_timeline.csv 里每段 segment
+      自带 `round1/math` 等 label，inference 时直接 lookup。Outline 是否清楚 "0
+      router 训练" 是有意 scope 限制（学习型 router 留 follow-up）？
+- [ ] **判定标准**：MoS-Oracle vs B1 / MoS-Oracle vs B2 各 ≥ 0.10 AL 才能 claim
+      "routing 是 inference-time 真有效的 mitigation"。Outline 期望落点是否
+      reasonable？
+
+### 12. Outline 整体一致性
+
+- [ ] 所有 figure inline 引用的 path 都存在 disk 上。
+- [ ] Fig 5 / Fig 7 / Fig 18 已经全部从 Outline 删除（用户判定 useless / 没法
+      对比 / 太挤）；index 也清理了。
+- [ ] Fig 编号无冲突。
+- [ ] Status block 简洁（不含历史 headline 数字、AL convention 注解、过去日期）。
 - [ ] 论文 contribution 三件套（§1.2）的具体数字是否跟正文一致？
 - [ ] paper 应该是 measurement paper（不是 method paper）。Outline 里有没有任
-  何地方含蓄地把本工作 frame 成 method paper（例如 "我们提出 X"）？
+      何地方含蓄地把本工作 frame 成 method paper（例如 "我们提出 X"，但
+      contribution 其实是 measurement）？MoS 是 mitigation proposal，不是 paper
+      的主 contribution（measurement 才是）。
+- [ ] Outline 里**完全没有 replay 字眼**——replay 是过去探索的失败路径，已经
+      全部从 Outline 移除（保留在 README §11 历史路径里）。任何 replay reference
+      残留都是 BUG。
 
 ---
 

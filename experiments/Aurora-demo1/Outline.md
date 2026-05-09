@@ -609,84 +609,102 @@ domain 在 R2 重新出现时都要丢一截 acceptance（Qwen |drop| 平均 0.3
 draft 既然不更新，就不会被新 domain 训坏——forgetting 从训练问题变成
 inference-time routing 问题。
 
-### 6.1 实验设计（直说要做什么）
+### 6.1 实验设计
 
 **(1) 训 5 个 specialist draft**
 
-每个 specialist 对应一个 domain，从 random init 开始用 *只属于自己 domain
-的数据* 训到收敛：
+每个 specialist 对应一个 domain，从 random init 开始用只属于自己 domain
+的数据训到 live-AL plateau：
 
-| Specialist | 训练数据 | 训练量 | 期望 self-domain AL |
-|---|---|---|---:|
-| math 专家 | `round1/math.jsonl` | 24K reqs（与 §4.2 sequential 第一段完全一样） | ≥ 3.11（§4.2 sequential R1/math 末段水平） |
-| code 专家 | `round1/code.jsonl` | 24K reqs | ≥ 2.01 |
-| commonsense 专家 | `round1/commonsense.jsonl` | 24K reqs | ≥ 2.17 |
-| finance 专家 | `round1/finance.jsonl` | 24K reqs | ≥ 1.78 |
-| chat 专家 | `round1/chat.jsonl` | 24K reqs | ≥ 1.77 |
-
-**关键控制变量**：用与 §4.2 sequential R1 *完全一样的 24K reqs 数据 + 一样的
-random init + 一样的 lr / batch_size / seed*。**唯一改的是 traffic shape**——
-sequential 是 5 domain 串起来 120K 然后再 round 2 重复，MoS 是 5 个独立单
-domain 24K。这样 specialist 的 self-domain AL 应该至少等于 sequential 在该
-domain R1 段末的水平（specialist 没有跨域干扰），如果反而更低就说明 24K reqs
-不够单独训出一个能用的 specialist，需要重新评估方案。
-
-**保持同样数据量、不刻意训到 overfit**：sequential R1 的每段是 24K reqs，
-specialist 也是 24K reqs。不延长训练量。这样跟 §4.2 是 1-to-1 控制变量
-ablation。
-
-**(2) Router —— 来一个 request 怎么选 draft**
-
-测 3 种 router，从简到繁：
-
-- **Oracle router**：每个 request 我们知道它属于哪个 domain（test set 自带
-  label），直接选对应 specialist。**实际部署用不了**，只用作 *上限*——告诉
-  我们 "如果 routing 100% 准确，MoS 能做到多好"。
-- **Heuristic router**：基于 prompt 的零样本分类（看 prompt 前几个 token /
-  instruction 模板格式 → 推断 domain）。**production 可部署**——0 训练成本，
-  几行 if-else 实现。Paper 主推这一种。
-
-**Router 的训练**：Heuristic 是规则匹配，不需要训练。Oracle 直接读 ground-truth
-label。**所以 §6 实验里没有 "训一个 router 模型" 的环节**——两种 variant 都是
-"用现成的 label / 规则匹配" 的路由方式。在本次实验范围内不做学习型 router
-（学习型 router 留作 follow-up）。
-
-**(3) 怎么 bench**
-
-两个 bench：
-
-| Bench | 做什么 | 看什么 |
+| Specialist | 训练数据 | 训练量 |
 |---|---|---|
-| **5×5 cross-domain matrix** | 每个 specialist × 每个 frozen eval domain pool 跑 200-400 unseen prompts | 验证 specialist 在自己 domain 上 AL 高、在别 domain 上 AL 低（specialization 起作用） |
-| **Production-realistic mixed traffic** | 用 §4.2 sequential 完整 240K traffic 跑：单 online draft (B1) / frozen pretrained-on-all draft (B2) / MoS-Oracle / MoS-Heuristic，测端到端 mean AL + tokens/sec | paper headline 数字：MoS-Heuristic 应该高于 B1 + B2 |
+| math 专家 | `specialist_data/math.jsonl` (新采样 24K reqs) | 2-3 epoch 训到 self-domain val-AL plateau |
+| code 专家 | `specialist_data/code.jsonl` (新采样 24K reqs) | 同上 |
+| commonsense 专家 | `specialist_data/commonsense.jsonl` (新采样 24K reqs) | 同上 |
+| finance 专家 | `specialist_data/finance.jsonl` (新采样 24K reqs) | 同上 |
+| chat 专家 | `specialist_data/chat.jsonl` (新采样 24K reqs) | 同上 |
 
-### 6.2 期望结果
+**关键控制 1：specialist 训练数据 ≠ bench 数据**——specialist 的 24K reqs
+**重新从原始 5-domain corpus（MetaMathQA / CodeFeedback / 等）采样**，跟
+§4.2 sequential 的 240K traffic（round1×5 + round2×5，各 24K）完全不重叠。
+这样 specialist 在 bench 上的高 AL 一定是 "specialization 真起效"，**不是
+"在 bench 数据上预训练过" 的 memorization advantage**。
 
-| 系统 | mean AL on 240K mixed traffic | 备注 |
-|---|---:|---|
-| B1 single online-trained draft | 2.40（§4.2 R2 mean） | forgetting cap 住 |
-| B2 frozen pretrained-on-all draft | ~2.30（§3 baseline_round1） | 没有 per-domain 特化 |
-| **MoS-Oracle** | ≥ 2.55 | router 完美时的 MoS 上限 |
-| **MoS-Heuristic** | ≥ 2.50 | production-deployable，paper 主推 |
+**关键控制 2：训练方式 = SpecForge offline batched**——用
+`scripts/train_eagle3.py`（多 epoch + DCP shard），而不是 Aurora online
+per-step。每个 specialist 单独训一份 ckpt，2-3 epoch 跑完，看 val-AL
+plateau 后停。这跟 §4.2 sequential 不是同 trainer，但本节就是要
+inference-time mitigation（specialist 本来就 frozen，不需要 online trainer）。
 
-数据待 specialist 训完后回填。如果 MoS-Heuristic ≥ B1 + 0.10 AL，就能在 paper
-里 claim "换一种部署方式比 online finetune 更稳定"。
+**(2) B2 baseline —— frozen pretrained-on-all draft**
 
-### 6.3 当前面临的 open questions
+为了答 reviewer "MoS 的胜利会不会只是因为它有 5× 训练数据" 这个反驳，加一
+个 same-compute baseline：
 
-下面 2 个问题需要在动手训 specialist 之前定下来：
+- 数据：5×24K = 120K reqs（5 个 specialist 数据**等量混合 shuffle**）
+- 训练方式：同 SpecForge offline batched，2-3 epoch
+- inference：单一 frozen draft，不 routing，所有 request 都用它
 
-1. **specialist 数据量该不该等于 sequential 单段（24K）？**
-   - 倾向：是。这样跟 §4.2 baseline 是 1-to-1 控制，结果干净。
-   - 反方：specialist 单 domain 24K 可能不够 saturate，导致 self-domain AL
-     低于 sequential R1-end。如果 sanity check 出现这种情况就改成 *训到
-     val-AL plateau*（可能 48K-72K reqs），这时与 sequential 不再 1-to-1 但
-     更能 surface MoS 的真实潜力。
-2. **router 用 Heuristic 还是顺手训一个轻量 classifier？**
-   - 倾向：Heuristic 优先，足够支撑 paper 主推。学习型 classifier 留 follow-up
-     （多一个训练 + 调参环节，scope 会爆）。
+**B2 跟 MoS-Oracle 用相同总训练数据量、相同 trainer、相同 epoch**——
+唯一区别是 "5 个独立 single-domain draft + 路由" vs "1 个 5-domain mix
+draft"。如果 B2 ≈ MoS-Oracle，说明 single-mix 已经够，routing 没必要；
+如果 MoS-Oracle ≫ B2，说明 specialization 是 inference-time 真有效的。
 
-按倾向方案，§6 实验是：5 specialist (Qwen 4B) + 2 router variant + 2 bench。
+**(3) Router —— 来一个 request 怎么选 draft**
+
+只测 **Oracle router**：每个 bench request 自带 ground-truth domain label
+（traffic_timeline.csv 已有），inference 时直接 lookup label → 加载对应
+specialist。**0 router 训练**，是 MoS 路由准确率 100% 时的 upper bound。
+
+学习型 router（zero-shot prompt 分类、轻量 classifier 等）留作 follow-up，
+不在本次 paper scope 内。
+
+**(4) Bench setup**
+
+| 系统 | inference draft | 训练数据 | 训练方式 |
+|---|---|---|---|
+| **B1** single online draft | §4.2 sequential R2 末态 draft | §4.2 sequential 240K (round1+round2 全部) | Aurora online per-step |
+| **B2** frozen pretrained-on-all | 1 个 mixed-trained frozen draft | 新采样 5×24K = 120K mix shuffle | SpecForge offline 2-3 epoch |
+| **MoS-Oracle** | 5 specialist + label routing | 新采样 5×24K = 120K (per-domain split) | SpecForge offline 2-3 epoch / specialist |
+
+Bench traffic：**复用 §4.2 sequential 完整 240K**（4×24K round1 + 5×24K
+round2，5 个 domain）。三个 system 各跑一次 spec-decode（同 SGLang server、
+同 target Qwen 4B、同 sampling temp=0），测：
+- per-domain mean AL（按 traffic_timeline.csv segment label 切）
+- overall mean AL on 240K
+- 每 1% bin 的 trajectory（看 spec-decode 是否在 bench 过程中也演化）
+
+B1 已经在 §4.2 跑过，**直接拿 sequential R2 数据**（mean AL = 2.40）；
+B2 + MoS-Oracle 需要新跑。
+
+### 6.2 期望结果（数据待回填）
+
+| 系统 | mean AL on 240K | 关键比较 | 期望落点 |
+|---|---:|---|---|
+| B1 single online draft | 2.40 | (已有数据) | — |
+| B2 frozen pretrained-on-all | ? | B2 vs B1：online finetune 跟 frozen mix 哪个更好 | ~2.30-2.50 |
+| **MoS-Oracle** | **?** | **MoS-Oracle vs B1**：routing 是否优于 online finetune | **≥ 2.55** |
+| | | **MoS-Oracle vs B2**：specialization 是否优于 mixed pretrain | **≥ B2 + 0.10** |
+
+**判定标准**：
+- MoS-Oracle ≥ B1 + 0.10 → 可 claim "换部署方式优于 online finetune"
+- MoS-Oracle ≥ B2 + 0.10 → 可 claim "specialization 在相同训练 compute 下
+  确实优于 mixed pretrain"，i.e. routing 不是冗余
+
+如果两个 ≥ 都成立，§6 上 paper headline 数字。如果其中一个不达，paper
+里把 MoS 降为 "limited evidence" 或讨论。
+
+### 6.3 工程量预算（Qwen 4B only，不做 Llama specialist）
+
+| 步骤 | GPU time | 备注 |
+|---|---|---|
+| 新采样 specialist 数据（5×24K + 120K mix） | < 1h（CPU） | tools/build_specialist_data.py |
+| 5 specialist 训练（2-3 epoch each） | ~5×2h = 10h | SpecForge train_eagle3.py |
+| B2 训练（2-3 epoch on 120K） | ~3h | 同上 |
+| MoS-Oracle bench (240K × oracle routing) | ~6h | 新写 bench script |
+| B2 bench (240K × single frozen) | ~6h | 同 SGLang server，复用 bench infra |
+| 分析 + Outline 回填 | ~3h | per-domain AL 表 + trajectory 图 |
+| **合计** | **~28-30h GPU** | |
 
 ---
 
