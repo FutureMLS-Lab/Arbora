@@ -331,15 +331,20 @@ forgetting。3 轮 |drop| 紧密聚集在 0.388 ± 0.020，**isolation 引发的
 
 #### Code anchor saturating start-AL curve
 
+数值取 **每段开头 1000 reqs 的平均 AL（W=1000，约 4.2% of segment）**——
+比 pct_1（240 reqs）窗口稍宽。trainer 在 math R1 cold-start 段头 240 reqs 内
+还没 log 任何 step（warmup），W=120/240 panel 在 math R1 上为空；W=1000 是
+唯一能完整捕获所有 5 domain × 4 round = 20 数据点的窗口（详见 Fig 13）。
+
 ```
-R1 start: 0.81 ┐
-R2 start: 1.61 ├ +0.80 (4 段 isolation 后再回 code)
-R3 start: 1.91 ├ +0.30
-R4 start: 2.09 ┘ +0.18 (saturating)
+R1 start: 0.94 ┐
+R2 start: 1.73 ├ +0.79 (4 段 isolation 后再回 code)
+R3 start: 2.01 ├ +0.28
+R4 start: 2.19 ┘ +0.18 (saturating)
 ```
 
-4 轮重曝产生累积 capability（+1.28 AL on code anchor），但 marginal gain 减半。
-推测第 5 轮 +0.10、第 6 轮 +0.06，趋向 ~2.3 plateau。
+4 轮重曝产生累积 capability（+1.25 AL on code anchor），但 marginal gain 减半。
+推测第 5 轮 +0.10、第 6 轮 +0.06，趋向 ~2.4 plateau。
 
 ![Fig 13: code anchor start-AL × 4 round saturating curve](figures/phase6_4round_codereuse_seed42/start_al_round_progression__start.png)
 
@@ -381,12 +386,12 @@ R3→R4 +0.036) → frozen-eval 上 saturating curve 与 live-AL 同形。
 
 #### Cross-seed (seed=43)
 
-15/15 cells 跨 seed Δ ≤ 0.04；code anchor 三轮跌幅跨 seed 几乎完全一致：
+15/15 cells 跨 seed Δ ≤ 0.04；code anchor 四轮 start AL（W=1000）跨 seed 几乎完全一致：
 
 | | R1 start | R2 start | R3 start | R4 start |
 |---|---:|---:|---:|---:|
-| seed=42 | 0.81 | 1.61 | 1.91 | 2.09 |
-| seed=43 | 0.82 | 1.60 | 1.93 | 2.09 |
+| seed=42 | 0.94 | 1.73 | 2.01 | 2.19 |
+| seed=43 | 0.95 | 1.73 | 2.01 | 2.18 |
 
 ![Fig 11-bis: 4round seed=43 trajectory](figures/phase6_4round_codereuse_seed43/al_segment_bins_pct.png)
 
@@ -548,16 +553,16 @@ acceptance 能力的比例"——这才是跨 target 真正可比的指标。
 
 ![Fig 12-Llama: Llama 4round cross-round drops 5×3](figures/phase7_llama_4round_seed42/live_al_round_drops_4round__pct_1.png)
 
-#### Code anchor start-AL progression
+#### Code anchor start-AL progression（W=1000，约 4.2% of segment）
 
-| | R1 start | R2 start | R3 start | R4 start | within-seg gain (R1, R4) |
-|---|---:|---:|---:|---:|---:|
-| Llama | 0.506 (n=12) | 1.859 (n=18) | 2.560 (n=21) | 2.973 (n=23) | R1: +2.25 / R4: +0.52 |
-| Qwen | 0.810 (n=17) | 1.608 (n=21) | 1.908 (n=22) | 2.093 (n=23) | R1: +1.19 / R4: +0.45 |
+| | R1 start | R2 start | R3 start | R4 start |
+|---|---:|---:|---:|---:|
+| Llama 8B | 0.68 (n=59) | 2.18 (n=94) | 2.70 (n=101) | 3.04 (n=114) |
+| Qwen 4B  | 0.94 (n=84) | 1.73 (n=103) | 2.01 (n=103) | 2.19 (n=109) |
 
-Llama R4 start 比 Qwen 高 +0.88（更高 spec-dec ceiling）；within-seg gain 衰减
-率 Llama R4/R1=0.23 vs Qwen 0.38，**两个 target 在 R4 都还有 within-seg gain，
-没完全 saturate**。
+Llama R4 start 比 Qwen 高 +0.85（更高 spec-dec ceiling）。**两个 target R3→R4
+增量都 ≤ 0.34（saturating），但 Llama 仍在显著爬升**——Qwen 4 轮累积
++1.25、Llama 累积 +2.36，Llama 还有更大上升空间。
 
 ![Fig 13-Llama: Llama code anchor start-AL × 4 round](figures/phase7_llama_4round_seed42/start_al_round_progression__start.png)
 
@@ -616,19 +621,28 @@ inference-time routing 问题。
 每个 specialist 对应一个 domain，从 random init 开始用只属于自己 domain
 的数据训到 live-AL plateau：
 
-| Specialist | 训练数据 | 训练量 |
-|---|---|---|
-| math 专家 | `specialist_data/math.jsonl` (新采样 24K reqs) | 2-3 epoch 训到 self-domain val-AL plateau |
-| code 专家 | `specialist_data/code.jsonl` (新采样 24K reqs) | 同上 |
-| commonsense 专家 | `specialist_data/commonsense.jsonl` (新采样 24K reqs) | 同上 |
-| finance 专家 | `specialist_data/finance.jsonl` (新采样 24K reqs) | 同上 |
-| chat 专家 | `specialist_data/chat.jsonl` (新采样 24K reqs) | 同上 |
+| Specialist | 训练数据 | 实际行数 | 训练量 |
+|---|---|---:|---|
+| math 专家 | `specialist_data/onlinesd_math_specialist_24k.jsonl` | 24,000 | 2-3 epoch 训到 self-domain val-AL plateau |
+| code 专家 | `specialist_data/onlinesd_code_specialist_24k.jsonl` | 24,000 | 同上 |
+| commonsense 专家 | `specialist_data/onlinesd_commonsense_specialist_24k.jsonl` | 24,000 | 同上 |
+| finance 专家 | `specialist_data/onlinesd_finance_specialist_24k.jsonl` | **18,712**（cap，详下） | 同上 |
+| chat 专家 | `specialist_data/onlinesd_chat_specialist_24k.jsonl` | 23,997 | 同上 |
 
 **关键控制 1：specialist 训练数据 ≠ bench 数据**——specialist 的 24K reqs
-**重新从原始 5-domain corpus（MetaMathQA / CodeFeedback / 等）采样**，跟
-§4.2 sequential 的 240K traffic（round1×5 + round2×5，各 24K）完全不重叠。
+**重新从原始 5-domain corpus（zelc/onlinesd 上的 MetaMathQA / CodeFeedback /
+等）采样**：把 HF source 用 seed=42 shuffle 后，跳过前 50K 行（这部分被
+§4.2 sequential 240K traffic 用了），取第 [50K:74K] 行作为 specialist 数据。
 这样 specialist 在 bench 上的高 AL 一定是 "specialization 真起效"，**不是
 "在 bench 数据上预训练过" 的 memorization advantage**。
+
+**Finance 数据短缺说明**：raw HF source 中 5 个 domain 的总行数分别是
+chat 100,000 / code 200,764 / commonsense 101,913 / **finance 68,712** /
+math 147,788。Finance 跳过 50K 后只剩 18,712 行，达不到 24K 目标。这是
+finance 这一列 18,712 而不是 24,000 的来源。其它 4 个 domain 都有 ≥50K
+余量，能拿满 24K（chat 是 23,997，因为前 3 行 normalization 时被丢弃）。
+Outline 中所有 "5×24K" 类的提法实际是 **5×24K nominal / 5×24K - 5,288 actual
+= 114,709 reqs**（finance 缺 5,288）。
 
 **关键控制 2：训练方式 = SpecForge offline batched**——用
 `scripts/train_eagle3.py`（多 epoch + DCP shard），而不是 Aurora online
@@ -641,7 +655,9 @@ inference-time mitigation（specialist 本来就 frozen，不需要 online train
 为了答 reviewer "MoS 的胜利会不会只是因为它有 5× 训练数据" 这个反驳，加一
 个 same-compute baseline：
 
-- 数据：5×24K = 120K reqs（5 个 specialist 数据**等量混合 shuffle**）
+- 数据：5 specialist 数据全部拼接 + shuffle = **114,709 reqs**（与 5 specialist
+  *总训练数据完全一致*，是 same-compute baseline；finance 18.7K 短缺
+  effect 也对称体现在 B2 上）
 - 训练方式：同 SpecForge offline batched，2-3 epoch
 - inference：单一 frozen draft，不 routing，所有 request 都用它
 
@@ -664,8 +680,8 @@ specialist。**0 router 训练**，是 MoS 路由准确率 100% 时的 upper bou
 | 系统 | inference draft | 训练数据 | 训练方式 |
 |---|---|---|---|
 | **B1** single online draft | §4.2 sequential R2 末态 draft | §4.2 sequential 240K (round1+round2 全部) | Aurora online per-step |
-| **B2** frozen pretrained-on-all | 1 个 mixed-trained frozen draft | 新采样 5×24K = 120K mix shuffle | SpecForge offline 2-3 epoch |
-| **MoS-Oracle** | 5 specialist + label routing | 新采样 5×24K = 120K (per-domain split) | SpecForge offline 2-3 epoch / specialist |
+| **B2** frozen pretrained-on-all | 1 个 mixed-trained frozen draft | 新采样 114,709 reqs mix shuffle | SpecForge offline 2-3 epoch |
+| **MoS-Oracle** | 5 specialist + label routing | 新采样 114,709 reqs (per-domain split：math/code/cs/chat 各 ~24K，finance 18.7K) | SpecForge offline 2-3 epoch / specialist |
 
 Bench traffic：**复用 §4.2 sequential 完整 240K**（4×24K round1 + 5×24K
 round2，5 个 domain）。三个 system 各跑一次 spec-decode（同 SGLang server、
@@ -698,9 +714,9 @@ B2 + MoS-Oracle 需要新跑。
 
 | 步骤 | GPU time | 备注 |
 |---|---|---|
-| 新采样 specialist 数据（5×24K + 120K mix） | < 1h（CPU） | tools/build_specialist_data.py |
+| 新采样 specialist 数据（5 个文件 + 1 个 b2_mix=114,709 reqs） | < 1h（CPU） | tools/build_specialist_data.py |
 | 5 specialist 训练（2-3 epoch each） | ~5×2h = 10h | SpecForge train_eagle3.py |
-| B2 训练（2-3 epoch on 120K） | ~3h | 同上 |
+| B2 训练（2-3 epoch on 114.7K mix） | ~3h | 同上 |
 | MoS-Oracle bench (240K × oracle routing) | ~6h | 新写 bench script |
 | B2 bench (240K × single frozen) | ~6h | 同 SGLang server，复用 bench infra |
 | 分析 + Outline 回填 | ~3h | per-domain AL 表 + trajectory 图 |
@@ -873,8 +889,8 @@ drop 显著压小；如果不是，三个 variant 的 drop 应该几乎一样。
 | Variant | 改了什么（只改一项） | 来源 run | drop_btw |
 |---|---|---|---:|
 | **A** baseline | per-step update（Aurora 默认） | `phase6_codetwice_seed42` | **−0.0219** |
-| **B** grad-accum | `draft_accumulation_steps=8`（每 8 个 micro-batch 才 optimizer.step） | `phase4_codetwice_grad_accum_8` | **−0.0275** |
-| **C** weight-decay | AdamW `weight_decay=0.01`（L2 正则） | `phase4_codetwice_wd_0p01` | **−0.0235** |
+| **B** grad-accum | `draft_accumulation_steps=8`（每 8 个 micro-batch 才 optimizer.step） | `ablate_accumulate8_codetwice_seed42` | **−0.0275** |
+| **C** weight-decay | AdamW `weight_decay=0.01`（L2 正则） | `ablate_l2reg_codetwice_seed42` | **−0.0235** |
 
 **怎么知道 variant 之间的差异是不是真的差异**——这是 noise floor 的作用，
 分两步算：
@@ -925,8 +941,8 @@ Fig 36 把这三个 variant 的小 drop（左 panel，y 轴 0–0.04）和 4roun
 - **Live-AL re-entry drop**（pct_1 binning，drop = next − prev）：codetwice
   (g=0) −0.022 / 4round (g=4) −0.388 → **|drop| 18× ratio cross-seed
   reproducible（16.5× / 18×）**。
-- **Saturating start-AL curve**（4round code anchor）：0.81 → 1.61 → 1.91 →
-  2.09，increments halving，预测 plateau ~2.3。
+- **Saturating start-AL curve**（4round code anchor，W=1000）：0.94 → 1.73 →
+  2.01 → 2.19，increments halving，预测 plateau ~2.4。
 - **Frozen-eval cross-domain matrix**：5×5 矩阵 + 时间维度 ckpt × eval；code 段
   末 1.480 → 1.715 → 1.803 → 1.839，4 轮累积 +0.359。
 
