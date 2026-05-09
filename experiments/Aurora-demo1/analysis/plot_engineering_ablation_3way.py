@@ -20,8 +20,6 @@ import matplotlib as mpl
 import matplotlib.pyplot as plt
 import numpy as np
 
-# Use a CJK-capable font for Chinese labels.
-mpl.rcParams["font.sans-serif"] = ["AR PL UMing CN", "Noto Sans CJK SC", "DejaVu Sans"]
 mpl.rcParams["axes.unicode_minus"] = False
 
 
@@ -49,9 +47,9 @@ def parse_drop(p):
 
 def main():
     runs = [
-        ("A 控制\n(per-step, no wd)", "results/phase6_codetwice_seed42/al_segment_bins.csv", "#888888"),
-        ("B 梯度累计=8\n(accumulate=8)", "results/ablate_accumulate8_codetwice_seed42/al_segment_bins.csv", "#1f77b4"),
-        ("C 权重衰减=0.01\n(weight_decay=0.01)", "results/ablate_l2reg_codetwice_seed42/al_segment_bins.csv", "#2ca02c"),
+        ("A control\n(per-step, no wd)", "results/phase6_codetwice_seed42/al_segment_bins.csv", "#888888"),
+        ("B grad-accumulate=8\n(per-batch update)", "results/ablate_accumulate8_codetwice_seed42/al_segment_bins.csv", "#1f77b4"),
+        ("C weight_decay=0.01\n(L2 regularization)", "results/ablate_l2reg_codetwice_seed42/al_segment_bins.csv", "#2ca02c"),
     ]
     base = Path("experiments/Aurora-demo1")
     drops = [parse_drop(base / p) for _, p, _ in runs]
@@ -68,26 +66,25 @@ def main():
     x = np.arange(len(drops))
     bars = ax1.bar(x, drops, color=colors, edgecolor="black", linewidth=1.0, width=0.6)
     ax1.axhline(cross_seed_noise, color="#aa1111", linestyle="--", linewidth=1.4,
-                label=f"cross-seed 噪声底 = {cross_seed_noise:.4f}")
+                label=f"cross-seed noise floor = {cross_seed_noise:.4f}")
     ax1.axhline(-cross_seed_noise, color="#aa1111", linestyle="--", linewidth=1.4)
     for i, (b, d) in enumerate(zip(bars, drops)):
         delta_a = d - drops[0]
         ax1.text(i, d + 0.0015, f"+{d:.4f}", ha="center", fontsize=11, fontweight="bold")
         if i > 0:
-            ax1.text(i, d - 0.0035, f"Δ vs A: {delta_a:+.4f}\n= {abs(delta_a)/cross_seed_noise:.1f}× 噪声底",
+            ax1.text(i, d - 0.0035, f"delta vs A: {delta_a:+.4f}\n= {abs(delta_a)/cross_seed_noise:.1f}x noise floor",
                      ha="center", fontsize=9, color="#444")
     ax1.set_xticks(x)
     ax1.set_xticklabels(labels, fontsize=11)
-    ax1.set_ylabel("codetwice drop_btw\n= end_code¹ AL − start_code² AL", fontsize=11)
-    ax1.set_title("§5.8.4 工程超参 3-way 消融：\n"
-                  "drop_btw 对工程选择不敏感（A/B/C 都 < 0.03，3× 噪声底以内）",
+    ax1.set_ylabel("codetwice drop_btw\n= end_code1 AL - start_code2 AL", fontsize=11)
+    ax1.set_title("Sec 5.8.4: A / B / C engineering-knob ablation\n"
+                  "drop_btw insensitive to engineering choices (A/B/C all <0.03, within 3x noise)",
                   fontsize=12)
     ax1.set_ylim(-0.005, 0.040)
     ax1.legend(loc="upper left", fontsize=10)
     ax1.grid(axis="y", alpha=0.3)
 
-    # Right panel: 与跨域 isolation drop 对比
-    isolation_label = "Phase 6 4round\ncode anchor R1→R2"
+    # Right panel: cross-domain isolation drop comparison
     eng_max_drop = max(drops)
     ax2.bar([0, 1], [isolation_drop_qwen, eng_max_drop],
             color=["#d62728", "#888888"], edgecolor="black", linewidth=1.0, width=0.6)
@@ -96,19 +93,19 @@ def main():
     ax2.text(1, eng_max_drop + 0.005, f"+{eng_max_drop:.4f}",
              ha="center", fontsize=12, fontweight="bold")
     ax2.text(0.5, isolation_drop_qwen * 0.5,
-             f"Ratio:\n{isolation_drop_qwen / eng_max_drop:.0f}× more\nthan engineering",
+             f"Ratio:\n{isolation_drop_qwen / eng_max_drop:.0f}x more\nthan engineering",
              ha="center", fontsize=12, fontweight="bold",
              bbox=dict(boxstyle="round,pad=0.4", facecolor="#fff5e6", edgecolor="#888"))
     ax2.set_xticks([0, 1])
-    ax2.set_xticklabels(["跨域 isolation\n(g=4 non-code segs)",
-                         "工程消融\nmax(A/B/C)"], fontsize=10)
+    ax2.set_xticklabels(["cross-domain isolation\n(g=4 non-code segs)",
+                         "engineering ablation\nmax(A/B/C)"], fontsize=10)
     ax2.set_ylabel("AL drop", fontsize=11)
-    ax2.set_title("跨域隔离 drop ≫ 工程消融 drop\n→ 排除 \"工程 artifact\" reviewer 假说",
+    ax2.set_title("Cross-domain isolation drop >> engineering ablation drop\n=> rules out 'engineering artifact' reviewer concern",
                   fontsize=12)
     ax2.set_ylim(0, 0.45)
     ax2.grid(axis="y", alpha=0.3)
 
-    fig.suptitle("§5.8.4 工程消融：A 控制 / B 梯度累计=8 / C 权重衰减=0.01",
+    fig.suptitle("Sec 5.8.4 engineering ablation: A control / B accumulate=8 / C weight_decay=0.01",
                  fontsize=13, fontweight="bold", y=1.0)
     plt.tight_layout()
     out = base / "figures" / "engineering_ablation" / "3way_drop_comparison.png"
