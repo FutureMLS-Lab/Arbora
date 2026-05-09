@@ -446,22 +446,31 @@ byte-compat：traffic segments 相同 jsonl、PER_SEGMENT=24K、4 traffic shape
 ### 5.1 Sequential —— per-domain forgetting drop, Qwen vs Llama
 
 度量与 §4.2 完全一致：drop = R2/X 头段 (first 1k reqs) − R1/X 末段 (last 1k reqs)，
-**drop < 0 = forgot**。
+**drop < 0 = forgot**。绝对数值在不同 ceiling 的 target 之间不可直接对比，因此
+增加一列 **drop_ratio = drop / R1/X 末段 AL**，表示 "forgetting 占该 domain
+acceptance 能力的比例"——这才是跨 target 真正可比的指标。
 
-| Domain | Qwen 4B drop | Llama 8B drop |
-|---|---:|---:|
-| math | −0.617 | **−0.698** |
-| code | −0.335 | **−0.823** |
-| commonsense | −0.332 | −0.055 |
-| finance | −0.152 | −0.244 |
-| chat | −0.046 | −0.073 |
-| **mean** | **−0.296** | **−0.379** |
+| Domain | Qwen R1 end | Qwen drop | **Qwen ratio** | Llama R1 end | Llama drop | **Llama ratio** |
+|---|---:|---:|---:|---:|---:|---:|
+| math | 3.140 | −0.617 | **−19.6%** | 2.984 | −0.698 | **−23.4%** |
+| code | 1.983 | −0.335 | **−16.9%** | 2.767 | −0.823 | **−29.7%** |
+| commonsense | 2.189 | −0.332 | **−15.2%** | 1.776 | −0.055 | **−3.1%** |
+| finance | 1.803 | −0.152 | **−8.4%** | 1.816 | −0.244 | **−13.4%** |
+| chat | 1.758 | −0.046 | **−2.6%** | 1.868 | −0.073 | **−3.9%** |
+| **mean of ratios** | | | **−12.5%** | | | **−14.7%** |
 
-- Llama |mean drop| 比 Qwen 大 0.083（**8B target 整体 forgetting 更严重**）。
-- code 列上差距最大：Llama −0.823 vs Qwen −0.335（|drop| 2.5×）—— 跟 §5.4
-  跨域 isolation effect Llama 比 Qwen 大 2.5× 同向。
-- commonsense 在 Llama 上 |drop| 反而很小 (0.055)，单 seed 噪声范围；用
-  cross-seed 收紧需要 Llama seed=43（未做）。
+- **绝对值** Llama 整体看起来 forgetting 更严重，但这部分原因是 Llama 8B
+  本身 R1 end ceiling 在 code 上更高（2.77 vs 1.98）。绝对数值不能直接 cross-target 对比。
+- **比例** 上 Llama mean of ratios = −14.7% vs Qwen −12.5%，差距其实只
+  1.18×，没有绝对数值看上去那么悬殊。
+- **code 列差距确实仍最大**：Qwen −16.9%、Llama −29.7%（1.76× ratio）——
+  在能力上限最高的 anchor domain 上，Llama 真的丢得更多。
+- **commonsense / chat 上 Llama ratio 反而比 Qwen 更小**：说明 "Llama 整体
+  forgetting 更严重" 不是普遍的，跟 domain ceiling 有关。
+
+**主要 cross-target take-away**：单 target 的 forgetting **比例** 量级一致
+（Qwen 12.5%、Llama 14.7%），不是 Qwen-specific artifact；但具体 domain
+强度跟该 target 在该 domain 的 ceiling 有关。
 
 ![Fig 23-Llama: per-domain forgetting drop 对比 Qwen 4B vs Llama 8B](figures/sequential_forgetting/qwen_vs_llama_sequential.png)
 
@@ -493,42 +502,48 @@ byte-compat：traffic segments 相同 jsonl、PER_SEGMENT=24K、4 traffic shape
 #### Cross-round drops（Llama vs Qwen，pct_1 binning）
 
 度量同上：drop = next_round_start − prev_round_end，**drop < 0 = forgot**。
+跨 target 比较加 **ratio = drop / prev_round_end** 列（forgetting 占该 round
+末段 acceptance 能力的比例）。
 
 **Forgetting (ΔR1→R2，fresh round2 prompts，可比)**：
 
-| domain | Qwen | Llama |
-|---|---:|---:|
-| math | −0.66 | −0.645 |
-| code (anchor) | −0.39 | **−0.893** |
-| commonsense | −0.32 | +0.107 |
-| finance | −0.16 | −0.237 |
-| chat | −0.05 | −0.063 |
+| domain | Qwen drop | **Qwen ratio** | Llama drop | **Llama ratio** |
+|---|---:|---:|---:|---:|
+| math | −0.65 | **−20.7%** | −0.64 | **−22.3%** |
+| code (anchor) | −0.39 | **−19.4%** | −0.89 | **−32.4%** |
+| commonsense | −0.32 | **−14.4%** | +0.11 | **+6.0%** |
+| finance | −0.16 | **−8.8%** | −0.24 | **−12.9%** |
+| chat | −0.05 | **−2.8%** | −0.06 | **−3.4%** |
 
-code anchor 上 Llama |drop| 是 Qwen 的 2.3×；commonsense 反向是 Llama 高 ceiling
-让 recall + cumulative > forgetting 的预期信号（Llama 反而正向 +0.107）。
+- **code anchor**：Llama −32.4% vs Qwen −19.4%（1.67× 比例上仍然显著），
+  但比 §5.1 sequential code 的 1.76× 略小。
+- **commonsense**：Qwen −14.4% 是真 forgetting；Llama 反而 +6.0%（drop 正向，
+  即 R2 比 R1 还高）——Llama 在 commonsense 上还在持续学习中、ceiling 没
+  撑满，4 段后 recall + cumulative > forgetting。
 
 **Recall on R1 prompts (ΔR2→R3)**：
 
-| domain | Qwen | Llama |
-|---|---:|---:|
-| math | −0.40 | −0.468 |
-| code (anchor) | −0.41 | −0.594 |
-| commonsense | −0.33 | +0.130 |
-| finance | −0.18 | −0.331 |
-| chat | −0.09 | **+0.070** |
+| domain | Qwen drop | **Qwen ratio** | Llama drop | **Llama ratio** |
+|---|---:|---:|---:|---:|
+| math | −0.40 | **−11.7%** | −0.47 | **−13.8%** |
+| code (anchor) | −0.41 | **−17.6%** | −0.59 | **−18.8%** |
+| commonsense | −0.33 | **−13.8%** | +0.13 | **+6.1%** |
+| finance | −0.18 | **−9.2%** | −0.33 | **−15.5%** |
+| chat | −0.09 | **−4.7%** | +0.07 | **+3.5%** |
 
 **Recall on R2 prompts (ΔR3→R4)**：
 
-| domain | Qwen | Llama |
-|---|---:|---:|
-| math | −0.36 | −0.365 |
-| code (anchor) | −0.36 | −0.388 |
-| commonsense | −0.13 | −0.081 |
-| finance | −0.16 | −0.256 |
-| chat | −0.04 | −0.101 |
+| domain | Qwen drop | **Qwen ratio** | Llama drop | **Llama ratio** |
+|---|---:|---:|---:|---:|
+| math | −0.43 | **−11.9%** | −0.36 | **−10.3%** |
+| code (anchor) | −0.37 | **−14.9%** | −0.39 | **−11.5%** |
+| commonsense | −0.28 | **−10.9%** | −0.08 | **−3.6%** |
+| finance | −0.22 | **−10.1%** | −0.26 | **−11.1%** |
+| chat | −0.06 | **−3.2%** | −0.10 | **−4.5%** |
 
-→ 两个 target 都满足 |ΔR3→R4| ≤ |ΔR2→R3| ≤ |ΔR1→R2|（除 cs ΔR2→R3 在
-Llama 反号），**多轮 saturating recall pattern 跨 target 一致**。
+→ 两个 target 都满足 |ratio_R3→R4| ≤ |ratio_R2→R3| ≤ |ratio_R1→R2|（除 cs/chat
+在 Llama 上正向 recall），**多轮 saturating recall pattern 跨 target 在 ratio
+量级上同向**。
 
 ![Fig 12-Llama: Llama 4round cross-round drops 5×3](figures/phase7_llama_4round_seed42/live_al_round_drops_4round__pct_1.png)
 

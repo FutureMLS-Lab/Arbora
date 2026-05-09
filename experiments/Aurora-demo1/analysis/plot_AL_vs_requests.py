@@ -341,6 +341,40 @@ def start_of_segment_AL(
     return np.array(starts)
 
 
+def end_of_segment_last_k(
+    acc_lens, seg_idx, segs, step_ts=None, win_reqs=1000, per_seg=PER_SEG_DEFAULT,
+):
+    """Mean acc_len in the LAST ``win_reqs`` requests of segment i.
+
+    Matches the ``last 1k reqs`` window used in §4.2 sequential forgetting
+    drop table. Use this for figure markers/labels that pair with
+    :func:`start_of_segment_AL` to make the figure consistent with the
+    Outline §4.2 / §4.5 metric tables.
+    """
+    ends = []
+    for i, (_, t0, t1) in enumerate(segs):
+        in_seg = np.where(seg_idx == i)[0]
+        if len(in_seg) == 0:
+            ends.append(float("nan"))
+            continue
+        if step_ts is not None:
+            dt = max(t1 - t0, 1)
+            frac = min(win_reqs / max(per_seg, 1), 1.0)
+            win_start_t = t1 - frac * dt
+            seg_ts = step_ts[in_seg]
+            mask = seg_ts >= win_start_t
+            window = in_seg[mask]
+        else:
+            n = len(in_seg)
+            frac = min(win_reqs / max(per_seg, 1), 1.0)
+            win = max(int(n * frac), 30)
+            window = in_seg[-win:]
+        if len(window) == 0:
+            window = in_seg[-max(30, len(in_seg) // 20):]
+        ends.append(float(acc_lens[window].mean()))
+    return np.array(ends)
+
+
 def find_backup_dir(arg=None):
     if arg:
         return Path(arg)
@@ -403,6 +437,13 @@ def main():
 
     end_AL = end_of_segment_AL(
         acc_lens, seg_idx, segs, step_ts=step_ts if step_ts is not None else None
+    )
+    # Marker/table uses last 1k reqs (matches §4.2 / §4.5 table metric); the
+    # legacy ``end_AL`` (last-15% window) is still kept for stdout summary.
+    end_AL_1k = end_of_segment_last_k(
+        acc_lens, seg_idx, segs,
+        step_ts=step_ts if step_ts is not None else None,
+        win_reqs=1000, per_seg=per_seg,
     )
     start_AL = start_of_segment_AL(
         acc_lens, seg_idx, segs,
@@ -506,7 +547,7 @@ def main():
         label=f"smoothed (window={smooth_win})",
     )
 
-    for i, (er, ea) in enumerate(zip(end_REQ, end_AL)):
+    for i, (er, ea) in enumerate(zip(end_REQ, end_AL_1k)):
         if np.isnan(ea):
             continue
         ax.plot(
@@ -563,7 +604,7 @@ def main():
     if (not shuffled_mode) and n_segs == 10:
         for d in range(5):
             i1, i2 = d, d + 5
-            r1_end = float(end_AL[i1])
+            r1_end = float(end_AL_1k[i1])
             r2_start = float(start_AL[i2])
             if any(np.isnan(v) for v in [r1_end, r2_start]):
                 continue

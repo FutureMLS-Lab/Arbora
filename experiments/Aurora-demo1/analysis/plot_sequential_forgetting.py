@@ -103,41 +103,58 @@ def fig_seq_vs_shuf(out_path):
 
 
 def fig_qwen_vs_llama(out_path):
-    """Sequential per-domain drop, Qwen 4B vs Llama 8B."""
+    """Sequential per-domain forgetting RATIO, Qwen 4B vs Llama 8B.
+
+    ratio = drop / R1/X end = (R2/X start - R1/X end) / R1/X end
+    Cross-target comparison must use ratio because absolute AL has different
+    ceilings on different target models (Llama code R1 end = 2.77 vs Qwen
+    1.98). Reporting absolute drop conflates "different target ceiling" with
+    "different forgetting severity".
+    """
     runs = [
         ("sequential_seed42", "Qwen 4B", "#1f77b4"),
         ("phase7_llama_sequential_seed42", "Llama 8B", "#d62728"),
     ]
     pairs = {label: per_domain_pairs(label) for label, _, _ in runs}
-    fig, ax = plt.subplots(figsize=(11.5, 6))
+    fig, ax = plt.subplots(figsize=(12, 6))
     n_dom = len(DOMAINS)
     bar_w = 0.4
     x = np.arange(n_dom)
     for ri, (run, label, color) in enumerate(runs):
         if pairs[run] is None:
             continue
-        drops = []
+        ratios_pct = []
+        annot = []
         for d in DOMAINS:
-            if d in pairs[run]:
+            if d in pairs[run] and pairs[run][d][0] > 0:
                 r1_end, r2_start = pairs[run][d]
-                drops.append(r2_start - r1_end)
+                drop = r2_start - r1_end
+                ratio = (drop / r1_end) * 100.0
+                ratios_pct.append(ratio)
+                annot.append((drop, r1_end))
             else:
-                drops.append(0.0)
+                ratios_pct.append(0.0)
+                annot.append((0.0, 0.0))
         offset = (ri - 0.5) * bar_w
-        ax.bar(x + offset, drops, bar_w, color=color, alpha=0.85,
+        ax.bar(x + offset, ratios_pct, bar_w, color=color, alpha=0.85,
                edgecolor="black", linewidth=0.6, label=label)
-        for xi, d in zip(x + offset, drops):
-            ax.text(xi, d - 0.04, f"{d:+.2f}", ha="center",
-                    fontsize=10, fontweight="bold")
+        for xi, r, (drop, r1_end) in zip(x + offset, ratios_pct, annot):
+            if r1_end > 0:
+                # Show ratio% above/below the bar; show raw drop / R1_end below
+                ratio_y = r - 1.6 if r >= 0 else r - 1.6
+                ax.text(xi, ratio_y, f"{r:+.1f}%", ha="center", va="top",
+                        fontsize=10, fontweight="bold")
     ax.axhline(0, color="black", linewidth=0.9)
     ax.set_xticks(x)
     ax.set_xticklabels(DOMAINS, fontsize=12)
-    ax.set_ylabel("drop = R2/X start - R1/X end (drop < 0 = forgot)", fontsize=11)
-    ax.set_title("Sequential per-domain re-entry drop: Qwen 4B vs Llama 8B target\n"
-                 "Llama 8B |drop| >= Qwen 4B in 4/5 domains; "
-                 "code shows widest gap (-0.82 vs -0.34)",
-                 fontsize=12)
-    ax.legend(loc="best", fontsize=11)
+    ax.set_ylabel("drop ratio = (R2/X start - R1/X end) / R1/X end (%)\n"
+                  "ratio < 0 = forgot fraction of R1 acceptance ability",
+                  fontsize=11)
+    ax.set_title("Sequential per-domain forgetting RATIO: Qwen 4B vs Llama 8B\n"
+                 "Cross-target comparison must use ratio (different ceilings); "
+                 "Qwen mean -12.5% vs Llama mean -14.7%; gap dominated by code (-16.9% vs -29.7%)",
+                 fontsize=11.5)
+    ax.legend(loc="upper left", fontsize=11)
     ax.grid(axis="y", alpha=0.3, linestyle=":")
     plt.tight_layout()
     plt.savefig(out_path, dpi=130, bbox_inches="tight")
@@ -148,7 +165,9 @@ def fig_qwen_vs_llama(out_path):
 def main():
     out_dir = Path("experiments/Aurora-demo1/figures/sequential_forgetting")
     out_dir.mkdir(exist_ok=True)
-    fig_seq_vs_shuf(out_dir / "seq_vs_shuf_4run.png")
+    # seq_vs_shuf 4-run bar chart deleted 2026-05-10 — shuffled has no domain
+    # identity per segment (uniform 5-domain mix), so per-domain "drop" there
+    # measures something incomparable to sequential same-domain forgetting.
     fig_qwen_vs_llama(out_dir / "qwen_vs_llama_sequential.png")
 
 
