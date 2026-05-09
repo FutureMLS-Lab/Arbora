@@ -450,11 +450,25 @@ def plot_bins(
     ax.set_xlim(0, total_K)
     ax.set_ylim(0, ymax)
     # One tick per segment boundary so ticks line up with the shading.
-    # For variable-length runs (Phase 8 with replays), this places ticks at
-    # the actual cumulative req counts per segment, not uniform multiples.
+    # For variable-length runs (Phase 8 with replays), boundaries can be
+    # 0.4K apart (24K main seg + 0.4K replay slot), which overlaps tick
+    # labels visually. Strategy: keep ALL boundary tick marks (so visual
+    # gridlines align with shading), but only put a numeric LABEL on the
+    # ticks that are ≥ 2K away from the previously labeled tick. The narrow
+    # replay-slot boundary still gets a tick mark, just no number — its
+    # presence is shown by the band shading itself.
     tick_xs = [c / 1000.0 for c in cum_n]
+    label_min_gap = 2.0  # K-reqs
+    last_labeled = -1e9
+    tick_labels = []
+    for x in tick_xs:
+        if x - last_labeled >= label_min_gap:
+            tick_labels.append(f"{x:g}")
+            last_labeled = x
+        else:
+            tick_labels.append("")
     ax.set_xticks(tick_xs)
-    ax.set_xticklabels([f"{t:g}" for t in tick_xs], fontsize=8)
+    ax.set_xticklabels(tick_labels, fontsize=8)
     ax.set_title(f"AL trajectory across {total_K:.1f}K requests — {title_suffix}")
     ax.legend(loc="lower right", fontsize=10)
 
