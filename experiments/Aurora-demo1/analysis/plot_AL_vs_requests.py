@@ -309,6 +309,38 @@ def end_of_segment_AL(
     return np.array(ends)
 
 
+def start_of_segment_AL(
+    acc_lens, seg_idx, segs, step_ts=None, win_reqs=1000, per_seg=PER_SEG_DEFAULT,
+):
+    """Mean acc_len in the first ``win_reqs`` requests of segment i.
+
+    Mirror of :func:`end_of_segment_AL` for the segment's *opening* window —
+    used for annotating R2/X start values that pair with R1/X end markers.
+    """
+    starts = []
+    for i, (_, t0, t1) in enumerate(segs):
+        in_seg = np.where(seg_idx == i)[0]
+        if len(in_seg) == 0:
+            starts.append(float("nan"))
+            continue
+        if step_ts is not None:
+            dt = max(t1 - t0, 1)
+            frac = min(win_reqs / max(per_seg, 1), 1.0)
+            win_end_t = t0 + frac * dt
+            seg_ts = step_ts[in_seg]
+            mask = seg_ts <= win_end_t
+            window = in_seg[mask]
+        else:
+            n = len(in_seg)
+            frac = min(win_reqs / max(per_seg, 1), 1.0)
+            win = max(int(n * frac), 30)
+            window = in_seg[:win]
+        if len(window) == 0:
+            window = in_seg[: max(30, len(in_seg) // 20)]
+        starts.append(float(acc_lens[window].mean()))
+    return np.array(starts)
+
+
 def find_backup_dir(arg=None):
     if arg:
         return Path(arg)
@@ -372,14 +404,21 @@ def main():
     end_AL = end_of_segment_AL(
         acc_lens, seg_idx, segs, step_ts=step_ts if step_ts is not None else None
     )
+    start_AL = start_of_segment_AL(
+        acc_lens, seg_idx, segs,
+        step_ts=step_ts if step_ts is not None else None,
+        win_reqs=1000, per_seg=per_seg,
+    )
 
     # Marker x-position: at the cum_req of the steady-state window's center
     # (so the marker visually lands inside its segment's shaded region).
     end_REQ = []
+    start_REQ = []
     for i in range(len(segs)):
         in_seg = np.where(seg_idx == i)[0]
         if len(in_seg) == 0:
             end_REQ.append((i + 1) * per_seg - int(per_seg * 0.05))
+            start_REQ.append(i * per_seg + int(per_seg * 0.02))
             continue
         if step_ts is not None:
             dt = max(segs[i][2] - segs[i][1], 1)
@@ -389,6 +428,14 @@ def main():
                 end_REQ.append(float(np.mean(cum_req[in_seg[steady_mask]])))
             else:
                 end_REQ.append(float(cum_req[in_seg[-1]]))
+            # First-1k window center
+            frac = min(1000 / max(per_seg, 1), 1.0)
+            win_end_t = segs[i][1] + frac * dt
+            start_mask = step_ts[in_seg] <= win_end_t
+            if start_mask.any():
+                start_REQ.append(float(np.mean(cum_req[in_seg[start_mask]])))
+            else:
+                start_REQ.append(float(cum_req[in_seg[0]]))
         else:
             n = len(in_seg)
             margin = max(int(n * 0.05), 30)
@@ -397,6 +444,8 @@ def main():
             start_pos = max(0, end_pos - win)
             mid = (start_pos + end_pos) // 2
             end_REQ.append(float(cum_req[in_seg[mid]]))
+            first_win = max(int(n * (1000 / max(per_seg, 1))), 30)
+            start_REQ.append(float(cum_req[in_seg[first_win // 2]]))
 
     setup_style()
     fig, ax = plt.subplots(figsize=(15, 5.8))
@@ -451,22 +500,76 @@ def main():
         ax.plot(
             er / 1000,
             ea,
-            "o",
+            "v",
             color="black",
-            markersize=8,
+            markersize=9,
             markerfacecolor="white",
             markeredgewidth=1.6,
             zorder=10,
         )
         ax.annotate(
-            f"{ea:.2f}",
+            f"end {ea:.2f}",
             (er / 1000, ea),
             textcoords="offset points",
             xytext=(0, 12),
             ha="center",
-            fontsize=9,
+            fontsize=8.5,
             fontweight="bold",
         )
+
+    # Start-of-segment markers (first 1k reqs of each segment) — these are the
+    # R2/X start values that pair with R1/X end in the per-domain drop table.
+    for i, (sr, sa) in enumerate(zip(start_REQ, start_AL)):
+        if np.isnan(sa):
+            continue
+        ax.plot(
+            sr / 1000,
+            sa,
+            "^",
+            color="#1a73e8",
+            markersize=9,
+            markerfacecolor="white",
+            markeredgecolor="#1a73e8",
+            markeredgewidth=1.6,
+            zorder=10,
+        )
+        ax.annotate(
+            f"start {sa:.2f}",
+            (sr / 1000, sa),
+            textcoords="offset points",
+            xytext=(0, -16),
+            ha="center",
+            fontsize=8.5,
+            color="#1a73e8",
+            fontweight="bold",
+        )
+
+    # For sequential 10-segment runs, draw a guide line + drop label between
+    # the matched (R1/X end) and (R2/X start) for each of 5 domains.
+    n_segs = len(segs)
+    if (not shuffled_mode) and n_segs == 10:
+        for d in range(5):
+            i1, i2 = d, d + 5
+            x1, y1 = end_REQ[i1] / 1000, end_AL[i1]
+            x2, y2 = start_REQ[i2] / 1000, start_AL[i2]
+            if any(np.isnan(v) for v in [y1, y2]):
+                continue
+            ax.annotate(
+                "",
+                xy=(x2, y2),
+                xytext=(x1, y1),
+                arrowprops=dict(arrowstyle="->", color="#888", linewidth=0.9,
+                                connectionstyle="arc3,rad=-0.2"),
+                zorder=6,
+            )
+            mid_x = (x1 + x2) / 2
+            mid_y = (y1 + y2) / 2 + 0.18
+            drop = y2 - y1
+            ax.text(mid_x, mid_y, f"Δ{drop:+.2f}", ha="center",
+                    fontsize=8.5, color="#444",
+                    bbox=dict(boxstyle="round,pad=0.18", fc="white",
+                              ec="#888", alpha=0.85),
+                    zorder=7)
 
     ymax = max(acc_lens.max() * 1.10, 4.2)
     # Iterate only over the actual segments present (n_segs), not the
