@@ -1296,7 +1296,7 @@ shifts to ~14× under accumulate=8 — still massively significant. The
 forgetting phenomenon is NOT explained by the engineering choices we
 tested。
 
-![Fig 32: §5.8.4 工程消融 3-way 对比（A 控制 / B accumulate=8 / C wd=0.01）— 左：3 个 drops 都 < 0.03 = 噪声底 1-3×；右：max(A/B/C) drop vs 跨域隔离 drop = ~14× 差距，排除 \"工程 artifact\" 假说](figures/engineering_ablation/3way_drop_comparison.png)
+![Fig 32: §5.8.4 工程消融 3-way 对比 — A 控制 / B accumulate=8 / C weight_decay=0.01。左：3 个 drops 都 < 0.03，与 cross-seed 噪声底 0.0018 比 1.0-3.1×；右：max(A/B/C) drop +0.0275 vs 跨域隔离 drop +0.388 = 14× 差距，直观排除 \"工程 artifact\" 假说](figures/engineering_ablation/3way_drop_comparison.png)
 
 ### 5.8.5 §3 CL theory anchoring — concrete writing plan (1-2 days)
 
