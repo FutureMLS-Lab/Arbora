@@ -69,10 +69,12 @@ export TRANSFORMERS_OFFLINE=1
 declare -A DRAFT_DIR
 
 resolve_final_ckpt() {
+    # SpecForge train_eagle3.py writes config.json + model.safetensors directly
+    # under epoch_<E>_step_<S>/ (no /hf/ subdir, unlike Aurora online ckpts).
     local out_dir="$1"
     [[ -d "$out_dir" ]] || return 1
     local final
-    final=$(ls -d "$out_dir"/epoch_*_step_*/hf 2>/dev/null | sort -V | tail -1)
+    final=$(ls -d "$out_dir"/epoch_*_step_* 2>/dev/null | sort -V | tail -1)
     [[ -d "$final" && -f "$final/config.json" && -f "$final/model.safetensors" ]] \
         || return 1
     echo "$final"

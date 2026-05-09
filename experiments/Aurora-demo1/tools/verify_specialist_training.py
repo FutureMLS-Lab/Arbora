@@ -81,8 +81,10 @@ def verify_variant(variant: str) -> dict:
         result["log_errors"] = ["no epoch_*_step_* dir under out_dir"]
         return result
     result["final_epoch"] = final.name
-    cfg = final / "hf" / "config.json"
-    saf = final / "hf" / "model.safetensors"
+    # SpecForge train_eagle3.py writes config.json + model.safetensors at the
+    # epoch_<E>_step_<S>/ root, NOT under a /hf/ subdir.
+    cfg = final / "config.json"
+    saf = final / "model.safetensors"
     result["hf_config_exists"] = cfg.exists()
     result["hf_safetensors_exists"] = saf.exists()
     if saf.exists():
