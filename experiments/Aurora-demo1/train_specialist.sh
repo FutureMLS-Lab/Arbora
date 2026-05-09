@@ -4,8 +4,9 @@
 #SBATCH --partition=h200
 #SBATCH --nodes=1
 #SBATCH --gres=gpu:8
-#SBATCH --cpus-per-task=192
-#SBATCH --mem=1900G
+#SBATCH --nodelist=gpuh2002
+#SBATCH --cpus-per-task=72
+#SBATCH --mem=1200G
 # 8h fits all 5 domain specialists (each ~2-2.5h on 8 H200, 3 epoch).
 # b2_mix (~115K reqs) needs ~10-12h — override at submission time:
 #   sbatch --time=14:00:00 experiments/Aurora-demo1/train_specialist.sh b2_mix

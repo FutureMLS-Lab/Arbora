@@ -3,8 +3,9 @@
 #SBATCH --account=hmt03
 #SBATCH --partition=h200
 #SBATCH --gres=gpu:8
-#SBATCH --cpus-per-task=192
-#SBATCH --mem=1900G
+#SBATCH --nodelist=gpuh2002
+#SBATCH --cpus-per-task=72
+#SBATCH --mem=1200G
 #SBATCH --time=14:00:00
 #SBATCH --output=experiments/Aurora-demo1/logs/mos_gen_resp_%j.log
 #SBATCH --error=experiments/Aurora-demo1/logs/mos_gen_resp_%j.log
