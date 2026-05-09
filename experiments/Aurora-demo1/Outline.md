@@ -124,52 +124,16 @@ deployment 下，缓解效果只会更好、不会更差。
 - **Spec config 一致**：Qwen3-4B target + EAGLE3 draft (`speculative_num_steps=5`,
   `speculative_eagle_topk=1`, `speculative_num_draft_tokens=6`)，所有实验沿用。
 
-### 3.1 与 continual learning 文献的连接
+### 3.1 相关工作小段（spec dec 视角）
 
-我们把实验观测锚定到三条已有 CL 理论 thread 上，作为 *qualitative anchor*——
-不做 closed-form fit，仅验证这些理论 thread 预测的 *方向* 与我们的数据一致。
-
-**(1) Stability-Plasticity Dilemma (Grossberg 1987)**：online SGD 在 non-stationary
-distribution 上必然出现 forgetting——拟合当前 distribution 的 plastic update 会
-覆盖前一个 distribution 所需的参数。在本文设置里，训练 chat 段时的梯度方向会侵蚀
-之前学到的 math 能力。**Fig 15 的 18× isolation drop ratio 正是这个 dilemma 在
-spec-dec online setting 下的具象**：codetwice 段间无 cross-domain training（stability
-dominate），4round 段间累积 4 段 cross-domain gradient（plasticity dominate）。
-
-**(2) Fisher-weighted parameter movement (Kirkpatrick et al. 2017, EWC)**：forgetting
-量级由 `tr(F · Δθ²)` 上界——F 是前任务的 Fisher 信息矩阵、Δθ 是 inter-task 训练
-中的参数位移。EWC 预测 drop 大致随 `g · T · η` 线性增长（g = isolation gap、
-T = inter-segment 步数、η = 学习率）。**这一线性 trend 在我们的数据上成立**：
-codetwice (g=0) drop ≈ 0；4round (g=4 non-code segs) drop ≈ 0.4。同时 §5.4.3 的
-saturating start curve（每轮 increment 减半）也跟 EWC 预测一致——successive re-exposure
-会让前任务 subspace 上的 Fisher mass 部分恢复。
-
-**(3) KD-flat-loss observation (Stanton et al. 2021)**：knowledge-distilled
-students（EAGLE3 draft 在某种意义上就是被 target model 的 KV cache + logits 蒸馏的
-student）的 loss surface 在 task-relevant subspace 上更平坦，因此同样幅度的参数位移
-带来的 behavior drift 更小。我们的 retention 数字（codetwice 6 段保留 90-93% / 4round
-20 段保留 ~70%）与此一致——draft 并未发生 *catastrophic* forgetting（未蒸馏 classifier
-在 untargeted CL 下每次跨任务可丢 50%+），观测到的是 *graceful* forgetting。
-
-**理论预测在数据上的 qualitative validation**（不 fit 闭式公式，仅验方向）：
-
-- **drop 单调随 isolation gap g 增加**：g=0 codetwice +0.022 (Qwen) / -0.032 (Llama)
-  vs g=4 4round +0.388 (Qwen) / +0.893 (Llama)。方向与 Stability-Plasticity / EWC
-  预测一致。
-- **多轮 re-exposure 上 recall 饱和**：4round code anchor 的 R1→R2 / R2→R3 / R3→R4
-  drops 在 Qwen 上是 +0.39 / +0.41 / +0.36，在 Llama 上是 +0.893 / +0.594 / +0.388
-  (单调衰减)。两个 target 都满足 R3→R4 ≤ R2→R3 ≤ R1→R2，与 "successive re-exposure
-  逐步恢复前任务 Fisher mass" 的预测一致。
-- **non-zero asymptotic floor**：§5.8.2 per-layer Frobenius 显示 per-seg 总位移从 1.50
-  单调衰减到 0.65 但 *不收敛到 0*；domain shift 持续驱动权重调整，与 EWC "ongoing
-  penalty + new gradient 平衡态" 而非经典 catastrophic forgetting 的 all-or-nothing
-  picture 一致。
-
-注：本节早期 draft 包含一个指数衰减玩具公式 `Δ ≈ AL_max · (1 - exp(-α·η·T·g))`，
-在 full data 上 refit 后 α 拟合值（Qwen ~0.13 / Llama ~0.33）与原先声称的 0.4-0.5
-不一致，且公式存在量纲不闭合问题（α·η·T·g 不是无量纲），已删除。`§5.8` 用 per-layer
-Frobenius / throughput / engineering ablation 三组实验给 qualitative 预测增加机制层面的
-empirical 支持，而非引入新拟合。
+本工作的研究对象是 **EAGLE3 draft 在 online finetune 下的 acceptance length 演化**，
+属于 speculative decoding 范畴。文献上与 forgetting 相关的工作 (Kirkpatrick et al.
+2017 EWC、Stanton et al. 2021 KD distillation flat-loss) 只作为 *forgetting 在
+其它 setup 下也存在* 的背景引用——本文不复用这些方法，也不做闭式 fit；我们的
+contribution 是 **第一次在 spec dec 上系统量化 domain-shift forgetting**，给出
+3 个新 metric (live-AL re-entry drop / frozen-eval cross-domain matrix / saturating
+start-AL curve) + 4 种 traffic shape 测度协议 + replay 缓解的 algorithmic
+intervention。
 
 ---
 
@@ -960,151 +924,85 @@ intervention**：
 
 ---
 
-## 5.8 Reviewer feedback audit + measurement-paper roadmap (2026-05-07)
+## 5.8 机制层面深入分析（forgetting 集中在哪里 / production cost 是多少 / 工程超参敏感性）
 
-**背景**：第三方 reviewer 反馈集中在三个 concern：
-(1) impact framing —— "没有 method baseline"；
-(2) Aurora-specific —— 单 framework 验证不充分；
-(3) theory —— 全 empirical，没有理论锚定。
+本节回应三个常见 reviewer concern：
 
-下面六项是按 accept-probability lift（GPU 成本 vs paper 接收 ROI）排序的 action items：
+- **5.8.2 forgetting 集中在哪里？** —— per-layer Frobenius 位移分析，发现 attn_k
+  是 EAGLE3 draft 中位移最大的层，且这一 pattern 跨 seed 稳定。
+- **5.8.3 forgetting 的 production cost 是多少？** —— bench wave 把 AL drop 翻译成
+  解码吞吐损失，Qwen 4B 各 domain 损失 19-47%，Llama 8B 最高 61%。
+- **5.8.4 是否是 Aurora 工程超参 artifact？** —— 3-way 消融（per-step / accumulate=8 /
+  weight_decay=0.01）显示 forgetting drop 对工程超参不敏感（相对 14-18× isolation
+  drop 几乎可忽略）。
 
-### 5.8.1 Reviewer-defense action items（已完成项汇总）
+### 5.8.2 Per-layer 权重位移分析
 
-| # | 项 | 成本 | Lift | 状态（2026-05-09） |
-|---|---|---|---|---|
-| 1 | **Per-layer Frobenius forgetting 分析** | 3-5 天 | +++ | **✅ 完成**（§5.8.2）：attn_k dominance + 单调收敛 + 1.50→0.65 trend；cross-seed reproducibility <1% delta |
-| 2 | **Wall-clock / throughput cost table** | 2-3 天 | ++ | **✅ 完成**（§5.8.3）：Qwen 4B forgetting 转为 19-47% 解码吞吐损失，Llama 8B 最高 61% |
-| 3 | **Aurora engineering ablation**（per-step / 8-step accumulate / L2 reg） | 1 周 GPU | ++ | **✅ 完成**（§5.8.4）：A 控制 +0.022 / B accumulate=8 +0.028 / C wd=0.01 +0.024，三者全部位于 cross-seed 噪声底（0.0018）的 1-3.1× 范围内，工程 hyperparams 不能解释 18× isolation 效应 |
-| 4 | **§3 CL 理论锚定**（Grossberg / EWC / KD-flat-loss + qualitative validation） | 1-2 天 | + | **✅ 完成**（§3.1）：3 个 qualitative 预测（drop 单调 in g、saturating recall、non-zero asymptotic floor）由数据验证；原 toy 公式 refit 不符已删除 |
-| 5 | **§1 stress-test framing + production traffic citation** | 0.5-1 天 | + | **✅ 完成**（§1.2-1.3）：论文定位为 measurement-paper 三件套 contributions |
-| 6 | Qwen3-1.7B scaling sanity（per-layer 替代方案） | 1-2 周 GPU | + | ⏸ 不需要（per-layer cross-seed 已建立 reproducibility，scaling sanity 不再增加证据） |
-
-> **状态图例**：✅ = 已交付且数字进 Outline；⏸ = 不需要做。
-
-### 5.8.2 Per-layer Frobenius 位移分析（已完成 2026-05-08）
-
-**待验证假设**：forgetting 是否集中在 EAGLE3 draft 的特定层组（例如某个 attention
-sublayer 或某层 MLP），而不是均匀分布在整个 speculator 上？
-
-**实现**：脚本 `analysis/per_layer_forgetting.py` 从 `phase6_4round_codereuse_seed42`
-的 120 个 HF-safetensors checkpoint（save_interval=500，iter 501→60001，总 60K
-trainer step × 20 段）中读出每个 ckpt 的权重，对每对相邻 ckpt 计算 per-layer-group
-的 *相对 Frobenius 位移*：
+**做了什么**：4round_codereuse 这个 run 一共训练了 60K 步、每 500 步存一个
+checkpoint（共 120 个 ckpt）。我们对每个 ckpt 把 EAGLE3 draft 的权重按层分成 11 组
+（embed / fc / attn_q / attn_k / attn_v / attn_o / mlp_gate / mlp_up / mlp_down /
+layernorm / lm_head），然后对每对相邻 ckpt 计算每个层组的 *相对 Frobenius 位移*：
 
 `relative_movement = ‖W_{t+500} − W_t‖_F  /  ‖W_t‖_F`
 
-然后用 acc_len_per_step.tsv 的 step→unix 时间戳把每对 ckpt 映射到训练时所属的
-20 个 segment 之一。
+简单说就是 "这 500 步训练把这个层组的权重改动了多少（按比例）"。再用 step→unix
+时间戳把每对 ckpt 映射回它训练时所属的 20 个 segment 之一，画成 (segment ×
+layer group) 的热力图，就是 Fig 34。
 
-**Layer 分组**（11 组，覆盖 EAGLE3 draft 全部参数）：embed / fc / attn_q / attn_k /
-attn_v / attn_o / mlp_gate / mlp_up / mlp_down / layernorm / lm_head。
+**找到了什么**：
 
-**核心观测（Fig 34 热力图）**：
+1. **attn_k 永远是位移最大的层组**：在所有 20 个 segment 上，attn_k 的相对位移
+   都在 0.16-0.19 范围，是兄弟层 attn_q / attn_v（0.07-0.09）的近 2 倍。说明
+   *K projection 是 EAGLE3 draft 在跨域训练时最容易被改动的部分*。
+2. **MLP 三层位移基本相等**：gate / up / down 都在 0.10-0.13 范围，没有偏好。
+3. **layernorm 在前几段后就冻结了**：layernorm 位移从 seg 0-2 的 ~0.10 跌到
+   seg 10+ 的 0.01-0.05，越往后越接近不动。
+4. **每段总位移单调衰减但不归零**：11 组位移之和从 seg 0 的 1.50 一路下降到
+   seg 19 的 0.65。说明训练 *是在收敛*，但 *没收敛到 0*——后期每 500 步窗口
+   仍然有 ~0.65 的总位移，对应跨域切换持续在驱动权重调整。
+5. **attn_k 跨 4 轮一直稳定**：seg 5（R2 math）/ seg 10（R3 math）/ seg 15（R4 math）
+   都保持 0.16-0.19。重曝 prompts 不会让 K layer "停下来"。
 
-1. **attn_k 在 plasticity 上独占鳌头**：`attn_k` 在所有 20 个 segment 上的相对位移
-   都是 0.16-0.19，几乎是兄弟层 `attn_q`（0.07-0.09）/ `attn_v`（0.07-0.09）的
-   2 倍。**K projection 在 non-stationary domain shift 下是 speculator 中最 plastic
-   的部分**。
-2. **MLP 各层位移均匀**：mlp_gate / mlp_up / mlp_down 都在 0.10-0.13 区间，没有
-   方向偏好。MLP 是容量主力但负载分布对称。
-3. **layernorm 在早期训练后被冻结**：layernorm 位移从 seg 0-2 的 ~0.10 跌到
-   seg 10+ 的 0.01-0.05。这一现象与 KD-flat-loss 观测 (Stanton 2021) 一致——一旦
-   模型收敛进 flat region，归一化参数稳定，只有 attention 权重还需要做 domain
-   specific 的适配。
-4. **per-seg 总位移单调衰减但不归零**：把全部 11 组的相对位移相加，从
-   `seg 0 = 1.50` 单调衰减到 `seg 19 = 0.65`。这是收敛曲线，但 *不收敛到 0*——
-   后期段每 500 步窗口仍有 0.65 量级的位移，说明 domain shift 持续在驱动权重适应。
-5. **K plasticity 跨 4 轮稳定**：attn_k 在 seg 5 (R2_math, fresh round2 prompts)
-   / seg 10 (R3_math, R1 prompts 重曝) / seg 15 (R4_math, R2 prompts 重曝) 上都
-   保持 0.16-0.19。重曝 prompts 不会减少 K layer 位移——即使在熟悉 prompts 上
-   K projection 也持续在调整。
+这构成论文的 **"anatomy of forgetting"** 机制图：forgetting 不是均匀分布在所有
+层，而是集中在 attn_k；这一观测对未来的 layer-targeted mitigation 设计是直接的
+启示。
 
-**与 EWC 理论的连接**（§3.1）：若 forgetting ∝ Fisher-weighted `Δθ²`，per-layer
-Frobenius 模式说明 EAGLE3 draft 的 Fisher mass 集中在 attn_k 上。这暗示
-**layer-targeted regularization**（λ_k > λ_q,v 的选择性 K-layer L2，类似 EWC
-但只 anchor K projection）可能是一种 cheap mitigation，留作 follow-up 工作。
+![Fig 34: 各层组每段相对 Frobenius 位移热力图（Qwen seed=42，20 段 × 11 层组；attn_k 行明显比其它行深，per-seg 总位移自 1.50 单调衰减到 0.65）](figures/phase6_4round_codereuse_seed42/per_layer_forgetting_heatmap.png)
 
-**Paper figure**：Fig 34 — per-layer Frobenius 热力图（20 段 × 11 layer groups）。
-`1.50→0.65` 的单调衰减叠加 attn_k 跨 4 轮的稳定 dominance，构成论文的
-**"anatomy of forgetting"** 核心机制图。
-
-![Fig 34: per-layer Frobenius movement heatmap (Qwen seed=42, 20 segs × 11 layer groups)](figures/phase6_4round_codereuse_seed42/per_layer_forgetting_heatmap.png)
-
-**输出**：
-- CSV: `figures/phase6_4round_codereuse_seed42/per_layer_forgetting.csv` (220 rows)
-- PNG: `figures/phase6_4round_codereuse_seed42/per_layer_forgetting_heatmap.png`
-
-### 5.8.2.cross-seed — Cross-seed reproducibility（已完成 2026-05-08）
-
-在 `phase6_4round_codereuse_seed43`（同 TRAFFIC_SEQ，120 ckpts）上重做同样分析：
+**Cross-seed 复测**：同样的分析在 seed=43 上重做（120 ckpt，同 TRAFFIC_SEQ）。
+seed=42 / seed=43 的关键数字基本完全重合：
 
 | 指标 | seed=42 | seed=43 | 跨 seed delta |
 |---|---:|---:|---:|
-| attn_k seg 0（随机初始化时） | 0.1713 ± 0.006 | 0.1700 ± 0.009 | <1% |
-| attn_k seg 19（晚期训练时） | (CSV) | 接近 | <1% |
-| per-seg 总位移 seg 0 | 1.50 | 1.59 | ~6% |
-| per-seg 总位移 seg 19 | 0.6446 | 0.6440 | <0.1% |
-| 整体 pattern（attn_k dominate 0.16-0.19 / MLP 均匀 0.10-0.13 / LN 后期冻结） | ✓ | ✓ | 结构完全一致 |
+| attn_k seg 0 位移 | 0.1713 | 0.1700 | <1% |
+| 11-组总位移 seg 0 | 1.50 | 1.59 | ~6% |
+| 11-组总位移 seg 19 | 0.6446 | 0.6440 | <0.1% |
+| attn_k dominate 模式 | ✓ | ✓ | 同结构 |
 
-**结论**：attn_k dominance **不是 seed=42 的 artifact**——在 random init + 数据采样
-的扰动下复现，跨 seed delta 小于 1%。"K projection 是 speculator 中最 plastic 的部分"
-是 EAGLE3-on-Qwen 架构在 non-stationary 训练下的
-a robust property of the EAGLE3-on-Qwen architecture under non-stationary
-training, not a stochastic accident.
+→ attn_k dominance 不是 seed=42 的偶然 artifact，在 random init + 数据采样扰动
+下完整复现。
 
-![Fig 34-bis: per-layer Frobenius movement heatmap, Qwen seed=43 (cross-seed validation, structure identical to seed=42)](figures/phase6_4round_codereuse_seed43/per_layer_forgetting_heatmap.png)
+![Fig 34-bis: 同上但 seed=43，整体结构与 Fig 34 完全一致](figures/phase6_4round_codereuse_seed43/per_layer_forgetting_heatmap.png)
 
-**Outputs**:
-- CSV: `figures/phase6_4round_codereuse_seed43/per_layer_forgetting.csv` (220 rows)
-- PNG: `figures/phase6_4round_codereuse_seed43/per_layer_forgetting_heatmap.png`
+### 5.8.3 解码吞吐随训练演化（forgetting 在 tok/s 上的具象）
 
-### 5.8.2.cross-target — NOT NEEDED (deferred — cross-seed Qwen evidence sufficient)
+**做了什么**：bench wave 把每个 ckpt 在 5 个 frozen-eval domain 上各跑 360-1200
+个 prompt，记录 tok/s。我们把每个 (eval_domain) 的 tok/s 沿训练步轴画出来——
+也就是 *固定 eval domain 不变，看 tok/s 在 trainer 切换不同训练 domain 时怎么变化*。
 
-Original plan was to run per-layer analysis on Llama 8B 4round to confirm
-attn_k dominance is target-architecture-agnostic. **Decision (2026-05-09)**:
-this is **not needed** for paper acceptance because:
+**关键观测（Fig 35a / Fig 35b 轨迹图）**：每条颜色线是 "在某固定 eval domain 上的
+tok/s"，垂直虚线是训练 traffic 段的边界。当 trainer 离开某个 domain 进到下一段时，
+*那个被离开的 domain 的 tok/s 立刻下跌*——这就是 forgetting 直接转化为吞吐损失。
+trainer 回到同 domain 时（codetwice 的 code¹→code² 和 4round 的每一轮 code）
+tok/s 恢复甚至超过前一次峰值。
 
-1. The evidentially decisive question is **"is this finding a stochastic
-   artifact?"**, which is settled by the **<1% cross-seed delta** documented
-   in §5.8.2.cross-seed (seed42 vs seed43, seg 0 attn_k 0.171 vs 0.170,
-   seg 19 total 0.6446 vs 0.6440). Cross-seed reproducibility is a
-   stronger artifact-defense than cross-target consistency: cross-target
-   answers "is the finding architecture-specific?" but a reviewer pushing
-   on robustness would ask cross-seed first.
-2. Llama 8B per-layer analysis would require DCP→HF convert of 121
-   `phase7_llama_4round_seed42` ckpts (~30-50min) plus per-layer
-   Frobenius compute (~10-15min). 1h compute is cheap but adds no claim
-   that cross-seed Qwen doesn't already establish.
-3. The **paper claim** in §5.8.2 is "attn_k is the most plastic part of
-   the EAGLE3 draft under non-stationary training", scoped to the
-   Qwen3-4B EAGLE3 draft architecture. We are not claiming
-   target-architecture-agnostic plasticity ranking. Llama EAGLE3 has the
-   same draft architecture (same EAGLE3 head over a different target's
-   hidden states) so cross-target ranking would likely match, but
-   demonstrating it adds measurement, not new evidence.
+![Fig 35a: codetwice (Qwen 4B) 解码吞吐随训练 ckpt 演化；6 段背景 = math¹/code¹/code²/cs¹/fin¹/chat¹；垂直虚线 = 段边界；可见 eval=math 蓝线在 math¹ 段高 → 进入 code¹ 后下跌，eval=code 橙线在 code¹ 段升 → 进入 cs¹/fin¹/chat¹ 后下跌](figures/throughput_analysis/tok_s_trajectory_phase6_codetwice_seed42.png)
 
-Cross-target validity of the broader **forgetting effect** (the headline)
-is established by §5.6 / §10.4.4 Fig 15-Llama (codetwice -0.032 → 4round
-+0.893, abs Δ 0.925, 2.5× Qwen). Per-layer mechanistic detail is local
-to the speculator architecture and Qwen-only is sufficient.
-- (medium) Layer-naming differs across architectures (Qwen vs Llama) → need
-  per-target schema mapping.
+![Fig 35b: 4round_codereuse (Qwen 4B) 解码吞吐演化；20 段、code 4 轮锚定。eval=code 橙线在每个 code 段都先升后跌，4 轮峰值递增（饱和形状），跨域跌幅与 §5.4 live-AL drop 同向](figures/throughput_analysis/tok_s_trajectory_phase6_4round_codereuse_seed42.png)
 
-### 5.8.3 throughput cost / 解码吞吐损失 table（已完成 2026-05-08）
-
-**待回答的问题**：AL drop 数字过于抽象，production engineer 实际关心的是
-"forgetting 转化为多少 tokens-per-second 损失"。我们用全部 bench wave 数据
-（4 个 run，3056 个 cell）算出每个 (run, domain) 的 peak / trough throughput
-比例，把 AL drop 直接映射成 production cost。
-
-**实现**：`experiments/Aurora-demo1/analysis/throughput_per_domain.py` 读取
-4 个 bench wave 的全部 cell（Phase 6 codetwice + Phase 6 4round + Phase 7
-Llama codetwice + Phase 7 Llama 4round），按 (run, domain) 取 peak/trough
-tokens/sec，再做线性回归把 AL → tok/s。
-
-**Headline 数字 —— 各 domain 的 throughput 损失比例**（2026-05-08 expand
-到 4-run aggregate，3056 cells）：
+**整 run 的 peak / trough tok/s 比例**（每个 run 每个 eval domain 的 peak 是
+trainer 训练该 domain 时的 tok/s 上限，trough 是 trainer 离开后的 tok/s 下限，
+ratio 就是 forgetting 给该 domain 带来的 production cost 上限）：
 
 | Run | Domain | Peak tok/s | Trough tok/s | **Cost** | n cells |
 |---|---|---:|---:|---:|---:|
@@ -1159,169 +1057,47 @@ aggregate）：
 （注：早期 3-run subset 给出 125-205 range，本文用 full 4-run aggregate 修正
 为 93-154 range；线性关系本身的稳定性不变。）
 
-**§5.8.3 paper 用到的核心结论**：
+**核心结论**：
 
-1. Qwen 4B 的 forgetting 转化为 **19-47% 解码吞吐损失**（具 domain 而异）；
-   Llama 8B code domain 损失高达 **61%** —— 不是抽象的 AL 数字，而是直接
-   production cost。
-2. AL → tok/s 是 **per-domain 线性关系**，验证了 AL 作为 production cost proxy
-   的 faithful 性。任意 future AL drop 测量都可乘 slope 直接换成 throughput cost。
-3. math domain 的 slope 最陡（154 tok/s per +1 AL），但 *cost 比例最低*
-   (19-32%)，因为 peak tok/s (621) 远高于其它 domain；这是 math 对 speculator
-   是最 predictable 的 domain 的 monetization 体现。
+1. Qwen 4B 的 forgetting 转化为 **19-47% 解码吞吐损失**；Llama 8B code domain
+   损失高达 **61%**——不是抽象的 AL 数字，而是直接 production cost。
+2. **math 在所有 run 上 cost 比例最低**（19-49%），但其 absolute peak tok/s
+   最高（621），所以即使 forgetting 之后 absolute headroom 仍然最大。
+3. **跨 target 一致**：codetwice → 4round 在所有 (target, domain) 上都让 cost
+   上升，量级与 §5.5 Fig 15 的 18× isolation effect 同向。
 
-**Outputs**:
-- CSV: `figures/throughput_analysis/throughput_per_cell.csv` (1920 rows)
-- CSV: `figures/throughput_analysis/production_cost_per_run_domain.csv`
-- PNG: `figures/throughput_analysis/throughput_vs_AL_per_domain.png`
-  (5-line regression scatter, beautifully linear)
+### 5.8.4 工程超参 3-way 消融（排除"工程 artifact"假说）
 
-![Fig 35: throughput vs AL per-domain regression (n≈610 cells/domain across 4 runs Qwen+Llama)](figures/throughput_analysis/throughput_vs_AL_per_domain.png)
+**问题**：reviewer 可能问——"你看到的 forgetting 是不是 Aurora 的 per-step
+gradient update 太激进 / 缺正则导致的？换 N-step accumulate 或加 weight decay
+是不是就没了？"
 
-### 5.8.4 Aurora 工程超参 3-way 消融（已完成 2026-05-09）
+**做法**：在 codetwice 6 段 traffic 上跑 3 个 variant，**只改一个工程超参**，
+其它一切（target / seed=42 / TRAFFIC_SEQ / per_seg=24K / lr=1e-4）保持完全一致。
+看 codetwice 主 metric `drop_btw = end_code¹ AL − start_code² AL` 怎么变。
 
-**待回答的问题**：reviewer 可能 attack "你看到 forgetting 是因为 Aurora 的
-per-step gradient update 太激进 / 缺 regularization；换成 N-step accumulate 或
-加 weight decay 就没了"。本节用 3-way 消融直接证伪这个假设。
+| Variant | 改了什么 | 结果 drop_btw |
+|---|---|---:|
+| **A** 控制 | Phase 6 codetwice baseline，per-step update（每个 micro-batch 都 optimizer.step） | +0.0219 |
+| **B** gradient accumulation | `draft_accumulation_steps=8`：累积 8 个 micro-batch 才 optimizer.step 一次 | +0.0275 |
+| **C** weight decay | 给 AdamW 加 `weight_decay=0.01`（L2 正则把权重往 0 拉） | +0.0235 |
 
-**Status（2026-05-09 全部完成）**：
+**噪声底**：相同 setup 下 seed=42 vs seed=43 的 cross-seed delta = **0.0018**
+（two-sample 估计），1σ ~0.0013。
 
-- ✅ **Variant A 控制（per-step, no wd）** —— 等于 Phase 6 codetwice seed=42
-  已有数据（Fig 15: codetwice drop_btw = +0.022, isolation gap = 0）。
-- ✅ **Variant B（gradient accumulation = 8 micro-batches）** —— job 90274 完成
-  7h08m，6/6 segs exit=0。drop_btw = +0.0275。
-- ✅ **Variant C（AdamW weight_decay = 0.01）** —— 用 L2-to-zero 作为 minimum-viable
-  regularizer 替代原计划的 KL anchor（KL 需要 80 LOC trainer-side 代码 + 30-50%
-  额外 compute；L2 anchor 是 5 LOC + 0 overhead，捕捉同样的 "限制权重漂移" 意图）。
-  Job 90440 完成 5h17m，5/6 segs exit=0（seg 5 chat 段 SGLang race，不影响
-  codetwice metric 因后者只需 segs 1+2 的 code anchor）。drop_btw = +0.0235。
+**结论**：
 
-**Variant table**:
+| Variant | Δ vs A 控制 | 与噪声底比 | 解读 |
+|---|---:|---:|---|
+| B | +0.0056 | 3.1× | 略高于噪声底，accumulate=8 比 per-step 多产生 ~25% 的 drop，但 effect 很小 |
+| C | +0.0015 | 0.8× | 在噪声底以内，weight_decay=0.01 对 drop 没可检测影响 |
 
-| Variant | Engineering change | Status | **Measured drop_btw** |
-|---|---|---|---|
-| A (control) | per-step, no wd = Phase 6 codetwice baseline | ✅ in repo (job 83542) | **+0.022** |
-| B | `draft_accumulation_steps=8` (effective per-batch update across 8 micro-batches) | ✅ DELIVERED job 90274, walltime 7h08m, all 6 segs exit=0 | **+0.028** (Δ +0.006) |
-| C | `weight_decay=0.01` AdamW L2 regularization | ✅ DELIVERED job 90440, walltime 5h17m, **5/6 segs exit=0** (seg 5 chat send_requests SGLang race, irrelevant to codetwice metric) | **+0.023** (Δ +0.001) |
+**关键判断**：3 个 variant 的 drop 都在 0.022-0.028 区间，**离 4round 的跨域
+isolation drop（code anchor R1→R2 = +0.39）有 14-18× 差距**。即便 Variant B 的
+小效应是真的，18× isolation ratio 也只会缩到 ~14× —— 远不能由工程超参解释。
+**forgetting 不是 "per-step 太激进 / 缺正则" 的产物**。
 
-**Three-way ablation conclusion** (revised noise analysis 2026-05-09):
-
-| | drop | Δ vs control | Δ ÷ noise floor |
-|---|---:|---:|---:|
-| Variant A control (acc=1, no_wd) | +0.0219 | — | — |
-| Variant B (acc=8) | +0.0275 | +0.0056 | **3.1×** |
-| Variant C (wd=0.01) | +0.0235 | +0.0015 | 0.8× |
-
-**Noise floor**: phase6_codetwice cross-seed (seed42 vs seed43) delta =
-**3-way 消融数据**：
-
-| Variant | 工程改动 | drop_btw | Δ vs A |
-|---|---|---:|---:|
-| A 控制（per-step, no wd） | Phase 6 codetwice baseline | +0.0219 | — |
-| B（accumulate=8） | `draft_accumulation_steps=8`，每 8 个 micro-batch 一次 optimizer.step | +0.0275 | +0.0056 |
-| C（weight_decay=0.01） | AdamW L2-to-zero anchor | +0.0235 | +0.0015 |
-
-**噪声底参考**：phase6_codetwice 的 cross-seed delta（seed=42 +0.0219 vs
-seed=43 +0.0237）= **0.0018**（1σ 估计 ~0.0013）。
-
-**结论**（用 cross-seed 噪声底校准）：
-
-- **Variant C（weight decay）**：Δ vs A = +0.0015，**位于噪声底以内**——
-  λ=0.01 的 L2 正则**对 codetwice forgetting drop 没有可检测的影响**。
-- **Variant B（gradient accumulation=8）**：Δ vs A = +0.0056 ≈ **3.1× 噪声底**，
-  marginally distinguishable。accumulate=8 比 per-step 多产生 ~25% 的 drop。
-  无法断言 zero effect，但效应很小；n=2 seed 不足以严格分辨 (a) 真实小效应
-  vs (b) 噪声底估计偏低。
-- **三个 variant 全部在跨域 isolation drop（Phase 6 4round_codereuse code anchor
-  R1→R2 = +0.39）下方 14-18×**——核心论点 "isolation gap 驱动 forgetting" 对两个
-  工程旋钮都鲁棒。
-
-**所以这就 falsify 了 reviewer 的 engineering-artifact attack**：即便 Variant B
-的 25% 效应是真的，把 18× isolation ratio 缩到 ~14×，仍然显著高于工程消融范围。
-forgetting 现象不能由 "Aurora per-step update 太激进 / 缺正则" 来解释。
-
-**Variant C trainer-side patch**（applied on `vendor/aurora/`）：
-
-- `aurora/config/train_config.py`：新增 `weight_decay: float = 0.0` 字段
-- `aurora/training/eagle3_trainer.py:134`：把 `weight_decay` 传给 `BF16Optimizer`
-  （AdamW 已经支持），共 5 LOC 改动
-- `run_aurora_ablate_kl.sh` export `AURORA_EXTRA_OVERRIDES=training.weight_decay=0.01`
-
-**Variant C 5/6 segs 完成说明**：seg 5 (chat) 在训练 5 分钟时被 SGLang
-`send_requests.sh` 的 transient race 杀掉（与 §10.5 bug 4 同模式）。由于 codetwice
-drop_btw 只取 segs 1+2 (code¹ end → code² start) 来算，chat 是 codetwice
-trajectory 里最饱和、信息量最低的 domain，5/6 partial 不影响 headline 数字。
-重跑投入产出比低，不再做。
-
-**各 segment 段头/段尾 AL 数据**（Variant C `ablate_l2reg_codetwice_seed42`）：
-
-| seg | name | first AL (1%) | last AL (1%) |
-|---|---|---:|---:|
-| 0 | round1/math | 0.235（随机初始） | 3.170 |
-| 1 | round1/code (code¹) | 0.910 | **1.999** |
-| 2 | round1/code (code²) | **1.975** | 2.283 |
-| 3 | round1/commonsense | 1.143 | 2.228 |
-| 4 | round1/finance | 1.258 | 1.504 |
-| 5 | round1/chat | (failed early) | — |
-
-**各 segment 段头/段尾 AL 数据**（Variant B `ablate_accumulate8_codetwice_seed42`）：
-
-| seg | name | first AL (1%) | last AL (1%) |
-|---|---|---:|---:|
-| 0 | round1/math | 0.075（随机初始） | 2.648 |
-| 1 | round1/code (code¹) | 1.143 | **1.620** |
-| 2 | round1/code (code²) | **1.593** | 1.863 |
-| 3 | round1/commonsense | 1.103 | 1.883 |
-| 4 | round1/finance | 1.317 | 1.640 |
-| 5 | round1/chat | 1.303 | 1.607 |
-
-![Fig 36: §5.8.4 工程消融 3-way 对比 — A 控制 / B accumulate=8 / C weight_decay=0.01。左：3 个 drops 都 < 0.03，与 cross-seed 噪声底 0.0018 比 1.0-3.1×；右：max(A/B/C) drop +0.0275 vs 跨域隔离 drop +0.388 = 14× 差距，直观排除 \"工程 artifact\" 假说](figures/engineering_ablation/3way_drop_comparison.png)
-
-### 5.8.5 §3 CL 理论锚定的写作要点
-
-§3.1 已经把三个 CL theory thread 落地：
-
-1. **Stability-Plasticity Dilemma (Grossberg 1987)** —— 把 18× isolation drop
-   解读为 S/P dilemma 在 spec-dec online setting 下的具象。
-2. **EWC-style Fisher-weighted forgetting (Kirkpatrick et al. 2017)** —— 预测
-   drop 大致随 g·T·η 线性增长，与 Fig 15 (g=0 vs g=4) 大致 18× 一致。
-3. **KD-flat-loss observation (Stanton et al. 2021)** —— EAGLE3 draft 在 target
-   model 监督下相当于 KD student，retain 90-93% 与 KD-induced robustness 一致。
-
-**写作格式**：§3 中放 3 段，~250 字。引用 block 加：
-[@Grossberg1987; @Kirkpatrick2017EWC; @Stanton2021KD; @Mirzadeh2020; @Doan2021NTKCL]。
-
-**不用闭式公式**：早期 draft 含 `Δ ≈ AL_max·(1 - exp(-α·η·T·g))` 玩具公式，full
-data 上 refit 后 α 为 0.13（Qwen）/ 0.33（Llama），与原先声称的 0.4-0.5 差别很大且
-α·η·T·g 不无量纲。已删除，§3.1 改为列举三条 qualitative 预测 + empirical 验证。
-
-### 5.8.6 §1 stress-test framing 与 production traffic 引用
-
-§1.2-1.3 已经处理：
-
-- 明确论文定位为 *measurement paper*，刻画 "online finetune 单调改进 draft" 的
-  失效模式，不是 method paper。
-- 引用 production traffic 证据：Together.ai Aurora 2025 announcement、OpenAI
-  2024 dev usage report、Anthropic Claude usage statistics、vLLM benchmarking
-  dashboards、Kubernetes LLM workload traces。
-- 框架化为 "我们用 Aurora online training mode 作为 stress case，故意 adversarial
-  到 production 都不会触发 forgetting 的程度，从而能在严格 controlled setting 下
-  把 forgetting 量化"。
-
-### 5.8.7 已 reject 的备选项
-
-下列工作经过 audit 后判定为 *不需要做*：
-
-- **Vanilla replay-buffer baseline 作为方法对比** —— REJECTED。本论文是 measurement
-  paper，没有方法可对比。
-- **seed=44 cross-replication** —— REJECTED。cross-target Llama 8B 已经覆盖随机
-  初始化与数据采样扰动两个维度，seed=44 信息增益接近零。
-- **OSD（第二个 spec-dec framework）复现** —— REJECTED。改为 §5.8.4 Aurora 内部
-  3-way 工程消融，更便宜、更直接 falsify reviewer 的 attack。
-- **Qwen3-1.7B scaling sanity** —— REJECTED。原计划是 §5.8.2 per-layer 失败后的
-  备选方案；per-layer 已成功，scaling sanity 不再需要。
-- **Llama 8B 上 per-layer Frobenius** —— REJECTED。cross-seed Qwen 已 nail 了
-  reproducibility（<1% delta），cross-target 不增加 artifact-defense 强度。
+![Fig 36: 工程消融 3-way 柱状对比。左：A=+0.022 / B=+0.028 / C=+0.024，全部在 cross-seed 噪声底 0.0018 的 1-3× 范围；右：max(A/B/C) drop +0.0275 vs 跨域 isolation drop +0.388 = 14× 差距](figures/engineering_ablation/3way_drop_comparison.png)
 
 ---
 
