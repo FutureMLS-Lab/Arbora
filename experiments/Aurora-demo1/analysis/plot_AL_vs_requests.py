@@ -214,33 +214,42 @@ def step_to_segment(step_ts, segs):
     return seg_idx
 
 
-def steps_to_cum_requests_ts(step_ts, segs, per_seg=PER_SEG_DEFAULT):
+def steps_to_cum_requests_ts(step_ts, segs, per_seg=PER_SEG_DEFAULT,
+                             seg_n_samples=None):
     """Convert each step's timestamp to cumulative requests served.
 
-    Per-segment, requests served grows linearly from `i*per_seg` at start_unix
-    to `(i+1)*per_seg` at end_unix. Steps falling in inter-segment gaps are
-    snapped to the nearest segment boundary; steps before the first or after
-    the last segment are clamped.
+    For each segment i with n_i requests (default per_seg, override via
+    seg_n_samples for non-uniform runs like Phase 8 replay), cum_req grows
+    linearly from cum_starts[i] at start_unix to cum_starts[i] + n_i at end_unix
+    where cum_starts[i] = sum(n_j for j<i). When seg_n_samples is None, falls
+    back to uniform per_seg behavior (Phase 6/7 paths unchanged byte-for-byte).
+    Steps falling in inter-segment gaps are snapped to the nearest segment
+    boundary; steps before the first or after the last segment are clamped.
     """
+    if seg_n_samples is None:
+        seg_n_samples = [per_seg] * len(segs)
+    cum_starts = [0]
+    for n in seg_n_samples:
+        cum_starts.append(cum_starts[-1] + int(n))
     cum_req = np.zeros(len(step_ts), dtype=float)
     seg_idx = step_to_segment(step_ts, segs)
     for i, (_, t0, t1) in enumerate(segs):
         in_seg = seg_idx == i
         if in_seg.any():
             frac = (step_ts[in_seg] - t0) / max(t1 - t0, 1)
-            cum_req[in_seg] = i * per_seg + np.clip(frac, 0, 1) * per_seg
+            cum_req[in_seg] = cum_starts[i] + np.clip(frac, 0, 1) * seg_n_samples[i]
     # Pre-first-segment: clamp to 0
     pre = step_ts < segs[0][1]
     cum_req[pre & (seg_idx == -1)] = 0
     # Post-last-segment (drain): clamp to total
     post = step_ts > segs[-1][2]
-    cum_req[post & (seg_idx == -1)] = len(segs) * per_seg
+    cum_req[post & (seg_idx == -1)] = cum_starts[-1]
     # Inter-segment gaps: snap to boundary between adjacent segs
     for i in range(len(segs) - 1):
         t1, t0_next = segs[i][2], segs[i + 1][1]
         if t0_next > t1:
             in_gap = (step_ts > t1) & (step_ts < t0_next) & (seg_idx == -1)
-            cum_req[in_gap] = (i + 1) * per_seg
+            cum_req[in_gap] = cum_starts[i + 1]
     return cum_req, seg_idx
 
 

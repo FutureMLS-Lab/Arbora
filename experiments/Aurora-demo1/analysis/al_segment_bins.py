@@ -136,20 +136,29 @@ def compute_bins(
     per_seg: int,
     bin_kind: str,
     bin_width: float,
+    seg_n_samples: list[int] | None = None,
 ) -> list[dict]:
     """Bin per-step AL within each segment, by either reqs (bin_width = N reqs)
     or percentile (bin_width = P% of per_seg). Returns one dict per non-empty bin.
+
+    When ``seg_n_samples`` is provided (Phase 8 replay slots: 240-2000 reqs,
+    not uniform per_seg=24K), pct binning uses each seg's actual n_samples so a
+    400-req replay slot gets ``bin_width_reqs = 4`` (1% of 400), not 240
+    (1% of 24K). Without seg_n_samples, falls back to global per_seg uniform
+    behavior (Phase 6/7 byte-compat).
     """
     rows: list[dict] = []
-    if bin_kind.startswith("pct"):
-        bin_width_reqs = per_seg * bin_width / 100.0  # P% → reqs
-    else:
-        bin_width_reqs = float(bin_width)
-    if bin_width_reqs <= 0:
-        return rows
-    n_bins_per_seg = max(int(np.ceil(per_seg / bin_width_reqs)), 1)
+    use_per_seg = seg_n_samples is not None and len(seg_n_samples) == n_segs
 
     for s in range(n_segs):
+        seg_reqs_total = int(seg_n_samples[s]) if use_per_seg else per_seg
+        if bin_kind.startswith("pct"):
+            bin_width_reqs = seg_reqs_total * bin_width / 100.0
+        else:
+            bin_width_reqs = float(bin_width)
+        if bin_width_reqs <= 0:
+            continue
+        n_bins_per_seg = max(int(np.ceil(seg_reqs_total / bin_width_reqs)), 1)
         in_seg = seg_idx == s
         if not in_seg.any():
             continue
@@ -163,9 +172,9 @@ def compute_bins(
                 continue
             vals = seg_acc[mask]
             req_lo = b * bin_width_reqs
-            req_hi = min((b + 1) * bin_width_reqs, per_seg)
-            pct_lo = req_lo / per_seg * 100.0
-            pct_hi = req_hi / per_seg * 100.0
+            req_hi = min((b + 1) * bin_width_reqs, seg_reqs_total)
+            pct_lo = req_lo / seg_reqs_total * 100.0
+            pct_hi = req_hi / seg_reqs_total * 100.0
             rows.append(
                 {
                     "seg_idx": s,
@@ -510,9 +519,15 @@ def main() -> int:
     if len(seg_n_samples) != len(segs):
         seg_n_samples = None  # type: ignore  # falls back to uniform inside plot_bins
 
-    cum_req, seg_idx = steps_to_cum_requests_ts(step_ts, segs, per_seg=per_seg)
-    # Within-segment reqs: subtract the segment offset.
-    within_reqs = cum_req - seg_idx.astype(float) * per_seg
+    cum_req, seg_idx = steps_to_cum_requests_ts(step_ts, segs, per_seg=per_seg,
+                                                 seg_n_samples=seg_n_samples)
+    # Within-segment reqs: subtract per-segment cumulative start (so 400-req
+    # replay slot at cum_starts=24000 has within_reqs ∈ [0, 400], not [0, 23999]).
+    if seg_n_samples is not None:
+        cum_starts = np.array([0] + list(np.cumsum(seg_n_samples)), dtype=float)
+        within_reqs = cum_req - np.where(seg_idx >= 0, cum_starts[np.clip(seg_idx, 0, None)], 0)
+    else:
+        within_reqs = cum_req - seg_idx.astype(float) * per_seg
     # Steps that fall outside any segment are dropped from binning.
     keep = seg_idx >= 0
     if not keep.any():
@@ -544,6 +559,7 @@ def main() -> int:
             per_seg=per_seg,
             bin_kind=pct_kind,
             bin_width=args.bin_pct,
+            seg_n_samples=seg_n_samples,
         )
         all_rows.extend(pct_rows)
         print(f"  pct bins ({pct_kind}): {len(pct_rows)} rows")
@@ -558,6 +574,7 @@ def main() -> int:
             per_seg=per_seg,
             bin_kind=reqs_kind,
             bin_width=args.bin_reqs,
+            seg_n_samples=seg_n_samples,
         )
         all_rows.extend(reqs_rows)
         print(f"  reqs bins ({reqs_kind}): {len(reqs_rows)} rows")
