@@ -3,7 +3,7 @@
 
 Focus: catastrophic forgetting at domain shifts.
 
-Key metric: end-of-segment acc_len (mean of last 10% trainer steps in each segment).
+Key metric: end-of-segment acc_len (mean of last 1000 reqs of each segment).
 This is more meaningful than per-segment mean: it captures "what the model knows
 AFTER training on this domain", not "what the model knew on average during it".
 
@@ -377,14 +377,8 @@ def fig2_per_segment_box(acc_lens, seg_ranges, fig_dir, shuffled=False):
         fontweight="bold",
         ha="center",
     )
-    ax.axhline(
-        y=1.0,
-        color="#c0392b",
-        linestyle="--",
-        alpha=0.6,
-        linewidth=1,
-        label="random init baseline (acc_len=1.0)",
-    )
+    # NOTE: trainer-convention floor=0 (no SGLang bonus token). Random init
+    # AL ≈ 0 collapses onto axis bottom, no separate baseline line drawn.
     ax.set_ylabel("acc_len")
     ax.set_title("Per-Segment acc_len Distribution: Domain Shifts Cause High Variance")
     ax.legend(loc="upper left")
@@ -447,7 +441,7 @@ def fig3_forgetting_comparison(end_al, fig_dir):
         ax_bar.set_xlabel("paired segment indices (R1 seg vs R2 seg at same position)")
     else:
         ax_bar.set_xticklabels(seg_names, fontsize=11)
-    ax_bar.set_ylabel("End-of-segment acc_len (last 10% of steps)")
+    ax_bar.set_ylabel("End-of-segment acc_len (last 1000 reqs)")
     if looks_shuffled:
         ax_bar.set_title("Same-position segment R1 vs R2  (shuffled mode: no domain meaning;\n"
                          "per-segment R2 should ≥ R1 because same uniform mix + more training)")
@@ -601,7 +595,7 @@ def write_summary(steps, acc_lens, seg_ranges, end_al, total_seconds, fig_dir):
         f.write(f"Wall time: {total_seconds/3600:.2f}h\n")
         f.write(f"Final 1000 steps mean acc_len: {acc_lens[-1000:].mean():.3f}\n")
         f.write(f"Peak smoothed acc_len: {smooth(acc_lens, 500).max():.3f}\n\n")
-        f.write("Per-segment END acc_len (mean of last 10% steps):\n")
+        f.write("Per-segment END acc_len (mean of last 1000 reqs):\n")
         for seg, e in zip(SEGMENTS, end_al):
             f.write(f"  {seg:25s}: {e:.3f}\n")
         f.write("\nForgetting analysis (R2 - R1 same-domain end-of-segment AL):\n")

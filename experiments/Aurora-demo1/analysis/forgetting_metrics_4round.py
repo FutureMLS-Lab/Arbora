@@ -114,6 +114,13 @@ def main() -> int:
         default=4,
         help="number of synthetic rounds to compute peak/end/return for",
     )
+    ap.add_argument(
+        "--subtract-bonus",
+        type=float,
+        default=1.0,
+        help="Subtract this from raw SGLang AL_mean to convert floor=1 → "
+        "trainer-convention floor=0 (default 1.0; pass 0 for already-converted CSVs)",
+    )
     args = ap.parse_args()
 
     timeline = load_csv(args.timeline_csv)
@@ -157,21 +164,22 @@ def main() -> int:
         seg_src[(r, dom)] = src
 
     # Group frozen-eval AL by (iter_name, eval_domain), averaging reps later.
+    # Subtract --subtract-bonus so script always operates in trainer floor=0.
     frozen_iter_eval: dict[tuple[str, str], list[float]] = defaultdict(list)
     for r in frozen:
         try:
-            al = float(r["AL_mean"])
+            al = float(r["AL_mean"]) - args.subtract_bonus
         except (TypeError, ValueError):
             continue
         frozen_iter_eval[(r["iter_name"], r["eval"])].append(al)
 
-    # Static baselines (optional).
+    # Static baselines (optional). Same subtract policy.
     baselines: dict[str, dict[str, float]] = defaultdict(dict)
     if args.baseline_static_csv and args.baseline_static_csv.exists():
         for r in load_csv(args.baseline_static_csv):
             ckpt = r.get("ckpt", "")
             try:
-                baselines[ckpt][r["eval"]] = float(r["AL_mean"])
+                baselines[ckpt][r["eval"]] = float(r["AL_mean"]) - args.subtract_bonus
             except (KeyError, ValueError):
                 pass
 

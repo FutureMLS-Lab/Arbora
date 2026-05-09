@@ -915,7 +915,7 @@ R1 末段 → R2 起段 各 domain AL drop（pct_1 binning）对比：
    - §5.7.1 Variant A — labeled production
    - §5.7.2 Variant B' — unlabeled production (1% reservoir)
    - §5.7.3 3-way comparison + Fig 28 per-domain bar plot
-3. Appendix A：Fig 28 (replay drop comparison) + Fig 29 (replay live-AL trajectory) + Fig 30 (replay frozen-eval) — 各 variant 一套 ✅ DONE
+3. Appendix A：Fig 28 (replay drop comparison) + Fig 29 (replay 3-way trajectory overlay) + Fig 30/31 (per-variant single-run trajectories) + Fig 32/33 (per-variant al_segment_bins) ✅ DONE
 4. AGENTS.md §0.1：update to "Phase 8 done" ✅ DONE
 5. 本地 ↔ 服务器双向同步 verify ✅ DONE
 6. 进入 paper 写作阶段（5/8 后）✅ STARTING（见 §12 final inventory）
@@ -1019,4 +1019,4 @@ paper Section 顺序的 figure 总表，详细 path + source + 状态：
 
 4. **Engineering artifact 反驳** (§5.8.4)：accumulate=8 +0.028, wd=0.01 +0.024, control +0.022 — 全部在 noise floor 上 1-3×；isolation effect 14-18× larger
 5. **Cross-seed reproducibility** (§5.8.2.cross-seed + Fig 15-bis)：seed42 vs seed43 attn_k <1% delta；4round drop_btw cross-seed std ~0.005
-6. **Per-layer mechanism** (Fig 30)：attn_k 0.16-0.19 (2× attn_q/v) + monotone decay 1.50→0.65 + cross-4-round consistent → 不是 stochastic noise
+6. **Per-layer mechanism** (Fig 34 + 34-bis)：late training attn_k 是位移最大层（avg 0.132，> attn_q 0.120 > attn_v 0.057）+ 11-组总位移 1.60→0.64 整体衰减 + cross-seed reproducible → mechanism level evidence

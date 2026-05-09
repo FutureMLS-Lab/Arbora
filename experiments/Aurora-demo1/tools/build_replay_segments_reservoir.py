@@ -10,16 +10,19 @@ this builder mimics what a real production system can actually do:
 - Reservoir-style sampling: at each replay slot, sample N reqs uniformly
   at random from the concatenation of all aurora_segments/round1/{seen domains}/
 
-Concretely each replay slot has fixed size N=1000 reqs and pulls from a
-progressively larger "seen so far" pool:
+By default each replay slot is sized at 1% of the cumulative-seen pool
+(`--size-ratio 0.01`, the production-realistic 1% reservoir setting we ship
+in `run_aurora_replay_reservoir.sh`). Concrete sizes:
 
-    replay_after_math : 1000 random reqs from math (24K)        — 100% math
-    replay_after_code : 1000 random reqs from math+code (48K)   — ~50/50
-    replay_after_cs   : 1000 random reqs from math+code+cs (72K) — ~33/33/33
-    replay_after_fin  : 1000 random reqs from 4-domain (96K)    — ~25 each
-    replay_after_chat : 1000 random reqs from 5-domain (120K)   — ~20 each
+    replay_after_math :  240 random reqs from math (24K)        — 100% math
+    replay_after_code :  480 random reqs from math+code (48K)   — ~50/50
+    replay_after_cs   :  720 random reqs from math+code+cs (72K) — ~33/33/33
+    replay_after_fin  :  960 random reqs from 4-domain (96K)    — ~25 each
+    replay_after_chat : 1200 random reqs from 5-domain (120K)   — ~20 each
 
-Total replay budget: 5 slots × 1000 reqs = 5K reqs (Variant A had 6K).
+Total replay budget under `--size-ratio 0.01`: 240+480+720+960+1200 = 3.6K
+reqs (Variant A stratified used 6K). The legacy `--slot-size` flag still
+supports a fixed per-slot count for ablation experiments.
 
 Why this is more production-realistic than Variant A:
 - A assumed access to per-domain held-out [48K:50K] buffers, which requires

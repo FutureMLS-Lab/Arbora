@@ -11,7 +11,7 @@ Positive = replay reduces forgetting drop. Phase 8 RQ3 mitigation result if
 any domain shows >= 30% reduction (paper §5.7 algorithmic mitigation claim).
 
 Inputs (al_segment_bins.csv from analysis/al_segment_bins.py):
-  - phase7_llama_sequential_seed42  (sequential baseline, no replay)
+  - sequential_seed42               (Qwen 4B sequential baseline, no replay)
   - phase8_replay_seed42            (Variant A: stratified per-domain held-out)
   - phase8_replay_reservoir_seed42  (Variant B': 1% reservoir cumulative)
 

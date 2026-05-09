@@ -27,7 +27,7 @@
   - **Phase 8 mitigation ✅**（Variant A stratified + B' reservoir，Outline §5.7）
   - **Reviewer roadmap §5.8 ✅**：per-layer attn_k cross-seed (Qwen) + 4-run throughput + engineering ablation 3-way (A/B/C all done) + §3 CL theory + §1 stress-test framing
   - **Final inventory** in `experiments/Aurora-demo1/README.md` §12
-- **当前 branch**：`claude/phase8-replay-mitigation` (HEAD ae5ca58 + this commit)
+- **当前 branch**：`claude/phase8-replay-mitigation`（HEAD 跟随最新 commit，避免在文档里手写 hash 而过期）
 - **Bug catalog**：10 个 bugs 全 fixed (原 9 + bug 10 RESUME ckpt-loss)，所有 server / SLURM / bash arith / port collision / RESUME 教训 入 §0.5.5–§0.5.10。**RESUME_FROM_TIMELINE 模式 DEPRECATED**：所有 partial run 必须 force_archive 重跑
 - **不要做**：动训练 pipeline 核心逻辑（`specforge/core/`、`scripts/train_eagle3.py`、`_run_aurora_core.sh`）——已冻结，cross-seed + cross-target reproducibility 都靠它们没改。**写作期不接受"顺便重构"**。
 

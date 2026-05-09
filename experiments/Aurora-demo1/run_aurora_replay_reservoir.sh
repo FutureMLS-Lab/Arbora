@@ -19,9 +19,11 @@
 #   - Variant B'-Reservoir: uniform random sample from concat-of-seen-segs
 #                          (NO domain labels needed → production-realistic)
 #
-# Each replay slot = 1000 reqs (fixed; A had 400/800/1200/1600/2000).
-# Total replay budget: 5K reqs (vs A's 6K). Slightly cheaper, much more
-# realistic for unlabeled-stream production.
+# Each replay slot is sized as 1% of the cumulative-seen pool (default
+# --size-ratio 0.01 in tools/build_replay_segments_reservoir.py):
+# 240 / 480 / 720 / 960 / 1200 reqs after math / code / cs / fin / chat.
+# Total replay budget: 3.6K reqs (vs Variant A's 6K). Slightly cheaper,
+# much more realistic for unlabeled-stream production.
 #
 # Direct comparison target: Phase 6 sequential 81622 (no replay) AND
 # Phase 8 Variant A 89372 (stratified replay) → 3-way mitigation paper §5.7

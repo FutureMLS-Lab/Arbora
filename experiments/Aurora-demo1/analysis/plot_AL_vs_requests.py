@@ -504,14 +504,8 @@ def main():
             i * per_seg / 1000, color="black", linestyle=":", alpha=0.30, linewidth=0.7
         )
 
-    ax.axhline(
-        y=1.0,
-        color="#c0392b",
-        linestyle="--",
-        alpha=0.4,
-        linewidth=1,
-        label="random init baseline (acc_len=1.0)",
-    )
+    # NOTE: trainer-convention floor=0 (no SGLang bonus token). Random init
+    # AL ≈ 0; a y=0 line would coincide with the axis bottom, so we omit it.
 
     ax.set_xlabel("Requests served by SGLang (K)")
     ax.set_ylabel("acc_len")

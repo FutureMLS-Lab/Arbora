@@ -314,8 +314,7 @@ def fig_3way_trajectory(run_specs, out_path):
                     ax.axvspan(x0, x1, alpha=0.13, color=color,
                                hatch="///", edgecolor="none", zorder=1)
 
-    ax.axhline(y=1.0, color="#888", linestyle=":",
-               alpha=0.7, linewidth=1, label="random init baseline (acc_len=1.0)")
+    # NOTE: trainer-convention floor=0; random init AL ≈ 0 (axis bottom).
     ax.set_xlim(0, 1)
     ymax = 4.2
     ax.set_ylim(0.3, ymax)

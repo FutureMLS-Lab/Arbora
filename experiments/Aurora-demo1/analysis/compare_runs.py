@@ -289,7 +289,7 @@ def fig_endAL_grouped(runs, out):
     )
     ax.set_xticks(x)
     ax.set_xticklabels([s.replace("/", "\n") for s in SEGMENTS], fontsize=9)
-    ax.set_ylabel("End-of-segment acc_len (last 10% steps)")
+    ax.set_ylabel("End-of-segment acc_len (last 1000 reqs)")
     ax.set_title("End-of-Segment acc_len Across Runs (n=10 segments per run)")
     ax.legend(loc="upper right")
     plt.savefig(out / "01_endAL_per_segment_grouped.png")
@@ -470,14 +470,8 @@ def fig_trajectories_with_shading(runs, out):
             color=DOMAIN_SHADE_COLORS[domain],
         )
 
-    ax.axhline(
-        y=1.0,
-        color="#888888",
-        linestyle=":",
-        alpha=0.6,
-        linewidth=1,
-        label="random init baseline (acc_len=1.0)",
-    )
+    # NOTE: trainer-convention floor=0 (no SGLang bonus token). Random init
+    # AL ≈ 0; we don't draw a separate baseline line.
 
     ax.set_xlim(0, 1)
     ax.set_ylim(0.5, ymax)
