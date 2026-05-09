@@ -341,6 +341,28 @@ def plot_bins(
             markeredgewidth=1.0,
             zorder=5,
         )
+        # First-bin (start) ^ marker + last-bin (end) v marker per segment.
+        # These are the values used in cross-segment drop tables (e.g. §4.4
+        # codetwice 5-transition table, §4.5 4round cross-round drops).
+        if len(xs_mid) >= 1:
+            x_start, y_start = float(xs_mid[0]), float(ys_mid[0])
+            ax.plot(x_start, y_start, "^", color="#1a73e8", markersize=8,
+                    markerfacecolor="white", markeredgewidth=1.4, zorder=11)
+            ax.annotate(
+                f"start {y_start:.2f}", (x_start, y_start),
+                textcoords="offset points", xytext=(0, -14),
+                ha="center", fontsize=7.5, color="#1a73e8",
+                fontweight="bold", zorder=12,
+            )
+        if len(xs_mid) >= 2:
+            x_end, y_end = float(xs_mid[-1]), float(ys_mid[-1])
+            ax.plot(x_end, y_end, "v", color="black", markersize=8,
+                    markerfacecolor="white", markeredgewidth=1.4, zorder=11)
+            ax.annotate(
+                f"end {y_end:.2f}", (x_end, y_end),
+                textcoords="offset points", xytext=(0, 10),
+                ha="center", fontsize=7.5, fontweight="bold", zorder=12,
+            )
 
     # --- Domain labels at top of each band; show occurrence index when a
     #     domain repeats (codetwice has 2× code; 4round_codereuse has 4×
