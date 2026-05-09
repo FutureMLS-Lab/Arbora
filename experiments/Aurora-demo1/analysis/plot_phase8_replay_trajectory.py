@@ -28,7 +28,7 @@ Usage:
       --out-dir experiments/Aurora-demo1/figures/phase8_replay_seed42
 
   python plot_phase8_replay_trajectory.py --three-way \
-      --runs phase7_llama_sequential_seed42 phase8_replay_seed42 phase8_replay_reservoir_seed42 \
+      --runs sequential_seed42 phase8_replay_seed42 phase8_replay_reservoir_seed42 \
       --out experiments/Aurora-demo1/figures/comparison_phase8/02_trajectory_3way.png
 """
 from __future__ import annotations
@@ -361,7 +361,7 @@ def main():
         fig_single_run_trajectory(acc, segs, ranges, args.out)
     else:
         run_specs = [
-            ("Sequential baseline (Phase 7 Llama)", "#7f8c8d", "phase7_llama_sequential_seed42"),
+            ("Sequential baseline (Qwen 4B, Phase 6)", "#7f8c8d", "sequential_seed42"),
             ("Variant A: stratified per-domain", "#1f77b4", "phase8_replay_seed42"),
             ("Variant B': 1% reservoir cumulative", "#2ca02c", "phase8_replay_reservoir_seed42"),
         ]
