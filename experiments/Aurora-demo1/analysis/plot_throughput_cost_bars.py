@@ -65,9 +65,9 @@ def main():
     ax_r.grid(axis="y", alpha=0.3, linestyle=":")
 
     fig.suptitle(
-        "Forgetting → throughput cost: 4round (g=4) drives 16-35% loss; codetwice (g=0) caps at <17%\n"
-        "Llama 8B 比 Qwen 4B 在所有 cell 上 cost 更高（'大模型记得多但忘得也多' 在 throughput 上同向）",
-        fontsize=13, y=1.02,
+        "Forgetting -> throughput cost: 4round (g=4 isolation) drives 16-35% loss; "
+        "codetwice (g=0) caps at <17%. Llama 8B cost >= Qwen 4B in every cell.",
+        fontsize=12.5, y=1.02,
     )
     plt.tight_layout()
     out = Path("experiments/Aurora-demo1/figures/throughput_analysis/cost_bars_4target_2shape.png")
