@@ -1,19 +1,26 @@
 """Aggregate per-cell bench results into one CSV for §6 MoS analysis.
 
-Reads bench_eagle3.py output JSONs from
-    <results-root>/<domain>__round{1,2}__rep{1,2}/*/event_log.json
-and produces:
-    <results-root>/aggregate.csv  with one row per (domain, round, rep) cell:
-        variant, domain, round, rep, n_reqs, mean_AL, mean_tok_per_s
+Reads bench_eagle3.py output JSON from
+    <results-root>/<domain>__round{1,2}__rep{1,2}/<name>_results_<timestamp>.jsonl
+(file naming verified vs benchmarks/bench_eagle3.py:267-272 — bench_eagle3
+writes <name>_results_<timestamp>.jsonl, NOT event_log.json).
 
-Plus prints a console summary:
-    per-domain mean AL averaged across rounds × reps
-    overall 240K mean AL (5 domain × 48K each)
+Schema (top level dict, with bench_name as the metrics key):
+    {
+      "model": "...",
+      "<bench_name>": [
+        {"batch_size": 1, "steps": 5, ..., "metrics": [
+            {"latency": ..., "output_throughput": ...,
+             "accept_length": <SGLang floor=1, includes bonus token>}
+        ]}
+      ]
+    }
 
-`mean_AL` is in trainer convention (floor=0). bench_eagle3.py emits a metric
-called `accept_length` which is the SGLang convention (floor=1, includes
-bonus token); we subtract 1.0 to align with the rest of the paper. Output
-column `mean_AL` is post-subtraction (floor=0).
+Subtracts 1.0 from accept_length to align with trainer floor=0 convention
+used elsewhere in the paper.
+
+Output: <results-root>/aggregate.csv  (one row per cell)
+        + console summary (per-domain mean AL + 240K weighted overall mean).
 """
 
 from __future__ import annotations
@@ -30,34 +37,41 @@ ROUNDS = ("round1", "round2")
 REPS = (1, 2)
 
 
-def find_event_log(cell_dir: Path) -> Path | None:
-    """bench_eagle3.py writes event_log.json in a subdir named by --name; pick
-    the most recent one if multiple."""
-    candidates = sorted(cell_dir.rglob("event_log.json"))
+def find_results_jsonl(cell_dir: Path) -> Path | None:
+    """Latest *_results_*.jsonl under cell_dir (bench_eagle3 may write multiple
+    if rerun; pick newest by mtime)."""
+    candidates = sorted(cell_dir.rglob("*_results_*.jsonl"),
+                        key=lambda p: p.stat().st_mtime)
     return candidates[-1] if candidates else None
 
 
-def parse_event_log(path: Path) -> tuple[float, float, int]:
-    """Return (mean_AL_floor0, mean_tok_per_s, n_reqs) from event_log.json."""
-    data = json.loads(path.read_text())
-    metrics = data.get("metrics") or data.get("per_request") or []
-    if isinstance(metrics, dict):
-        metrics = list(metrics.values())
-    accept_lens = []
-    tps = []
-    for m in metrics:
-        # Multiple field names depending on SGLang version
-        a = m.get("accept_length") or m.get("acc_len") or m.get("speculative_accept_length")
-        t = m.get("output_throughput") or m.get("tok_per_s") or m.get("tokens_per_second")
-        if a is not None:
-            accept_lens.append(float(a))
-        if t is not None:
-            tps.append(float(t))
+def parse_results_jsonl(path: Path) -> tuple[float, float, int]:
+    """Return (mean_AL_floor0, mean_tok_per_s, num_samples) from
+    <name>_results_<timestamp>.jsonl. The JSON is a single dict (not jsonl);
+    despite the .jsonl extension, bench_eagle3 dumps it via json.dump."""
+    text = path.read_text()
+    data = json.loads(text)
+    accept_lens: list[float] = []
+    tps: list[float] = []
+    num_samples = 0
+    for k, v in data.items():
+        if k == "model" or not isinstance(v, list):
+            continue
+        for entry in v:
+            if not isinstance(entry, dict):
+                continue
+            num_samples = max(num_samples, int(entry.get("num_samples", 0) or 0))
+            for m in entry.get("metrics", []) or []:
+                a = m.get("accept_length")
+                t = m.get("output_throughput")
+                if a is not None:
+                    accept_lens.append(float(a))
+                if t is not None:
+                    tps.append(float(t))
     if not accept_lens:
-        return float("nan"), float("nan"), 0
-    # subtract bonus token to align with trainer floor=0 convention
-    al0 = mean(accept_lens) - 1.0
-    return al0, (mean(tps) if tps else float("nan")), len(accept_lens)
+        return float("nan"), float("nan"), num_samples
+    al0 = mean(accept_lens) - 1.0  # SGLang floor=1 → trainer floor=0
+    return al0, (mean(tps) if tps else float("nan")), num_samples
 
 
 def main() -> int:
@@ -77,11 +91,11 @@ def main() -> int:
                 if not cell_dir.exists():
                     print(f"[warn] missing cell dir {cell_dir}")
                     continue
-                ev = find_event_log(cell_dir)
-                if ev is None:
-                    print(f"[warn] no event_log.json under {cell_dir}")
+                jsn = find_results_jsonl(cell_dir)
+                if jsn is None:
+                    print(f"[warn] no *_results_*.jsonl under {cell_dir}")
                     continue
-                al, tps, n = parse_event_log(ev)
+                al, tps, n = parse_results_jsonl(jsn)
                 rows.append({
                     "variant": args.variant,
                     "domain": d,
@@ -90,12 +104,14 @@ def main() -> int:
                     "n_reqs": n,
                     "mean_AL": al,
                     "mean_tok_per_s": tps,
+                    "source_file": jsn.name,
                 })
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with args.out.open("w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=[
-            "variant", "domain", "round", "rep", "n_reqs", "mean_AL", "mean_tok_per_s"
+            "variant", "domain", "round", "rep", "n_reqs", "mean_AL",
+            "mean_tok_per_s", "source_file",
         ])
         w.writeheader()
         for r in rows:
@@ -115,7 +131,8 @@ def main() -> int:
         weighted_sum += r["mean_AL"] * r["n_reqs"]
     for d in DOMAINS:
         if d in by_domain:
-            print(f"  {d:>12}  mean_AL = {mean(by_domain[d]):.3f}  (n={len(by_domain[d])} cells)")
+            print(f"  {d:>12}  mean_AL = {mean(by_domain[d]):.3f}  "
+                  f"(n={len(by_domain[d])} cells)")
     if total_n > 0:
         print(f"\nweighted mean_AL across all 240K reqs (4 cell × 5 domain): "
               f"{weighted_sum / total_n:.3f}")

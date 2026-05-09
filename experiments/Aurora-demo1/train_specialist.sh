@@ -6,6 +6,9 @@
 #SBATCH --gres=gpu:8
 #SBATCH --cpus-per-task=192
 #SBATCH --mem=1900G
+# 8h fits all 5 domain specialists (each ~2-2.5h on 8 H200, 3 epoch).
+# b2_mix (~115K reqs) needs ~10-12h — override at submission time:
+#   sbatch --time=14:00:00 experiments/Aurora-demo1/train_specialist.sh b2_mix
 #SBATCH --time=8:00:00
 #SBATCH --output=experiments/Aurora-demo1/logs/mos_train_%x_%j.log
 #SBATCH --error=experiments/Aurora-demo1/logs/mos_train_%x_%j.log
@@ -119,7 +122,7 @@ torchrun --standalone --nproc_per_node 8 scripts/train_eagle3.py \
     --dataloader-num-workers 4 \
     --dist-timeout 60 \
     --log-interval 50 \
-    --save-interval 2000 \
+    --save-interval 5000 \
     --seed 42 \
     --report-to tensorboard
 

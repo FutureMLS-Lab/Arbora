@@ -136,8 +136,7 @@ bench_one() {
         --port $((31000 + gpu)) \
         --tp-size 1 \
         --config-list "1,5,1,6" \
-        --custom-prompts "$prompt_file" \
-        --custom-prompts-key conversations \
+        --benchmark-list "customjsonl:${n}:${prompt_file}" \
         --output-dir "$out_dir" \
         --name "${VARIANT}__${d}__${round}__rep${rep}" \
         > "$EXP_DIR/logs/mos_bench_${VARIANT}_${d}_${round}_rep${rep}_gpu${gpu}.log" 2>&1 \
