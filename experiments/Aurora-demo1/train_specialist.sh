@@ -4,7 +4,6 @@
 #SBATCH --partition=h200
 #SBATCH --nodes=1
 #SBATCH --gres=gpu:8
-#SBATCH --nodelist=gpuh2002
 #SBATCH --cpus-per-task=72
 #SBATCH --mem=1200G
 # 8h fits all 5 domain specialists (each ~2-2.5h on 8 H200, 3 epoch).
