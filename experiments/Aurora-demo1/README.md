@@ -549,7 +549,7 @@ Phase 8**（同 logic 但只控制 isolation gap 这一个变量）。
 | 维度 | 结论 |
 |---|---|
 | **跨 target 主结论** | **Llama isolation 4round drop +0.893 vs Qwen +0.388；codetwice→4round abs Δ 0.925 vs Qwen 0.366 = 2.5× absolute** (Fig 15-Llama) — domain-shift forgetting 在大 target 上**更显著**，不是 Qwen-specific artifact |
-| Sequential RQ1 | 5/5 domain RETAINED+IMPROVED 在两个 target 上，跨 target 一致；Llama R2-R1 +0.345 vs Qwen +0.262 |
+| Sequential RQ1 | 5/5 domain RETAINED+IMPROVED 在两个 target 上，跨 target 一致；Llama R2-R1 +0.324 vs Qwen +0.234（last-1k-reqs 窗口，与 §5.4.3 统一）|
 | Codetwice RQ2 | Llama code anchor peak +0.46（vs Qwen），段间衰减 2× Qwen |
 | 4round saturation | code anchor R1→R4 累积 +0.58（Qwen +0.56），跨 target 几乎一致 |
 | 4round 训练 | **20/20 segs full re-run**（job 90438 force_archive 14h06m，121 ckpts；最初 86046 partial 18/20 因 SGLang race + bug-10 RESUME 失败已 force_archive 替换）|
@@ -641,15 +641,17 @@ Qwen replay 246K reqs ≈ Phase 6 sequential 9.58h × 1.025 = **~10h on Qwen**�
 
 | Domain | Qwen Phase 6 R1 | R2 | Δ | Llama Phase 7 R1 | R2 | Δ |
 |---|---:|---:|---:|---:|---:|---:|
-| math | 3.088 | 3.505 | +0.417 | 2.860 | 3.454 | **+0.594** |
-| code | 1.958 | 2.247 | +0.289 | 2.752 | 3.109 | **+0.357** |
-| commonsense | 2.135 | 2.391 | +0.256 | 1.778 | 2.082 | **+0.304** |
-| finance | 1.737 | 1.937 | +0.200 | 1.786 | 2.056 | **+0.270** |
-| chat | 1.738 | 1.884 | +0.145 | 1.843 | 2.044 | **+0.201** |
-| **Mean** | 2.131 | 2.393 | **+0.262** | 2.204 | 2.549 | **+0.345** |
+| math | 3.112 | 3.514 | +0.402 | 2.940 | 3.492 | **+0.552** |
+| code | 2.010 | 2.271 | +0.261 | 2.809 | 3.111 | **+0.302** |
+| commonsense | 2.174 | 2.393 | +0.219 | 1.782 | 2.122 | **+0.340** |
+| finance | 1.776 | 1.954 | +0.178 | 1.802 | 2.087 | **+0.285** |
+| chat | 1.766 | 1.879 | +0.113 | 1.878 | 2.021 | **+0.143** |
+| **Mean** | 2.168 | 2.402 | **+0.234** | 2.242 | 2.567 | **+0.324** |
+
+> Window: last 1000 reqs of each segment（与 §5.4.3 W=1000 reqs / reqs_1000 binning 统一）
 
 - 5/5 domain 全 RETAINED+IMPROVED 在两 target 上 → **RQ1 跨 target 一致**
-- Llama R2-R1 +0.345 vs Qwen +0.262，code R1 末段 ceiling +40%
+- Llama R2-R1 +0.324 vs Qwen +0.234，code R1 末段 ceiling +40%
 
 #### §10.4.2 Codetwice — frozen-eval AL (cleanly recovered from §10.5 bug 6)
 

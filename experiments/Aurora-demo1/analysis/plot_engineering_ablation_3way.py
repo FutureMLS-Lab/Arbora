@@ -103,7 +103,7 @@ def main():
     ax2.set_xticklabels(["跨域 isolation\n(g=4 non-code segs)",
                          "工程消融\nmax(A/B/C)"], fontsize=10)
     ax2.set_ylabel("AL drop", fontsize=11)
-    ax2.set_title("跨域隔离 drop ≫ 工程消融 drop\n→ 排除 \"工程 artifact\" reviewer 攻击",
+    ax2.set_title("跨域隔离 drop ≫ 工程消融 drop\n→ 排除 \"工程 artifact\" reviewer 假说",
                   fontsize=12)
     ax2.set_ylim(0, 0.45)
     ax2.grid(axis="y", alpha=0.3)

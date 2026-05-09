@@ -150,25 +150,30 @@ behavioral drift. Our retention numbers (90-93% on codetwice across 6 segs;
 catastrophically forgetting (which untargeted CL of randomly-initialized
 classifiers would show — drop ~50% per cross-task transition).
 
-**Toy model (intuitive, not derived)**: combining the three threads gives
-a single-equation prediction for ΔAL drop:
+**Qualitative predictions from CL theory** (we do NOT propose a closed-form
+fit — saturating-curve fits to our two data points (g=0 codetwice, g=4
+4round) are over-determined; we only validate the QUALITATIVE shape):
 
-```
-Δ_forget(g, T, η, α)  ≈  AL_max · (1 - exp(-α · η · T · g))
-```
+- **drop monotonic in isolation gap g**: codetwice (g=0) Δ ≈ 0 / +0.022 vs
+  4round (g=4 non-code segs) Δ +0.388 (Qwen) / +0.893 (Llama). Direction
+  matches Stability-Plasticity / Fisher-weighted forgetting prediction.
+- **saturating recall across re-exposures**: 4round R1→R2 Qwen +0.39, R2→R3
+  +0.41, R3→R4 +0.36（Llama: +0.893 / +0.594 / +0.388, monotone衰减）。
+  Each round restores some Fisher mass on the self-domain subspace, so
+  next-round drop is smaller. Cross-target consistency (both Qwen Llama
+  show R3→R4 ≤ R2→R3 ≤ R1→R2 in code anchor) supports this reading.
+- **non-zero asymptotic floor**: total per-seg Frobenius movement decays
+  1.50 → 0.65 across 20 segs but doesn't approach 0 (§5.8.2); domain
+  shift continues to drive ongoing weight adaptation, consistent with
+  EWC's "ongoing penalty + new gradient" balance, not classical
+  catastrophic-forgetting all-or-nothing.
 
-where:
-- `g` = isolation gap (number of non-self segments before re-entry)
-- `T` = inter-segment training steps (~per_seg / batch_size)
-- `η` = trainer learning rate (1e-4 in our setup)
-- `α` = projection of inter-segment gradient onto self-domain task subspace
-  (∈ [0, 1]; α ≈ 0.4-0.5 from our 4round R3→R4 saturating drop ~0.4)
-- `AL_max` = pre-isolation peak AL on the self domain
-
-Linear-regime predictions match Fig 15: drop ∝ g (codetwice 0 vs 4round
-0.4); 4-round increments-halving (§5.4.3) is the integral of this across
-re-exposures. We do NOT derive this analytically — it serves only to
-anchor the empirical trends in established CL theory.
+Earlier drafts of this Outline contained an exponential-decay toy formula
+`Δ ≈ AL_max·(1 - exp(-α·η·T·g))`. We removed it after refit on full data:
+α derived from Qwen 4round R1→R2 gave ~0.13 vs claimed 0.4-0.5, and the
+formula has dimension issues (α·η·T·g doesn't form a dimensionless arg
+without absorbing rate-constant fitting). The qualitative bullets above
+are what the empirical evidence actually supports.
 
 **Per-layer movement analysis** (§5.8.2, Fig 30): EWC predicts that
 forgetting concentrates in layers with high Fisher mass on the prior task.
@@ -305,12 +310,15 @@ AL 突降（forgetting）+ 段内迅速回升（learning）+ R2 普遍超 R1 同
 
 | metric | seed=42 | seed=43 | Δ |
 |---|---:|---:|---:|
-| Mean R1 end AL | 2.131 | 2.131 | 0.000 |
-| Mean R2 end AL | 2.400 | 2.393 | −0.007 |
-| **Mean R2 − R1** | **+0.262** | **+0.262** | **0.000** ✓ |
+| Mean R1 end AL | 2.168 | 2.169 | +0.001 |
+| Mean R2 end AL | 2.402 | 2.397 | −0.005 |
+| **Mean R2 − R1** | **+0.234** | **+0.228** | **−0.006** ✓ |
 
-5/5 domain 都 RETAINED+IMPROVED，per-domain Δ 跨 seed 差 ≤ 0.04（math R1
-3.088/3.073，R2 3.505/3.504）→ Phase 3 sequential 主结论 cross-seed **完美一致**。
+> Window = **last 1000 reqs of each segment** (≈ 4.17% of 24K-req segment),
+> 与 §5.4.3 W=1000 reqs 窗口 / al_segment_bins 的 reqs_1000 binning 统一。
+
+5/5 domain 都 RETAINED+IMPROVED，per-domain Δ 跨 seed 差 ≤ 0.03（math R1
+3.112/3.132，R2 3.514/3.504）→ Phase 3 sequential 主结论 cross-seed **完美一致**。
 
 **Fig 3-bis** — sequential seed=43 live AL trajectory（与 Fig 3 同一坐标系）。
 
@@ -322,13 +330,15 @@ AL 突降（forgetting）+ 段内迅速回升（learning）+ R2 普遍超 R1 同
 
 | metric | seed=42 | seed=43 | Δ |
 |---|---:|---:|---:|
-| Mean R1 end AL | 1.912 | 1.910 | −0.002 |
-| Mean R2 end AL | 2.244 | 2.243 | −0.001 |
-| **Mean R2 − R1** | **+0.332** | **+0.332** | **0.000** ✓ |
+| Mean R1 end AL | 1.928 | 1.925 | −0.003 |
+| Mean R2 end AL | 2.248 | 2.248 | 0.000 |
+| **Mean R2 − R1** | **+0.319** | **+0.323** | **+0.004** ✓ |
 
-Per-domain ΔR2−R1 跨 seed 差 ≤ 0.01（cs/fin/chat 三 domain 几乎完全一致）：
-math 0.664/0.659（Δ −0.005），code 0.381/0.387（+0.006），cs 0.251/0.249（−0.002），
-fin 0.205/0.205（0），chat 0.159/0.160（+0.001）。**Shuffled 主结论 cross-seed
+> Window = **last 1000 reqs**（与 §5.2.1 / 5.4.3 统一）。
+
+Per-domain ΔR2−R1 跨 seed 差 ≤ 0.014（cs/fin/chat 三 domain 几乎完全一致）：
+math 0.560/0.569（Δ +0.009），code 0.348/0.350（+0.002），cs 0.280/0.271（−0.009），
+fin 0.219/0.225（+0.006），chat 0.190/0.201（+0.011）。**Shuffled 主结论 cross-seed
 reproducible，与 §5.2.1 sequential cross-seed 同等稳健**。
 
 Fig 6/7（sequential vs shuffled overlay + ΔR2−R1 配对柱）已用 4-run 数据重新生成
@@ -686,20 +696,21 @@ bench wave 仍是 86046 partial 数据（112/120 ckpts），重跑 bench wave �
 
 #### 5.6.1 Sequential — RQ1 retention/forgetting reproduces
 
-> **Source**: `figures/phase7_llama_sequential_seed42/summary.txt` (plot_phase3_results.py); Phase 6 baseline `figures/sequential_seed43/summary.txt`
+> **Source**: `figures/phase7_llama_sequential_seed42/summary.txt` (plot_phase3_results.py); Phase 6 baseline `figures/sequential_seed42/summary.txt`
+> **Window**: last 1000 reqs of each segment（与 §5.4.3 / al_segment_bins reqs_1000 binning 统一）
 
 | domain | Qwen R1 | Qwen R2 | Δ | Llama R1 | Llama R2 | Δ |
 |---|---:|---:|---:|---:|---:|---:|
-| math | 3.088 | 3.505 | +0.417 | 2.860 | 3.454 | **+0.594** |
-| code | 1.958 | 2.247 | +0.289 | 2.752 | 3.109 | **+0.357** |
-| commonsense | 2.135 | 2.391 | +0.256 | 1.778 | 2.082 | **+0.304** |
-| finance | 1.737 | 1.937 | +0.200 | 1.786 | 2.056 | **+0.270** |
-| chat | 1.738 | 1.884 | +0.145 | 1.843 | 2.044 | **+0.201** |
-| **mean** | 2.131 | 2.393 | **+0.262** | 2.204 | 2.549 | **+0.345** |
+| math | 3.112 | 3.514 | +0.402 | 2.940 | 3.492 | **+0.552** |
+| code | 2.010 | 2.271 | +0.261 | 2.809 | 3.111 | **+0.302** |
+| commonsense | 2.174 | 2.393 | +0.219 | 1.782 | 2.122 | **+0.340** |
+| finance | 1.776 | 1.954 | +0.178 | 1.802 | 2.087 | **+0.285** |
+| chat | 1.766 | 1.879 | +0.113 | 1.878 | 2.021 | **+0.143** |
+| **mean** | 2.168 | 2.402 | **+0.234** | 2.242 | 2.567 | **+0.324** |
 
 - 5/5 domain 全部 RETAINED+IMPROVED 在两个 target 上 → **RQ1 跨 target 一致**
-- Llama mean R2-R1 改善 +0.345 vs Qwen +0.262，Llama R2 末段 ceiling 高于 Qwen
-- code R1 末段 Llama 2.75 vs Qwen 1.96 (+0.79)：大模型 spec dec ceiling 显著高
+- Llama mean R2-R1 改善 +0.324 vs Qwen +0.234，Llama R2 末段 ceiling 高于 Qwen
+- code R1 末段 Llama 2.81 vs Qwen 2.01 (+0.80)：大模型 spec dec ceiling 显著高
 
 ![Fig 23-Llama: sequential R1 vs R2 forgetting (Llama)](figures/phase7_llama_sequential_seed42/03_forgetting_R1_vs_R2.png)
 
@@ -951,7 +962,7 @@ ranked by accept-probability lift (= GPU-time cost vs paper accept ROI):
 | **1** | **Per-layer forgetting analysis** (NEW) | 3-5 days | +++ | **✅ DELIVERED** (§5.8.2): attn_k dominance + monotone convergence + 1.50→0.65 trend |
 | **2** | **Wall-clock / tokens-per-sec table** (NEW) | 2-3 days | ++ | **✅ DELIVERED** (§5.8.3): Qwen 4B 19-47% / Llama 8B up to 61% throughput cost |
 | **3** | **Aurora engineering ablation** (per-step / 8-step accumulate / +L2 reg) | 1 week GPU | ++ | **✅ DELIVERED** (§5.8.4): A control +0.022 / B accumulate=8 +0.028 / C wd=0.01 +0.024，均 <noise floor 上 3.1× → 工程 hyperparams 不能解释 18× isolation effect |
-| **4** | **§3 CL theory anchoring** (Mirzadeh / Doan + Level-2 toy model) | 1-2 days | + | **✅ DELIVERED** (§3.1): Grossberg 1987 / EWC / KD-flat-loss + toy formula |
+| **4** | **§3 CL theory anchoring** (Mirzadeh / Doan + qualitative predictions, no closed-form fit) | 1-2 days | + | **✅ DELIVERED** (§3.1): Grossberg 1987 / EWC / KD-flat-loss + 3 qualitative predictions（drop monotone in g、saturating recall、non-zero asymptotic floor）。原 toy formula 数据验证不符已移除 |
 | **5** | **§1 stress-test framing + production traffic citation** | 0.5-1 day | + | **✅ DELIVERED** (§1.1, §1.2): contributions framed as measurement-paper triple |
 | **6** | **Qwen3-1.7B scaling sanity** (alternative to per-layer if budget tight) | 1-2 weeks GPU | + | ⏸ unused (per-layer succeeded, this is no longer needed) |
 
@@ -1301,24 +1312,12 @@ reviewer doesn't claim the paper is "atheoretical".
    flat in the relevant subspace. Frame our retain 90-93% as KD-induced
    robustness.
 
-**Plus Level-2 toy model** (no derivation, just intuition):
-```
-Δ_forget(g, T, η, α) ≈ 1 - exp(-α · η · T · g)
-where:
-  g = isolation gap (number of non-self segments)
-  T = inter-segment training steps
-  η = learning rate
-  α = projection of inter-segment gradients onto self-domain task subspace
-```
-
-This explains:
-- Linear regime (small g·η·T): drop ∝ g · T · η  → matches Fig 15 monotone
-- Saturation regime (large g·η·T): drop → 1 (full forgetting) — but our 4round
-  R3→R4 drops show saturation toward 0.4-0.5, suggesting α ≈ 0.4-0.5 (not
-  full overlap of gradient with task subspace)
-- 4-round repeat dynamics (§5.4.3 saturating start curve) is reverse direction:
-  every cycle of g segments adds gain × (1 - exp(-...)) which halves per round
-  → saturation matches "increments halving" observation
+**No closed-form toy model**: an earlier draft of this Outline included
+`Δ_forget ≈ AL_max·(1 - exp(-α·η·T·g))` as a Level-2 intuition. Refitting
+α on the full data showed it gave ~0.13 not the claimed 0.4-0.5, and the
+formula has dimension issues. We removed it; §3 instead anchors qualitative
+predictions (drop monotone in g, saturating recall, non-zero asymptotic
+floor) to the three threads above.
 
 **Writing format**: 3 paragraphs in §3, ~250 words. Add 1 cite block: [@Grossberg1987;@Kirkpatrick2017EWC;@Stanton2021KD;@Mirzadeh2020;@Doan2021NTKCL].
 
