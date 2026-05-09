@@ -1024,7 +1024,9 @@ to EWC but layer-targeted) could be a cheap mitigation — measurable with
 
 **Paper figure**: Fig 30 — per-layer movement heatmap (20 segs × 11 layer
 groups). The 1.50→0.65 monotone decrease + persistent attn_k dominance
-across 4 rounds is the **anatomy of forgetting** story.
+across 4 rounds is 论文 **anatomy of forgetting** 的核心证据图。
+
+![Fig 30: per-layer Frobenius movement heatmap (Qwen seed=42, 20 segs × 11 layer groups)](figures/phase6_4round_codereuse_seed42/per_layer_forgetting_heatmap.png)
 
 **Outputs**:
 - CSV: `figures/phase6_4round_codereuse_seed42/per_layer_forgetting.csv` (220 rows)
@@ -1047,6 +1049,8 @@ under random init + data sampling perturbation with cross-seed delta <1%.
 The "K-projection is the most plastic part of the speculator" finding is
 a robust property of the EAGLE3-on-Qwen architecture under non-stationary
 training, not a stochastic accident.
+
+![Fig 30-bis: per-layer Frobenius movement heatmap, Qwen seed=43 (cross-seed validation, structure identical to seed=42)](figures/phase6_4round_codereuse_seed43/per_layer_forgetting_heatmap.png)
 
 **Outputs**:
 - CSV: `figures/phase6_4round_codereuse_seed43/per_layer_forgetting.csv` (220 rows)
@@ -1172,6 +1176,8 @@ linear AL→tok/s relationship is robust per-domain across runs.)
 - PNG: `figures/throughput_analysis/throughput_vs_AL_per_domain.png`
   (5-line regression scatter, beautifully linear)
 
+![Fig 31: throughput vs AL per-domain regression (n≈610 cells/domain across 4 runs Qwen+Llama)](figures/throughput_analysis/throughput_vs_AL_per_domain.png)
+
 ### 5.8.4 Aurora engineering ablation — Variant B DELIVERED 2026-05-08, C deferred
 
 **Hypothesis**: forgetting magnitude survives changes in engineering
@@ -1288,7 +1294,9 @@ forgetting because Aurora's per-step gradient update is too aggressive
 **falsified by direct measurement**. The 18× isolation ratio (Fig 15)
 shifts to ~14× under accumulate=8 — still massively significant. The
 forgetting phenomenon is NOT explained by the engineering choices we
-tested.
+tested。
+
+![Fig 32: §5.8.4 工程消融 3-way 对比（A 控制 / B accumulate=8 / C wd=0.01）— 左：3 个 drops 都 < 0.03 = 噪声底 1-3×；右：max(A/B/C) drop vs 跨域隔离 drop = ~14× 差距，排除 \"工程 artifact\" 假说](figures/engineering_ablation/3way_drop_comparison.png)
 
 ### 5.8.5 §3 CL theory anchoring — concrete writing plan (1-2 days)
 
