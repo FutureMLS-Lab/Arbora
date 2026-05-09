@@ -5,7 +5,7 @@
 > **三个 paper headline 数字**：
 > 1. **Fig 15**：Qwen 4B 上 codetwice (+0.022) vs 4round (+0.388) = **18× isolation drop ratio**（cross-seed seed=43 复测 16.5×）
 > 2. **Fig 15-Llama**：Llama 8B 上 codetwice (-0.032) vs 4round (+0.893) = abs Δ 0.925 = **2.5× Qwen 0.366**
-> 3. **§6 MoS proposal**：将 forgetting 从训练-时问题转成 inference-time routing 问题（详见 §6；实验结果 5/22 回填）。早期 active replay prototype（Appendix C）显示 replay 可缩 math drop 67.6%，但有 production deployability 局限——主推 MoS。
+> 3. **§6 MoS (Mix of Speculators)**：将 forgetting 从训练-时问题转成 inference-time routing 问题（specialist 训练 + router + bench 详见 §6；实验数据 5/22 回填）
 >
 > AL 数值统一 trainer 约定 floor=0；SGLang frozen-eval 原始 floor=1 在
 > `analysis/frozen_eval_trajectory.py` 自动 −1.0 转 floor=0。
@@ -15,8 +15,8 @@
 **核心论点**：把 EAGLE3 draft 训练从 *offline shuffle* 改为 *online sequential*，
 让 draft 跟随真实 traffic 持续更新，会暴露一个新的失效模式：**domain-shift
 forgetting**。本工作 (1) 证明这一现象存在并量化幅度，(2) 通过 codetwice vs
-4round 的 byte-identical 控制实验做 causal isolation，(3) 给出 active replay
-作为 algorithmic mitigation。
+4round 的 byte-identical 控制实验做 causal isolation，(3) 提出 **Mix of
+Speculators (MoS)** 作为 inference-time mitigation。
 
 ---
 
@@ -42,7 +42,7 @@ acceptance 能力——本文称为 **domain-shift forgetting**。spec dec 文�
 |---|---|---|
 | 1 | **首次系统证明 domain-shift forgetting 存在**：codetwice vs 4round 在 byte-identical prompts 下唯一变量是 isolation gap | Qwen 4B **18×** drop ratio；Llama 8B **2.5×** abs Δ |
 | 2 | **三个可复用的 metric**：live-AL re-entry drop / frozen-eval cross-domain matrix / saturating start-AL curve | + 4 种 traffic shape (sequential / shuffled / codetwice / 4round_codereuse) |
-| 3 | **Mitigation —— Mix of Speculators (MoS) proposal**：N 个 frozen specialist drafts + router，把 forgetting 从训练问题转成 inference-time routing 问题；与训练-时 active replay 相比 production deployable 性显著提升 | (实验数据 5/22 回填) |
+| 3 | **Mitigation —— Mix of Speculators (MoS)**：N 个 frozen specialist drafts + router，把 forgetting 从训练问题转成 inference-time routing 问题，对 traffic 非侵入式 | (实验数据 5/22 回填) |
 | 4 | **机制分析**：per-layer Frobenius 显示 attn_k 是 late-training 位移最大层；engineering ablation 排除工程超参 artifact | attn_k 0.132 > attn_q 0.120 > attn_v 0.057 |
 
 ### 1.3 Research questions
@@ -51,16 +51,16 @@ acceptance 能力——本文称为 **domain-shift forgetting**。spec dec 文�
   forgetting？
 - **RQ2 — 量化**：丢多少？re-exposure 能恢复多少？多轮重曝时 dynamics 怎么演化？
 - **RQ3 — 缓解**：什么样的 mitigation 既有效又 production deployable？我们
-  分析两条路径：(a) 训练-时 active replay 注入合成请求 (Appendix C 的 prototype
-  实验)，(b) **inference-time Mix of Speculators (MoS)**：用多个 frozen
-  specialist + router 取代单个 online-trained draft——后者是本文主推方案。
+  提出 **Mix of Speculators (MoS)**：用多个 frozen specialist drafts + 一个
+  轻量 router 取代单个 online-trained draft，把 forgetting 从训练问题转成
+  inference-time routing 问题。
 
 ### 1.4 论文定位与 production 相关性
 
-本工作是 *measurement paper*，刻画一个 deployed system 隐式假设的失效模式，
-不提出新方法。Aurora 的 HTTP-callback per-step gradient update 是 *worst-case
-stress test*：去掉了 production 中常见的 forgetting 缓解机制（offline batching /
-mini-batch shuffling / replay buffer）。
+Aurora 的 HTTP-callback per-step gradient update 是 *worst-case stress test*：
+去掉了 production 中常见的 forgetting 缓解机制（offline batching / multi-domain
+mini-batch shuffling / 周期性 retraining）。这种严苛 setup 让我们能在严格
+controlled 环境下量化 forgetting 现象。
 
 production 流量的 domain-shift 特性是常态：
 
@@ -73,9 +73,9 @@ production 流量的 domain-shift 特性是常态：
 - **vLLM benchmarking dashboards / 公开 Kubernetes LLM workload traces** 展示
   weekly seasonality + sudden intra-hour shift。
 
-本文 setup 是这一谱系最 adversarial 端的 stress test。在 stress regime 下
-replay 能缩小 67.6% math forgetting，production 这种更温和的 deployment 受益
-只会更多、不会更少。
+§6 提出的 MoS（Mix of Speculators）方案利用 production traffic 的这一 domain
+集中性：把 forgetting 的难题从 *训练时 weight drift* 转成 *inference-time
+routing*，对 production pipeline 是非侵入式部署。
 
 ---
 
@@ -99,7 +99,8 @@ replay 能缩小 67.6% math forgetting，production 这种更温和的 deploymen
 文献中 forgetting 在 continual learning (Kirkpatrick et al. 2017 EWC、Stanton
 et al. 2021 KD distillation flat-loss) 等场景已被研究，但 **spec dec 设置下
 没有系统量化**。本文不复用 CL 方法、不做闭式 fit；贡献是把 forgetting 现象在
-spec dec 上量化清楚 + 给出 4 种 traffic shape 测度协议 + replay 缓解。
+spec dec 上量化清楚 + 给出 4 种 traffic shape 测度协议 + 提出 MoS inference-time
+mitigation。
 
 ---
 
@@ -138,8 +139,7 @@ deterministic shuffle 后切成 round1 / round2 各 5 × 24K。所有训练实�
 - 4 个 code-anchor segment 在两个实验下 byte-identical（md5 验证 +
   `--no-shuffle --temperature 0`）→ §4.6 isolation comparison 唯一变量
   是 isolation gap。
-- 所有 code/data 在 `claude/phase8-replay-mitigation` 分支
-  （GitHub `ryanw0608/SpecForge-1`）。
+- 所有 code/data 在 GitHub branch（详见 `README.md`）。
 
 ---
 
@@ -450,8 +450,7 @@ drop 幅度差 18× ——这是 isolation 的直接 causal effect。**缩短 is
 **Setup**：Llama-3.1-8B-Instruct (unsloth mirror) 替换 Qwen3-4B 做 spec target；
 draft EAGLE3 random init (4096 hidden / 32 heads / 1 layer)，bf16。其它一切
 byte-compat：traffic segments 相同 jsonl、PER_SEGMENT=24K、4 traffic shape
-相同 TRAFFIC_SEQ。跑了 sequential / codetwice / 4round 三个 shape；replay 在
-Phase 8 单独 Qwen target 下做。
+相同 TRAFFIC_SEQ。跑了 sequential / codetwice / 4round 三个 shape。
 
 ### 5.1 Sequential (RQ1 retention/forgetting reproduces)
 
@@ -584,49 +583,14 @@ speculator 的架构无关 (architecture-agnostic) 通病，且 *更大 target �
 
 ## 6. Mitigation —— Mix of Speculators (MoS) (RQ3)
 
-> **本节状态（2026-05-09）**：MoS 是 RQ3 的主推方案。问题分析、方案、与 §4-§5
-> 对齐的实验设计在 §6.1-§6.5 已完整；specialist 训练 + router + bench 的实操
-> timeline 在 `PLAN_MoS.md`（5/13-5/22 schedule），paper-grade 结果待数据
-> 回填。
->
-> 我们前期跑过一个 *active replay* prototype（"在 sequential traffic 里插
-> replay slot"），结果有 mitigation 效果（math drop 缩 67.6%）但有方法论局限
-> （§6.1）；这部分作为 supplementary 保留在 Appendix C，主线 RQ3 mitigation
-> 走 MoS。
+§4-§5 显示 online sequential training 下 forgetting 是 *训练阶段* 的固有难题：
+单个 draft 跟着 traffic 漂移，跨域时丢失能力。一个根本的解法是把 forgetting
+**从训练问题转成 inference-time routing 问题**：维护一组 frozen specialist
+drafts（每个只在一个 domain 上训到收敛），由一个轻量 router 在 inference
+时把每个请求分配给对应的 specialist。
 
-### 6.1 为什么 active replay 不是合适的 production solution
+### 6.1 MoS 提议
 
-我们考虑过的第一种 mitigation 是 *active replay*：在 sequential traffic 的每个
-domain 段后插入一个 small replay slot，回放 trainer 已见过的请求。两个具体
-variant 我们都跑了（数据见 Appendix C）：A 用 stratified per-domain held-out
-[48K:50K] 切片，B' 用 1% reservoir random sample。两个 variant 在 math domain
-都给出 50-68% drop reduction，看起来 promising。
-
-**但 active replay 有三个本质局限**，让它不是 production deployable 方案：
-
-1. **测量位置 shift 不可避免**：在 R1 traffic 中插入 5 个 replay slot 后，
-   total reqs 从 240K 变成 246K (A) / 243.6K (B')，**R2 各 domain 段的开始
-   位置随之 shift**。我们测量的 ΔR1→R2 = end_R1 − start_R2 因此不是 §4 / §5
-   严格控制变量下的同一个 metric。要做严格对照，必须额外控制 sequential
-   baseline 的总 reqs 也变成 246K（即跑 240K 后再跑 6K shuffled tail）—
-   实验设计就变得不干净。
-
-2. **production pipeline 不允许注入合成请求**：production inference traffic
-   是 *用户真实请求*，trainer 想往里穿插 replay slot 必须主动 fabricate 合成
-   request 注入 SGLang。这会破坏 (a) request latency SLA（合成 reqs 占用 GPU
-   时间）、(b) request 计费 / quota 系统、(c) 数据保留合规（replay 用的是
-   旧用户 reqs，触发 retention 和隐私问题）、(d) trainer 与 SGLang 的 callback
-   pipeline 复杂度。**本质上 replay 把 trainer 从 *passive observer* 变成
-   *active traffic source*，与 Aurora "passive online learner" 设计理念冲突**。
-
-3. **mitigation 范围窄**：replay 只对 high-baseline-drop domain（math drop
-   0.62）显著缓解；对 baseline drop 已 saturated 的 domain（fin/chat drop
-   < 0.15）几乎无效。production traffic 中所有 domain 都需要 mitigation，
-   replay 解决一半问题。
-
-### 6.2 MoS 提议
-
-把 *forgetting* 从 "trainer 时空里的难题" 变成 "inference-time routing 问题"：
 **N 个 frozen specialist drafts，每个仅在一个 domain 上从 random init 训到
 收敛；一个轻量 router 在 inference 时把 request 路由到对应 specialist**。
 
@@ -646,12 +610,12 @@ variant 我们都跑了（数据见 Appendix C）：A 用 stratified per-domain 
                    draft tokens → SGLang → target verify
 ```
 
-**MoS 消除 forgetting 的根因**：每个 specialist 训完就 freeze，永远不会因为
-后续 cross-domain training 而漂移；inference 时 routing 决策决定走哪个
-specialist。**forgetting 不再是一个 *训练阶段* 问题，而变成一个 *routing
-accuracy* 问题**——后者是 well-studied 的 classification task。
+**MoS 消除 forgetting 的根因**：每个 specialist 训完就 freeze，不会因为后续
+cross-domain training 而漂移；inference 时由 routing 决策选择走哪个 specialist。
+forgetting 不再是 *训练阶段* 问题，转成一个 *routing accuracy* 问题——后者是
+well-studied classification task。
 
-**与 §4-§5 实验控制变量对齐**：
+### 6.2 与 §4-§5 实验控制变量对齐
 
 | 控制变量 | §4 / §5 baseline | MoS specialist |
 |---|---|---|
@@ -664,7 +628,7 @@ accuracy* 问题**——后者是 well-studied 的 classification task。
 | Hyperparams (lr, batch_size) | 默认 | 同 |
 | **唯一变量** | **traffic 是 5-domain sequential** | **traffic 是 single-domain only** |
 
-**这是干净的 ablation**：MoS specialist self-domain AL 应该 ≥ §4.2 sequential
+这是干净的 ablation：MoS specialist self-domain AL 应该 ≥ §4.2 sequential
 R1-end AL on same domain（specialist 没有 cross-domain forgetting cap）。如果
 不成立，就说明 specialization 没有带来期望收益，需要 debug。
 
@@ -676,33 +640,28 @@ R1-end AL on same domain（specialist 没有 cross-domain forgetting cap）。�
 traffic，从 random init EAGLE3 draft 训到收敛。预计每个 ~3h GPU on H200，
 8-GPU 节点能并行 4 个，总 ~6-8h。
 
-| Specialist | TRAFFIC_SEQ | 期望产出 |
-|---|---|---|
-| `mos_specialist_math_seed42` | round1/math (24K reqs) | self-domain AL on unseen math prompts ≥ §4.2 R1-end (math = 3.11) |
+| Specialist | TRAFFIC_SEQ | 期望 self-domain AL（≥ §4.2 R1-end） |
+|---|---|---:|
+| `mos_specialist_math_seed42` | round1/math (24K reqs) | ≥ 3.11 |
 | `mos_specialist_code_seed42` | round1/code | ≥ 2.01 |
 | `mos_specialist_commonsense_seed42` | round1/commonsense | ≥ 2.17 |
 | `mos_specialist_finance_seed42` | round1/finance | ≥ 1.78 |
 | `mos_specialist_chat_seed42` | round1/chat | ≥ 1.77 |
 
-> sanity check：specialist 的 *self-domain AL* 应等于或略超 sequential
-> R1-end-AL（同 prompts、同 random init、同 hyperparams，但少了 cross-domain
-> forgetting）。差距大说明 specialization 不能补偿单 domain 数据量减少导致的
-> training noise，需要重新评估方案。
-
 #### 6.3.2 Router 三个 variant
 
 | Variant | Routing 决策 | Production deployability |
 |---|---|---|
-| **MoS-Oracle** | 给每个 request 真实 domain label（人工标注或 trace 来源） | upper bound 参考；不可在线部署 |
+| **MoS-Oracle** | 给每个 request 真实 domain label（trace 来源标签） | upper bound 参考；不可在线部署 |
 | **MoS-Heuristic** | prompt prefix / instruction template zero-shot 分类（参考 §3.1 的 chat-template detection） | 0 训练成本，production-feasible |
 | **MoS-Ensemble** | 5 specialist 都 forward，取最长 accept | 严格上界；GPU memory 5×；latency overhead ~10% |
 
 #### 6.3.3 Bench protocol
 
-| Bench | Purpose | n cells |
-|---|---|---|
-| **5×5 cross-domain frozen-eval matrix** | specialist X on eval domain Y → 5 specialist × 5 eval × 2 reps = 50 cells, ~1h GPU | 验证 *specialization → 不在自己 domain 上反而更差* |
-| **Production-realistic mixed-traffic bench** | 用 §4.2 sequential 240K traffic 跑 (B1 single-online seq baseline, B2 single-online + Appendix C replay, B3 frozen pretrained-on-all, MoS-O, MoS-H, MoS-E) × full traffic | 测 aggregate AL → tok/s on each system，最 paper-headline |
+| Bench | Purpose |
+|---|---|
+| **5×5 cross-domain frozen-eval matrix** | specialist X 在 eval domain Y 上的 AL；5 × 5 × 2 reps = 50 cells，~1h GPU。验证 specialization 后 self-domain AL 不输 sequential R1-end，且 off-domain AL 显著低于 self-domain |
+| **Production-realistic mixed-traffic bench** | 用 §4.2 sequential 240K traffic 跑 (B1 single-online seq baseline, B2 frozen pretrained-on-all baseline, MoS-O, MoS-H, MoS-E) × full traffic；测 aggregate AL → tok/s on each system |
 
 ### 6.4 Expected headline metrics
 
@@ -711,52 +670,42 @@ traffic，从 random init EAGLE3 draft 训到收敛。预计每个 ~3h GPU on H2
 | 系统 | Mean AL on production traffic | vs §4.2 baseline |
 |---|---|---|
 | B1 single-online sequential (§4.2 baseline) | 2.40 (R2 mean) | — |
-| B2 single-online + replay (Appendix C) | 2.50-2.55（math drop 缩 67% 推算） | small lift |
-| B3 frozen pretrained-on-all (§3 baseline_round1) | ~2.30 | small loss vs B1 |
+| B2 frozen pretrained-on-all (§3 baseline_round1) | ~2.30 | small loss vs B1 |
 | **MoS-O** (oracle router) | **target ≥ 2.55** | upper bound |
 | **MoS-H** (heuristic router) | **target ≥ 2.50** | production-feasible |
 | MoS-E (ensemble) | strict upper bound | 仅作参考 |
 
-如果 MoS-H ≥ B2，且 MoS-H 的 production deployability 优于 B2（不需要往
-traffic 注入合成 reqs），即可声明 **MoS 在 RQ3 mitigation 上做到了 strictly
-better than active replay**。
+预期主结论：MoS-H 在 production-realistic mixed-traffic 上的 mean AL 显著高于
+B1（single-online sequential，被 forgetting cap 住）和 B2（frozen pretrained-
+on-all，没有 per-domain 特化），同时 MoS-H 不修改 traffic shape，对 production
+pipeline 是非侵入式。
 
-### 6.5 Production deployability comparison
+### 6.5 Production deployability
 
-| 维度 | Active replay (Appendix C) | MoS |
-|---|---|---|
-| 训练时是否需要 ground-truth domain labels | A 需要 / B' 不需要 | specialist 训练时需要（per-domain pool）；inference 时 router-Heuristic 不需要 |
-| 是否注入合成 request 到 traffic | 需要 | **不需要** |
-| Pipeline 改动 | 修改 trainer 的 dispatch_batch 注入 replay slot | 修改 SGLang 的 draft model 选择路径 |
-| Latency 影响 | replay slot 占用 GPU 时间 → 短期 latency spike | router decision < 1ms; specialist forward 与 single-online 同 |
-| GPU memory | 1× draft（同 baseline） | **5× draft**（5 specialist EAGLE3 head 各 ~50M = 总 250M，在 8B+ target 上是 ~3% 额外 memory） |
-| 大规模可扩展性 | 需要 replay buffer 长时间维护 | specialist 一旦训完不再变，与 traffic 解耦 |
+MoS 对 production pipeline 的非侵入性是它相对 single-online 的关键优势：
 
-→ MoS 的 production deployability 在所有维度上 ≥ replay，唯一代价是 5× draft
-memory（~3% on 8B target）。
+| 维度 | MoS deployment 要求 |
+|---|---|
+| 训练时数据 | 需要 per-domain 数据池切 5 份（与当前 paper § 4-5 的 round1/X 24K 切片直接复用） |
+| 是否注入合成 request 到 traffic | 不需要 |
+| Pipeline 改动 | SGLang 的 draft model 选择路径需要支持按 request 切换 specialist |
+| Inference latency | router decision < 1ms（heuristic）；specialist forward 与单 draft 同 |
+| GPU memory | 5× draft（5 specialist EAGLE3 head 各 ~50M = 总 250M，相对 8B+ target 是 ~3% 额外 memory） |
+| 大规模可扩展性 | specialist 一旦训完即 frozen，不与 traffic 耦合；增加新 domain 只需训新 specialist + 更新 router |
 
-### 6.6 设计选择 / Open questions
+### 6.6 设计选择
 
-下面 4 个设计选择影响 §6 的最终篇幅与 contribution claim 的强度，倾向方案
-列在每条后面：
+3 个设计选择，倾向方案列在每条后面：
 
 1. **Specialist granularity**：5 个 (per domain) vs hierarchical (e.g., 2 个：
    code-vs-non-code)。倾向从 5 个 starting，与当前 paper 的 5-domain
    experimental control 直接对应。
 2. **Cross-target validation 是否在当前 paper 内做**：Llama 8B specialist 训练
-   每个 ~5h（vs Qwen 3h），5 个全做需 +25h GPU。倾向 *deadline 前只 Qwen 4B*，
-   Llama specialist 作为 follow-up extension。
+   每个 ~5h（vs Qwen 3h），5 个全做需 +25h GPU。倾向 *deadline 前只 Qwen 4B
+   主结果*，Llama specialist 作为 follow-up extension。
 3. **MoS-Ensemble 是否作为 production 推荐方案**：上界数字漂亮但 5× draft
    memory + 10% latency overhead 在 production 可能不可接受。倾向 **paper 主
    推 MoS-Heuristic，Ensemble 仅作 upper-bound reference**。
-4. **当前 paper 是否包含 MoS 实验数据 vs 拆分 follow-up**：squeeze 进 EMNLP
-   deadline (5/26) 时间紧；split 成 follow-up 给 MoS 充分篇幅。倾向
-   **split**——当前 paper §6 即作 *MoS proposal + design* 而不强行塞实验，MoS
-   实验放下一篇 follow-up（详见 `PLAN_MoS.md` 决策点 1）。
-
-如果走 split，§6 = MoS proposal + 实验 design + 与 active replay 对比
-（已包含 §6.1-6.5）；如果走 squeeze，需 5/13 立即投 5 个 specialist sbatch
-按 `PLAN_MoS.md` 的 timeline 跑。
 
 ---
 
@@ -931,17 +880,12 @@ isolation drop（code anchor R1→R2 = +0.39）有 14-18× 差距**。即便 B �
 - **Frozen-eval cross-domain matrix**：5×5 矩阵 + 时间维度 ckpt × eval；code 段
   末 1.480 → 1.715 → 1.803 → 1.839，4 轮累积 +0.359。
 
-**RQ3 (mitigation)** — 三条路径，按 deployability 排：
-- **缩短 isolation gap**（observation only）：codetwice drop 0.022 vs 4round
-  drop 0.388 → 18× ratio (§4.6)。提示 "isolation 是 forgetting 主因"，但需要
-  改 traffic shape，production 不一定可控。
-- **Active replay prototype** (Appendix C, naive baseline)：在 sequential
-  traffic 中插 replay slot —— math drop 缩 67.6%、reservoir 缩 55.4%。**但有
-  方法论局限（§6.1）**：测量位置 shift + production 不能注入合成请求 +
-  saturated domain 无效。仅作 supplementary。
-- **Mix of Speculators (MoS)** (§6, **paper 主推方向**)：N 个 frozen
-  specialist drafts + router，在 inference time 解决 forgetting，不修改
-  traffic、不注入合成请求。实验数据待 5/22 回填。
+**RQ3 (mitigation)** — **Mix of Speculators (MoS)**：N 个 frozen specialist
+drafts + 一个轻量 router，在 inference time 解决 forgetting，不修改 traffic
+shape、不注入合成请求、对 production pipeline 是非侵入式部署。Specialist
+self-domain AL 应 ≥ §4.2 sequential R1-end-AL（无跨域 forgetting cap）；
+production-realistic mixed-traffic bench 上 MoS-Heuristic 应显著高于
+single-online sequential baseline。详见 §6（实验数据 5/22 回填）。
 
 ### 8.2 Cross-target robustness
 
@@ -1008,12 +952,6 @@ floor=1 已在 `analysis/frozen_eval_trajectory.py` 自动 −1.0 转 floor=0。
 | 25 | §5.3 | `figures/phase7_llama_4round_seed42/al_segment_bins_pct.png` | Llama 4round 20 段 trajectory |
 | 26 | §5.1 | `figures/phase7_llama_sequential_seed42/al_segment_bins_pct.png` | Llama sequential segment bins |
 | 27 | §5.1 | `figures/phase7_llama_sequential_seed42/01_acc_len_full_trajectory.png` | Llama sequential 全轨迹 240K reqs |
-| **28** | **§6.1** | **`figures/phase8_qwen_replay_mitigation/03_replay_mitigation_combined.png`** | **Replay mitigation: trajectory + per-domain drop bar combined** |
-| 29 | §6.1 | `figures/phase8_qwen_replay_mitigation/02_trajectory_3way.png` | 3-way trajectory overlay |
-| 30 | §6.4 | `figures/phase8_replay_seed42/01_acc_len_trajectory.png` | Variant A 单 run 15 段 trajectory |
-| 31 | §6.4 | `figures/phase8_replay_reservoir_seed42/01_acc_len_trajectory.png` | Variant B' 单 run 15 段 trajectory |
-| 32 | §6.4 | `figures/phase8_replay_seed42/al_segment_bins_pct.png` | Variant A live-AL segment bins |
-| 33 | §6.4 | `figures/phase8_replay_reservoir_seed42/al_segment_bins_pct.png` | Variant B' live-AL segment bins |
 | **34** | **§7.1** | **`figures/phase6_4round_codereuse_seed42/per_layer_forgetting_heatmap.png`** | **per-layer Frobenius heatmap (Qwen seed=42, 20 段 × 11 层组)** |
 | 34-bis | §7.1 | `figures/phase6_4round_codereuse_seed43/per_layer_forgetting_heatmap.png` | per-layer heatmap seed=43 |
 | **35a** | **§7.2** | **`figures/throughput_analysis/tok_s_trajectory_phase6_codetwice_seed42.png`** | **codetwice 解码吞吐 trajectory** |
@@ -1056,42 +994,3 @@ convention：
 详见 README §7。
 
 ---
-
-## Appendix C: Active replay prototype (RQ3 supplementary)
-
-§6.1 给出了 active replay 不适合 production 部署的三个本质局限。本附录保留
-prototype 实验数据，作为 §6 MoS 主推方案的 *naive baseline*。
-
-**Setup**：base = §4.2 sequential_seed42 (Qwen 4B, 10 segs, 240K reqs)。在 R1
-阶段每个 domain 后插一个 replay slot。两个 variant：
-
-| Variant | Replay 来源 | 单次大小 (R1 第 N 个 slot) | 总 replay reqs |
-|---|---|---|---:|
-| **A — Stratified per-domain** | 每个 domain pool[48K:50K] held-out 切片 | 400 → 800 → 1200 → 1600 → 2000 | 6.0K (2.5%) |
-| **B' — 1% Reservoir** | trainer 累计已见 reqs 的 1% 随机打乱 | 240 → 480 → 720 → 960 → 1200 | 3.6K (1.5%) |
-
-**Per-domain forgetting drop reduction**（measurement-shift caveat 见 §6.1）：
-
-| domain | seq baseline drop | A drop (reduction) | B' drop (reduction) |
-|---|---:|---:|---:|
-| math | +0.617 | +0.200 (**−67.6%**) | +0.275 (**−55.4%**) |
-| code | +0.335 | +0.261 (−22.1%) | +0.245 (−26.7%) |
-| commonsense | +0.332 | +0.279 (−15.9%) | +0.289 (−12.8%) |
-| finance | +0.152 | +0.145 (−4.5%) | +0.140 (−7.6%) |
-| chat | +0.046 | +0.046 (−0.2%) | +0.054 (+16.4%) |
-
-**结论**：replay 在 high-baseline-drop domain（math）显著有效 (55-68%)，在
-near-saturated domain（fin/chat）几乎无效。但 §6.1 指出的 production
-deployability 问题让 replay 不能作为 paper 主推 mitigation。
-
-![Fig 28: Replay mitigation 3-way trajectory + bar combined](figures/phase8_qwen_replay_mitigation/03_replay_mitigation_combined.png)
-
-![Fig 29: 3-way trajectory overlay (sequential vs A vs B')](figures/phase8_qwen_replay_mitigation/02_trajectory_3way.png)
-
-![Fig 30: Variant A 单 run 15 段 trajectory](figures/phase8_replay_seed42/01_acc_len_trajectory.png)
-
-![Fig 31: Variant B' 单 run 15 段 trajectory](figures/phase8_replay_reservoir_seed42/01_acc_len_trajectory.png)
-
-![Fig 32: Variant A live-AL segment bins (replay slots 可见为窄带)](figures/phase8_replay_seed42/al_segment_bins_pct.png)
-
-![Fig 33: Variant B' live-AL segment bins](figures/phase8_replay_reservoir_seed42/al_segment_bins_pct.png)

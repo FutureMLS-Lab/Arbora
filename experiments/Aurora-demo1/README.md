@@ -1013,7 +1013,11 @@ paper Section 顺序的 figure 总表，详细 path + source + 状态：
 
 1. **HEADLINE Qwen 18× isolation drop ratio** (Fig 15)：codetwice 0.022 / 4round 0.388 → 18× ratio
 2. **HEADLINE Llama 2.5× absolute drop magnitude** (Fig 15-Llama)：codetwice -0.032 / 4round +0.893 → abs Δ 0.925 vs Qwen 0.366 = **2.5× absolute**
-3. **HEADLINE Replay mitigation 67.6%** (Fig 28)：math drop reduced from +0.617 to +0.200 = **−67.6%** under stratified per-domain replay (6K reqs = 2.5% overhead)
+3. **HEADLINE Mix of Speculators (MoS) proposal** (paper §6)：N 个 frozen specialist drafts + router，把 forgetting 从训练问题转为 inference-time routing，对 production pipeline 非侵入式部署。实验数据 5/22 回填（schedule 见 `PLAN_MoS.md`）
+
+> Phase 8 Replay 数据（Variant A −67.6%/B' −55.4% on math）保留在本 README §11
+> 作为历史记录；由于测量位置 shift + production 不能注入合成请求，已不进
+> paper Outline §6（paper 主推 MoS）。
 
 3 个 reviewer-defense 主结论：
 
