@@ -6,7 +6,7 @@
 #SBATCH --gres=gpu:8
 #SBATCH --cpus-per-task=72
 #SBATCH --mem=1200G
-#SBATCH --time=12:00:00
+#SBATCH --time=36:00:00
 #SBATCH --output=experiments/Aurora-demo1/logs/mos_bench_%x_%j.log
 #SBATCH --error=experiments/Aurora-demo1/logs/mos_bench_%x_%j.log
 
@@ -119,6 +119,11 @@ bench_one() {
     IFS='|' read -r d round rep prompt_file iter_dir <<< "$cell"
     local out_dir="$RESULTS_ROOT/${d}__${round}__rep${rep}"
     mkdir -p "$out_dir"
+    # Skip cell if results JSON already exists (resume after TIMEOUT).
+    if ls "$out_dir"/*_results_*.jsonl >/dev/null 2>&1; then
+        echo "GPU=$gpu  SKIP (already done): ${d} ${round} rep=${rep}"
+        return 0
+    fi
     # Each domain has a fixed N reqs in round{1,2}/X.jsonl (24K). Bench takes
     # the whole jsonl as eval prompts via --benchmark-list.
     local n
