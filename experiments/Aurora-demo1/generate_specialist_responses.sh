@@ -5,7 +5,9 @@
 #SBATCH --gres=gpu:8
 #SBATCH --cpus-per-task=72
 #SBATCH --mem=1200G
-#SBATCH --time=14:00:00
+# 24h: actual ~1-2h (5×24K reqs Qwen 3-4B greedy on 8 H200 sharded)
+# leaves 22h+ buffer for queue stalls + slow gen.
+#SBATCH --time=24:00:00
 #SBATCH --output=experiments/Aurora-demo1/logs/mos_gen_resp_%j.log
 #SBATCH --error=experiments/Aurora-demo1/logs/mos_gen_resp_%j.log
 

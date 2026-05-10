@@ -6,10 +6,13 @@
 #SBATCH --gres=gpu:8
 #SBATCH --cpus-per-task=72
 #SBATCH --mem=1200G
-# 8h fits all 5 domain specialists (each ~2-2.5h on 8 H200, 3 epoch).
-# b2_mix (~115K reqs) needs ~10-12h — override at submission time:
-#   sbatch --time=14:00:00 experiments/Aurora-demo1/train_specialist.sh b2_mix
-#SBATCH --time=8:00:00
+# Default 24h fits all variants with ample buffer:
+#   spec ~25min × 3 epoch (24K reqs / 8 GPU)
+#   b2_mix ~78min × 3 epoch (115K reqs / 8 GPU)
+# 24h leaves 22h+ buffer for queue stalls, slow steps, etc.
+# Bump to 60h+ via `sbatch --time=60:00:00 ...` if running multi-epoch
+# or larger data with extra safety margin.
+#SBATCH --time=24:00:00
 #SBATCH --output=experiments/Aurora-demo1/logs/mos_train_%x_%j.log
 #SBATCH --error=experiments/Aurora-demo1/logs/mos_train_%x_%j.log
 

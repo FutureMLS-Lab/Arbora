@@ -6,7 +6,7 @@
 #SBATCH --gres=gpu:8
 #SBATCH --cpus-per-task=192
 #SBATCH --mem=1900G
-#SBATCH --time=12:00:00
+#SBATCH --time=24:00:00
 #SBATCH --output=experiments/Aurora-demo1/logs/baseline_train_%x_%j.log
 #SBATCH --error=experiments/Aurora-demo1/logs/baseline_train_%x_%j.log
 
