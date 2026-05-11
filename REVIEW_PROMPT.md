@@ -1,227 +1,167 @@
-# Codex Review — Full Project Sanity Audit (pre-EMNLP, 2026-05-12)
+# Codex Review — Outline / Summary / README 改写建议
 
 ## Mission
 
-EMNLP 2026 deadline 是 **2026-05-26 22:00 EDT**。距 deadline 还有 14 天。
-之前 3 轮 Outline + README cleanup（sign flip + AL convention 统一 + MoS interim
-data 回填）已 land。现在要你 **整本 paper / repo 范围内做最后一轮独立 review**，
-找出仍存在的：
+EMNLP 2026 paper "Domain-Shift Forgetting in Online Speculative Decoding"，deadline
+2026-05-26。三个核心文档要 review，请给 **具体、可执行、行号定位**的修改建议。**Review-only，不要改文件**——我看到建议再自己改。
 
-1. 数字 / 表 / 图 之间的不一致（stale numbers, contradiction across docs）
-2. 论证缺口（claim 没有对应 evidence / evidence 不支撑 claim）
-3. Figure 路径或文件不存在 / 命名不一致
-4. Outline ↔ README ↔ analysis scripts 三方约定不齐
-5. 任何明显的 reviewer 会一眼挑出的破绽
+---
 
-**严格 review-only**：**不要修改任何文件**。把发现写成 markdown report 报告即可。
-我之后会基于你的报告自己改。
+## 三个文档的角色和当前问题
 
-## Context — Paper 核心 claim 树
+### 1. `experiments/Aurora-demo1/Outline.md`（~1150 行）
 
-```
-RQ1 existence
-  └─ Fig 3 sequential 5/5 drop 全负（§4.2）+ Fig 6 shuffled control（§4.3）
-RQ2 quantification
-  ├─ Fig 10 codetwice (g=0) drop −0.022（§4.4）
-  ├─ Fig 11 4round (g=4) drop −0.388（§4.5）
-  ├─ Fig 15 HEADLINE: 18× |drop| ratio cross-seed (16.5× / 18×)（§4.6）
-  ├─ Fig 20 = Fig 15-Llama: 2.5× absolute |Δ| 跨 target（§5.4）
-  └─ Saturating start-AL Fig 13 + frozen-eval Fig 16/17
-RQ3 mitigation — MoS proposal（§6）
-  ├─ MoS-Oracle vs B1 完成: +0.45 AL on 5/5 (Fig 37 preliminary, B2 missing)
-  └─ B2 same-compute baseline RUNNING (94641)
-Reviewer-defense
-  ├─ §7.1 per-layer Frobenius: attn_k 0.132 late training 排名 #1
-  ├─ §7.2 throughput cost: 16-29% Qwen / 20-35% Llama
-  └─ §7.3 engineering ablation: |Δ vs A| ≤ 0.0056 vs isolation 0.388 = 14× 差距
-```
+**角色**：paper truth source。所有数字 / 表 / 图 路径都以它为准；paper 写作时直接从这里复制 prose / 数据。
 
-## Recent State
+**当前状态**：内容完整准确，但 prose 风格偏 AI 味重。要 review：
 
-| Commit | What |
-|---|---|
-| `c3f1888` | AL convention 单向化 (raw → raw) |
-| `6b2533f` | 4 codex-caught + 6 self-caught residuals fixed |
-| `665fa55` | 5 figure regen on cluster (4 frozen-eval + comparison_3way) |
-| **本次清理（uncommitted）** | Outline 顶 banner / §1.2 / §8 RQ3 / Appendix A Fig 35c + README §0 row 42 / §12.4 #3 — 7 处 stale info 同步到 MoS-Oracle 完成态 |
+- **「AI 味」表述**：过度使用 "**首次**" "**真正**" "**真实存在**" "**绝对**" "**核心**" "**根本**"
+  这类 hedging-overcompensation 词；模板化的 transition phrases；不必要的 emoji；
+  "**XX 实验，揭示了 YY，从而证明 ZZ**" 这种三段式 corporate-speak。**列具体哪些段落最像 AI 写的，给出"人类研究者"会怎么改的样本**。
+- **冗余 / 重复说明**：例如 "drop = next − prev (drop < 0 = forgot)" 在 §4.2 / §4.5 /
+  §4.6 / §5.1 / §5.4 反复定义。建议第一处定义清楚，后续 cross-ref 即可。**列重复 ≥ 2
+  次的句式**。
+- **表达不够 surgical**：有些 finding 应该一句话讲清，但写了 2-3 段。**列哪些段
+  可以压缩到一句**。
+- **数字 / 图 / table 描述与实际不符**：example：caption 说"5-domain × 4 round
+  bar"但图实际只有 4 column。**找出所有 figure caption / 表标题 与实际不符的**。
+- **§6 是 in-flight 部分**（B2 重训中）——表述要 academic 中性（"interim result"
+  / "B2 baseline experiment ongoing"），**不要**"实验进行中" "等回填" 这种工程
+  status 语言。**找出还在用 status-tracker 语言的地方**。
+- **重点保留**：所有数字 / 表 / 图 路径 / 实验设计 rationale **不能动**；只动 prose 风格 + redundancy。
 
-## Files to read (in this order, on cluster or local)
+### 2. `experiments/Aurora-demo1/Summary.md`（~700 行）
 
-1. `experiments/Aurora-demo1/Outline.md` (~1104 lines) — paper truth source
-2. `experiments/Aurora-demo1/README.md` (~1036 lines) — phase tracking + bug catalog
-3. `README.md` (top-level, ~120 lines) — repo-level AL convention statement
-4. `AGENTS.md` — workflow + Phase 7 lesson catalog（§0.5.5 RESUME deprecated 等）
-5. `experiments/Aurora-demo1/figures/` 目录 listing — 跟 Outline Appendix A 对账
+**角色**：导师 / 合作者 review 用的精简版，包含 design + 全部 figure + 实测结果。Drop 了 background prose / related work / project tracking。
 
-Numerical-claim verification (cluster only, optional):
-- `figures/phase6_codetwice_seed42/al_segment_bins.csv` — Outline §4.4 表数字
-- `figures/phase6_4round_codereuse_seed42/live_al_round_drops_4round__pct_1.csv` — §4.5 Table 2 数字
-- `figures/phase7_llama_4round_seed42/live_al_round_drops_4round__pct_1.csv` — §5.3 cross-target 表
-- `figures/mos_bench/comparison_summary.csv` (cluster) — §6.2 MoS-Oracle 数字
-- `figures/throughput_analysis/production_cost_per_run_domain.csv` — §7.2 cost bars
+**当前状态**：基本是 Outline 的删减版，问题大致同 Outline——AI 风格 + 冗余 + 部分模板化。
 
-## Review dimensions (检查清单)
+要 review：
+- 同上 4 点（AI 味、冗余、压缩、caption mismatch）
+- **额外**：Summary 应该比 Outline 更紧。建议它的密度更高、结论更直接。**找出可以"再砍一半字"还保留信息量的段落**。
+- **不要建议加内容到 Summary**——它要保持精简。建议方向是"砍 + 改 prose"，不是"加 + 改结构"。
 
-### A. Outline 内部一致性
+### 3. `experiments/Aurora-demo1/README.md`（~1050 行）
 
-- [ ] Status banner (顶部 quote block) 跟 §6.2 / §8 RQ3 / §1.2 contributions 状态一致？
-- [ ] Figure 索引 (Appendix A) 覆盖正文所有 ![Fig X](path) 引用？反过来，Appendix A
-      列的 figure 都在正文出现？
-- [ ] §3.1 "每域 ~50K samples，共 250K" 跟 §6.1 finance 18.7K cap / 总 114,709 reqs
-      表述是否兼容？读者是否会被 50K vs 18.7K 困惑？
-- [ ] §1.2 contribution table 数字（18× / 2.5× / specialist data）是否跟正文 §4.6 /
-      §5.4 / §6 数字对得上？
-- [ ] sign convention: 整 Outline 应该统一 "drop = next − prev (drop < 0 = forgot)"。
-      检查是否有遗留正号 |drop| 没标 abs / 或写 "decrease" 但其实数据是 next-prev。
-- [ ] §4.5 "非 anchor domains" 那张表 ΔR2→R3 / ΔR3→R4 注释 "测的是 recall not
-      forgetting"——这个解释是否完整？读者能否在不读 code 的情况下理解？
+**角色**：experiment 全流程的工程记录——phase 跟踪、SLURM job log、命令速查、bug
+catalog、目录结构、约定。是 paper 不用但 reproducibility 必需的。
 
-### B. README 内部一致性
+**当前问题（用户说"组织得不太好，有些冗余，顺序混乱"）**：
 
-- [ ] §0 当前进度表行间是否前后矛盾（如：response gen RUNNING 但 training 已 done）？
-- [ ] §1-§12 中 phase/bug references 是否仍准确？尤其 §10.5 / §11.5 bug catalog
-      引用的文件路径 / 行号是否还活着？
-- [ ] §12.2 figure 索引（59 figure refs）跟 §0 progress table / Outline Appendix A
-      是否互不冲突？
-- [ ] §12.4 headline numbers 三个跟 Outline §4.6 / §5.4 / §6.2 完全一致？
+- **章节顺序混乱**：现在的 §1-§12 顺序是按 paper-phase 历史增长的（先 phase 3 然后
+  6 然后 7 然后 8），看的人需要跨章节才能找到一个东西。**建议一个更直观的章节
+  顺序**（比如：状态 → 实验设计 → 命令速查 → 目录结构 → 约定 → bug catalog →
+  per-phase 详细 log → final inventory）。
+- **冗余信息**：例如 status 进度表（§0）跟 §12 final inventory 表内容部分重叠；
+  bug 表 §5.1 startup bug / §5.2 phase 6 bug / §10.5 phase 7 bug / 各 phase
+  job log 分散；命令速查 §3.x 跟各 phase 实际执行步骤散在 §6 / §10 / §11。**列
+  具体哪些信息存在 ≥ 2 处的**。
+- **历史 vs 当前 state 不分**：例如 §11 Phase 8 Replay（已 archive 不进 paper）
+  跟 §12 final inventory 都在主线里，读者难以判断当前是什么状态。**建议把
+  archived/superseded 内容用 collapsible / 单独分区**。
+- **§10.3 / §10.5 / §11.6 / §12.1 多个 SLURM job log 表**：能不能合并到一个统一
+  的"job log appendix"？
+- **某些章节正文中夹杂了 paper-level 表述**（"§4.2 sequential 240K"）——这些
+  应该指向 Outline 而不是在 README 里复述。**指出哪些段落属于 paper material
+  误植到 README**。
 
-### C. Outline ↔ README 跨文档
+要 review：
+- **顺序重组建议**：给一个新的 §1-§N 章节排序方案 + 每节内容 outline，让读者
+  从入口到尾**线性**就能理解
+- **去重清单**：列出在 ≥ 2 处出现的同一信息，给出"保留在哪里、其它处只 cross-ref"
+  的建议
+- **现状 vs 历史分离**：哪些章节应该折叠 / 移到 appendix / 移到 archived/ 目录
+- **简化建议**：每个章节是否还有自身冗余可以压缩
+- **重要**：README 的所有 SLURM job 数字 / bug fix 描述 / 命令 / 路径 **不能丢**——
+  这是 reproducibility 的命根。只调整组织和减少重复。
 
-- [ ] AL convention 表述：Outline §1.4 / Appendix B vs README §7 — 是否说同一件事？
-      （"raw SGLang accept_length 与 trainer simulated_acc_len 同 scale"）
-- [ ] Phase / experiment 命名：Outline 不提 phase 编号但用 "§4.4 codetwice"；
-      README 用 phase 编号 + run tag。两边对照关系清楚吗？
-- [ ] MoS 数字：Outline §6.2 表 vs README §0 row 44 vs README §12.4 #3 — 三个
-      地方都引 OVERALL 2.83 / +0.45 / +19.4%，verify 三个一致。
+---
 
-### D. Figure 完整性
-
-- [ ] Outline Appendix A 每行 path 应存在 (`ls -la`)？
-- [ ] 正文 ![Fig 23](path) / ![Fig 26](path) 等所有引用对应文件存在？
-- [ ] Cross-seed bis figures 是否在 Appendix A 都列了对应行？
-- [ ] Fig 35c (`cost_bars_4target_2shape.png`) 在 §7.2 引用，刚刚加入 Appendix A
-      ——verify 文件存在且 dim 合理。
-- [ ] Fig 37 caption 说 "MoS-Oracle vs B1 (B2 still running)"——准确反映了
-      `comparison_3way.png` 的内容吗（图里 B2 是 placeholder 还是 missing bar）？
-
-### E. 论证完整性 / RQ → evidence map
-
-- [ ] **RQ1 existence**: §4.2 + §4.3 + §4.4 codetwice same-domain control 三个
-      evidence 是否足以独立支撑 "domain-shift forgetting 真实存在" 这个 claim？
-      reviewer 会不会问 "你没控制 trainer noise / cold-start effect"？§7.3 ablation
-      有没有提供足够 noise-floor 数字回应？
-- [ ] **RQ2 quantification**: Fig 15 18× ratio 跨 seed (16.5×/18×)，Fig 15-Llama
-      2.5× absolute——absolute vs ratio 两个 cross-comparison 是否被清楚区分？
-      （绝对值不可跨 target，ratio 跨 target 可比——这一点在 §5.1 / §5.3 已加 ratio
-      列，verify 解释充分）
-- [ ] **RQ3 mitigation**: MoS-Oracle 当前 evidence 是 "vs B1 + 0.45 on 5/5"。
-      B1 是 online finetune 末态；B2 same-compute mix 还在跑。如果 B2 ≈ MoS，则
-      "specialization > mixing" 论点站不住；reviewer 一定会问。Outline §6.2 是否
-      preemptively 处理这个 risk？
-
-### F. Stale / outdated 信息
-
-- [ ] 日期 stamps: 找所有 "TBD" / "5/22 回填" / "预计 ~17-20:00 5/12" / 等具体
-      日期——今天 5/12，未来日期是否都还合理？
-- [ ] Outline § references 是否还指向真实存在的 section（重排过 section 编号
-      后的孤儿引用）？
-- [ ] "future work" 提及的 follow-up（learning router / Llama specialist / scaling sanity）
-      是否还跟 §6 / §12.3 not-budgeted 列表一致？
-
-### G. Code / scripts (sample only, depth ≤ 2)
-
-- [ ] `analysis/aggregate_mos_bench.py` + `analysis/plot_mos_comparison.py`：post-cleanup
-      raw → raw pipeline 是否真的无残留 ±1.0？(grep `+ 1` / `- 1` / `subtract` 范围内)
-- [ ] `tools/build_specialist_data.py`：finance 18.7K cap 在脚本里如何 handle？
-      Outline §6.1 解释跟代码行为是否对得上？
-- [ ] `analysis/frozen_eval_trajectory.py`：post-fix 默认 `--subtract-bonus=0.0`？
-      help text 中是否还有 stale "trainer floor=0" 字样？
-
-### H. Paper-ready 评估
-
-- [ ] 如果今天就要 submit，最 critical 的 missing 是什么？（candidate：B2 baseline
-      数字 / Llama MoS 实验 / scaling sanity / replay 重新进 paper）
-- [ ] Section 顺序是否合理？读者能否从 §1 → §8 → Appendix 顺读理解？
-- [ ] 是否有 reviewer "我一眼能挑出来" 的破绽——比如 "你比 B1 只是因为 B1 是
-      online 而 MoS 是 offline，根本不是 fair comparison"？Outline §6.1 关键控制 1/2
-      处理够吗？
-
-### I. 数字精度 + cross-CSV 验证（可选，cluster 上跑）
-
-如果方便 SSH cluster，跑这些 quick checks：
-
-```bash
-# §6.2 MoS 表 OVERALL=2.83, +0.45 — verify
-ssh gpupcy "awk -F, 'NR>1 {sum+=$3; n++} END{print sum/n}' \
-  /data/.../figures/mos_bench/aggregate.csv"  # 期望 ~2.83
-
-# §4.5 Table 2 code anchor 4 drops — verify −0.388 / −0.407 / −0.367
-ssh gpupcy "head /data/.../live_al_round_drops_4round__pct_1.csv"
-
-# §7.3 noise floor 0.0018 — verify  
-ssh gpupcy "diff between phase6_codetwice_seed42 vs seed43 drop_btw"
-```
-
-## Output Format
-
-写一份 markdown report，结构：
+## 输出格式（≤ 1200 字 markdown）
 
 ```
-# Codex Full-Project Audit — 2026-05-12
+# Codex Review — 2026-05-12
 
-## Verdict: [CLEAN / NEEDS_FIX / BLOCKING_ISSUES]
+## Verdict
+[OUTLINE: NEEDS_PROSE_CLEANUP / SUMMARY: NEEDS_TIGHTEN / README: NEEDS_REORG]
 
-## A. Outline 内部
-- [PASS/WARN/FAIL] description
+## Part 1 — Outline.md（prose 风格 + 冗余）
+
+### 1a. AI-flavored prose 样本（建议 5-10 处）
+- L<line>: "<current text>" → 建议改成 "<human version>"
 - ...
 
-## B. README 内部
-...
+### 1b. 重复定义 / 冗余说明
+- 第一处 L<line>，后续重复在 L<line> / L<line> / ...
+- 建议：只保留 L<line>，其它改 cross-ref
+- ...
 
-## C. Outline ↔ README
-...
+### 1c. 可压缩到一句的多段
+- L<line>-<line>: <topic> 现在 N 行，可改 "<one-sentence>"
+- ...
 
-## D. Figures
-...
+### 1d. Caption / 表标题 mismatch
+- L<line>: caption "<x>" 但 figure 实际是 "<y>"
+- ...
 
-## E. RQ → evidence
-...
+### 1e. Status-tracker 残留（应去工程化）
+- L<line>: "<工程语言>" → "<academic 中性>"
+- ...
 
-## F. Stale info
-...
+## Part 2 — Summary.md（同方向，更紧）
 
-## G. Code spot-check
-...
+### 2a. 可再砍一半字的段落（建议 5-8 处）
+- L<line>: 现在 <N> 行 → 建议 <M> 行 "<sketch>"
+- ...
 
-## H. Paper-ready judgment
-...
+### 2b. Outline 已有但 Summary 重复的内容
+- ...
 
-## I. Numerical verify (if SSH was available)
-...
+## Part 3 — README.md（重组 + 去重）
 
-## Top 3 most urgent
+### 3a. 建议新章节顺序（完整 §1-§N outline）
+```
+§1. 当前状态（精简版）
+§2. 实验设计原则（指向 Outline）
+§3. 目录结构
+§4. 命令速查
+§5. 通用约定（命名 / log / DCP→HF / env）
+§6. Bug catalog（合并所有 phase 的）
+§7. Per-phase 历史 log（折叠详细）
+§8. Job log appendix（所有 SLURM jobs 表）
+§9. Phase 8 Replay (archived, supersede notice + link)
+```
+
+### 3b. 去重清单
+- <info A> 现在出现在 §<x> / §<y>，建议保留 §<x>，§<y> cross-ref
+- ...
+
+### 3c. 历史 vs 当前 state 分离
+- §11 Phase 8 Replay：建议移到 appendix 或 archived/ 目录
+- ...
+
+### 3d. paper material 误植到 README
+- L<line>: <paper-level 段落>，应只在 Outline.md
+- ...
+
+## Top 5 highest-impact changes（按 effort × 收益排序）
 1. ...
 2. ...
 3. ...
+4. ...
+5. ...
 
-## Nitpicks (cosmetic, can ignore)
+## 风险 / 不建议改的
 - ...
 ```
 
-每条 finding 要包含：
-- 文件路径 + 行号（如可定位）
-- 当前文本（短 quote）
-- 为什么是问题
-- 建议怎么改（**不要自己改，只建议**）
-
-把 FAIL/WARN 都写进来，最后 "Top 3" 帮我 prioritize。
+---
 
 ## Rules
 
-- **不修改任何文件** — review-only
-- 你可以 ssh `gpupcy` (`gpupcy2.cluster.local`)，但不必须；纯 local review 也 OK
-- 不需要跑训练 / 不需要起 sbatch；最多读 CSV
-- 信息量优先于篇幅；同质 finding 合并报告
-- 如果有冲突的两处 claim、不确定哪个正确，列出两边 + 给我判断依据，**不要替我决定**
-
-时长预算：~30 分钟人脑 / ~5 分钟读 + grep。
+- **不修改任何文件** —— review-only，给行号 + 当前文本 + 建议替换文本
+- 数字 / 表数据 / 图路径 / 实验 setup rationale **不能改**——只动 prose 风格 + 组织
+- 优先 **行号引用 + 短 quote + 替换 sketch**，避免泛泛 "建议改进"
+- 用 markdown 表格 / bullet，避免长 prose
+- 如果发现某条 finding 不确定（不确定是 AI 味 vs 学术风格），列出来让用户判断，**不要替用户决定**
+- AI-flavored prose 的判断标准：参考 "Anthropic / OpenAI 内部 paper 写作 guideline" 的反例集——overuse 形容词 / 模板 transition / hedging / 三段式 / corporate active-voice 等
