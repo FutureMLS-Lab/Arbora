@@ -109,10 +109,11 @@ def main() -> int:
     frozen = load_frozen(args.frozen_csv)
     segs = load_timeline(args.timeline_csv)
 
-    # Convention conversion: SGLang's accept_length includes the always-accepted
-    # bonus target token (floor=1), trainer's simulated_acc_len does not (floor=0).
-    # We standardise everything to trainer convention so all paper figures share
-    # the same axis. README §10.bis documents both conventions.
+    # Legacy convention conversion (off by default since 2026-05-11 audit). The
+    # original intent was to convert raw SGLang accept_length (floor=1) to
+    # trainer simulated_acc_len (floor=0). But empirical cross-check in this
+    # codebase shows the two values are already on the same scale, so the
+    # subtraction over-corrects. Kept here for legacy/manual use only.
     if args.subtract_bonus != 0.0:
         for r in frozen:
             r["AL_mean"] = r["AL_mean"] - args.subtract_bonus

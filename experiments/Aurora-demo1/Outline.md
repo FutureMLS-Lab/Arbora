@@ -588,10 +588,10 @@ Llama R4 start 比 Qwen 高 +0.85（更高 spec-dec ceiling）。**两个 target
 
 | Round | code seg AL (frozen-eval) | drop after cs |
 |---|---:|---:|
-| R1 (seg 1) | 2.77 | −0.30 |
+| R1 (seg 1) | 2.71 | −0.30 |
 | R2 (seg 6) | 3.11 | −0.26 |
-| R3 (seg 11) | 3.24 | −0.21 |
-| R4 (seg 16) | 3.30 | −0.21 |
+| R3 (seg 11) | 3.24 | −0.20 |
+| R4 (seg 16) | 3.28 | −0.20 |
 
 ![Fig 22: Llama 4round frozen-eval trajectory](figures/phase7_llama_4round_seed42/frozen_eval_trajectory.png)
 
