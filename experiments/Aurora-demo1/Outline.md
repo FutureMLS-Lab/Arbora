@@ -1060,7 +1060,7 @@ drop = next − prev（drop < 0 = forgot）。
 | **20** | **§5.4** | **`figures/phase7_anchor_isolation_comparison_llama.png`** | **Fig 15-Llama: 跨 target reproduction，abs Δ 0.925 = 2.5× Qwen** |
 | 21 | §5.2 | `figures/phase7_llama_codetwice_seed42/frozen_eval_trajectory.png` | Llama codetwice frozen-eval |
 | 22 | §5.3 | `figures/phase7_llama_4round_seed42/frozen_eval_trajectory.png` | Llama 4round frozen-eval (120/120 ckpts, refreshed 5/10 after job 94129) |
-| 23 | §5.1 | `figures/phase7_llama_sequential_seed42/03_forgetting_R1_vs_R2.png` | Llama sequential R1 vs R2 配对柱 |
+| 23-Llama | §5.1 | `figures/sequential_forgetting/qwen_vs_llama_sequential.png` | per-domain forgetting drop ratio Qwen 4B vs Llama 8B (cross-target) |
 | 12-Llama | §5.3 | `figures/phase7_llama_4round_seed42/live_al_round_drops_4round__pct_1.png` | Llama 4round cross-round drops |
 | 13-Llama | §5.3 | `figures/phase7_llama_4round_seed42/start_al_round_progression__start.png` | Llama code anchor start-AL × 4 round |
 | 24 | §5.2 | `figures/phase7_llama_codetwice_seed42/al_segment_bins_pct.png` | Llama codetwice 6 段 trajectory |

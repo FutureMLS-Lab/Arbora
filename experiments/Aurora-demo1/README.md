@@ -876,25 +876,15 @@ trainer step counter 累积单调（防 §10.5 bug 6/8 重现）、auto_resubmit
 
 5/25 deadline 还充裕。
 
-### §11.4 关键 metric（paper §5.7 核心 Table — 3-way comparison）
+### §11.4 关键 metric（SUPERSEDED — Phase 8 replay 不进 paper）
 
-> **Source**（待 Phase 8 完）: `analysis/replay_drop_comparison.py` (NEW 脚本) 读取 sequential 81622 + Phase 8 A 89372 + Phase 8 B' 89377 三个 al_segment_bins.csv
-
-R1 末段 → R2 起段 各 domain AL drop（pct_1 binning）对比：
-
-| domain | sequential (81622) | Variant A (stratified) | Variant B' (1% reservoir) | A mitigation % | B' mitigation % |
-|---|---:|---:|---:|---:|---:|
-| math | +0.66 | TBD | TBD | TBD | TBD |
-| code | +0.39 | TBD | TBD | TBD | TBD |
-| commonsense | +0.32 | TBD | TBD | TBD | TBD |
-| finance | +0.16 | TBD | TBD | TBD | TBD |
-| chat | +0.05 | TBD | TBD | TBD | TBD |
-| **mean** | **+0.32** | **TBD** | **TBD** | **TBD** | **TBD** |
-
-**Success criterion**：
-- A：with-labels assumption 下 mean mitigation ≥ 40%（A 用 6K replay，多预算）
-- B'：without-labels production 下 mean mitigation ≥ 25%（B' 用 3.6K，少预算）
-- **Paper 主 claim**："Periodic 1% replay of past requests (no domain labels needed) reduces R2 forgetting drop by Y% on Qwen3-4B (Variant B')；with explicit per-domain labels (Variant A) gain extra X% (B' → A)."
+> **状态**：本节是 Phase 8 启动前的 planning placeholder（TBD 表）。Phase 8 已完成
+> （job 89372 + 89377），mitigation 实测数字在 §11 header 表 + §11.6 Job log。**Replay
+> mitigation 整体不再进入 paper Outline §6**（paper §6 改为 MoS proposal，详 §12.4 #3），
+> 因此本"paper §5.7 核心 Table"已 superseded。保留为历史规划记录。
+>
+> 实际 mitigation 数字看 §11 header / §11.6 Job log；或直接看
+> `figures/phase8_qwen_replay_mitigation/03_replay_mitigation_combined.png`（Fig 28 historical）。
 
 ### §11.5 风险与防护（基于 Phase 6/7 lessons）
 
@@ -961,48 +951,15 @@ R1 末段 → R2 起段 各 domain AL drop（pct_1 binning）对比：
 - `phase7_llama_codetwice_seed42` bench wave 86890→ingest_event_log ✅ 360 cells (clean)
 - `phase7_llama_4round_seed42` bench wave: 初轮 87738+87739 跑 86046 partial (112/120 ckpts)；5/10 job 94129 补跑 missing iter_56501-60001 8 个 ckpts，120/120 现已完整 (`frozen_eval_trajectory_phase7_llama_4round.csv` 1200 rows)。
 
-### §12.2 论文 Figure 索引（按 section 顺序）
+### §12.2 论文 Figure 索引
 
-paper Section 顺序的 figure 总表，详细 path + source + 状态：
-
-| Fig | Outline § | Path | 状态 |
-|---|---|---|---|
-| 3 | §5.1 | `figures/sequential_seed42/06_AL_vs_requests.png` | ✅ |
-| 4 | §5.1 | `figures/sequential_seed42/03_forgetting_R1_vs_R2.png` | ✅ |
-| 5 | §5.1 | `figures/sequential_seed42/05_round2_recovery_dynamics.png` | ✅ |
-| 6 | §5.2.2 | `figures/comparison_runs/04_trajectories_with_seq_shading.png` | ✅ 4-run |
-| 7 | §5.2.2 | `figures/comparison_runs/03_forgetting_delta_per_run.png` | ✅ 4-run |
-| 10 | §5.3 | `figures/phase6_codetwice_seed42/al_segment_bins_pct.png` | ✅ |
-| 11 | §5.4.1 | `figures/phase6_4round_codereuse_seed42/al_segment_bins_pct.png` | ✅ |
-| 12 | §5.4.1 | `figures/phase6_4round_codereuse_seed42/live_al_round_drops_4round__pct_1.png` | ✅ |
-| 13 | §5.4.3 | `figures/phase6_4round_codereuse_seed42/start_al_round_progression__start.png` | ✅ |
-| 14 | §5.4.3 | `figures/phase6_4round_codereuse_seed42/start_al_round_progression__delta.png` | ✅ |
-| **15** | **§5.5** | **`figures/phase6_anchor_isolation_comparison.png`** | ✅ **HEADLINE Qwen** |
-| 16 | §5.3.2 | `figures/phase6_codetwice_seed42/frozen_eval_trajectory.png` | ✅ |
-| 17 | §5.4.4 | `figures/phase6_4round_codereuse_seed42/frozen_eval_trajectory.png` | ✅ |
-| 18 | §5.4.2 | `figures/phase6_4round_codereuse_seed42/live_al_round_progression.png` | ✅ |
-| 19 | §5.4.3 | `figures/phase6_4round_codereuse_seed42/code_anchor_start_al_table.png` | ✅ |
-| **20** | **§5.6.4** | **`figures/phase7_anchor_isolation_comparison_llama.png`** | ✅ **HEADLINE Llama，已 refresh w/ 90438** |
-| 21 | §5.6.2 | `figures/phase7_llama_codetwice_seed42/frozen_eval_trajectory.png` | ✅ |
-| 22 | §5.6.3.a | `figures/phase7_llama_4round_seed42/frozen_eval_trajectory.png` | ✅ 120/120 ckpts (refreshed 5/10 after job 94129) |
-| 23 | §5.6.1 | `figures/phase7_llama_sequential_seed42/03_forgetting_R1_vs_R2.png` | ✅ |
-| 24 | §5.6.2 | `figures/phase7_llama_codetwice_seed42/al_segment_bins_pct.png` | ✅ |
-| 25 | §5.6.3 | `figures/phase7_llama_4round_seed42/al_segment_bins_pct.png` | ✅ refreshed (90438 full) |
-| 26 | §5.6.1 | `figures/phase7_llama_sequential_seed42/al_segment_bins_pct.png` | ✅ |
-| 27 | §5.6.1 | `figures/phase7_llama_sequential_seed42/01_acc_len_full_trajectory.png` | ✅ |
-| **28** | **§5.7.1** | **`figures/phase8_qwen_replay_mitigation/03_replay_mitigation_combined.png`** | ✅ **HEADLINE Mitigation** |
-| 29 | §5.7.2 | `figures/phase8_qwen_replay_mitigation/02_trajectory_3way.png` | ✅ |
-| 30 | §5.7.1 | `figures/phase8_replay_seed42/01_acc_len_trajectory.png` | ✅ |
-| 31 | §5.7.1 | `figures/phase8_replay_reservoir_seed42/01_acc_len_trajectory.png` | ✅ |
-| 32 | §5.7.1 | `figures/phase8_replay_seed42/al_segment_bins_pct.png` | ✅ |
-| 33 | §5.7.1 | `figures/phase8_replay_reservoir_seed42/al_segment_bins_pct.png` | ✅ |
-| (5.6.3.b/c Llama ΔR3→R4 + start AL) | §5.6.3.b/c | `figures/phase7_llama_4round_seed42/live_al_round_drops_4round__pct_1.png`, `live_al_round_progression.png`, `start_al_round_progression__start.png` | ✅ all refreshed (90438) |
-| 30/31 (per-layer attn_k heatmap) | §5.8.2 | `figures/phase6_4round_codereuse_seed42/per_layer_forgetting_heatmap.png`, `figures/phase6_4round_codereuse_seed43/per_layer_forgetting_heatmap.png` | ✅ cross-seed |
-| (throughput cross-domain heatmap + slope) | §5.8.3 | `figures/throughput_analysis/*.png` | ✅ 4-run aggregate |
-
-跨 seed 同结构 figures (phase6_*_seed43)：均 ✅（10-bis、11-bis、12-bis、13-bis、14-bis、15-bis、18-bis）
-
-**Cross-checked 2026-05-09**：59 figure refs in Outline+README，all exist on disk (full python script verification)。
+> **Canonical figure index 在 `Outline.md` Appendix A**（Fig 1–37 + cross-seed bis + 跨 target 变体）。
+> 那里跟 paper 正文 section 编号实时同步、所有 path 验证存在。
+>
+> 本节早期版本（按旧 §5 编号 + 包含已删 Fig 4/5/7/18 + 仍列 Phase 8 replay）已被 supersede，
+> 故不再在 README 维护重复表，避免与 Outline 不同步。Phase 8 replay figures 仍存在
+> `figures/phase8_replay_*/` 与 `figures/phase8_qwen_replay_mitigation/` 下作为 historical artifact
+> （详 §11），但不进 paper Outline §6（paper 主推 MoS，详 §12.4 #3）。
 
 ### §12.3 已知 missing / not budgeted
 
