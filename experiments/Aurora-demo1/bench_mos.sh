@@ -124,6 +124,14 @@ bench_one() {
         echo "GPU=$gpu  SKIP (already done): ${d} ${round} rep=${rep}"
         return 0
     fi
+    # Pre-flight ckpt existence assertion. Guards against mid-bench external
+    # deletion (cf. 94641 incident 2026-05-12 02:15-02:31 where 12 cells wasted
+    # 17min each on missing-config OSError). Fail fast instead.
+    if [[ ! -f "$iter_dir/config.json" || ! -f "$iter_dir/model.safetensors" ]]; then
+        echo "FATAL gpu=$gpu cell=${d}|${round}|${rep}: ckpt missing — $iter_dir" >&2
+        echo "FAIL gpu=$gpu cell=${d}|${round}|${rep}|MISSING_CKPT|$iter_dir" >> "$RESULTS_ROOT/failures.log"
+        return 1
+    fi
     # Each domain has a fixed N reqs in round{1,2}/X.jsonl (24K). Bench takes
     # the whole jsonl as eval prompts via --benchmark-list.
     local n
