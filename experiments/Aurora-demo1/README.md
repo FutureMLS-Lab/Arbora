@@ -40,8 +40,10 @@ submission（投稿目标 2026-05-02 确认）。
 | Independent paper audit (REVIEW_PROMPT.md → REVIEW_REPORT.md) | ✅ 5/10 | 2 BLOCKER + 4 MAJOR + 5 MINOR；BLOCKER + MAJOR 全部修完 |
 | **Phase 8 MoS specialist data 重采样** | ✅ 5/10 | `tools/build_specialist_data.py`：HF source seed=42 shuffle [50K:74K] 切片，与 §4.2 240K bench 不重叠。chat 23997 / code 24000 / cs 24000 / **finance 18712** (HF source 上限) / math 24000 = total 114709 reqs |
 | Phase 8 MoS response generation (specialists + b2_mix) | 🏃 RUNNING | jobs **94123** (specialists, 5×24K，gpuh2002，5/10 03:36 启动) + **94125** (b2_mix 115K，PENDING) |
-| Phase 8 MoS specialist + B2 training (SpecForge offline) | ⏸ pending | 等 response gen 完，6 个 sbatch (`train_specialist.sh` for math/code/cs/finance/chat/b2_mix) |
-| Phase 8 MoS-Oracle + B2 bench on §4.2 240K | ⏸ pending | 等训练完，2 个 sbatch (`bench_mos.sh` mos_oracle / b2_mix)；用 `customjsonl` benchmarker 跑 round{1,2}/X.jsonl |
+| Phase 8 MoS specialist + B2 training (SpecForge offline) | ✅ 5/11 | 5 specialist (~25min/each) + b2_mix (78min) 全 epoch_2_step_*/{config,safetensors} 落盘，verify_specialist_training.py 6/6 OK |
+| Phase 8 MoS-Oracle bench (94640) | ✅ 5/11 19:47 | 20 cells, **preliminary OVERALL mean AL = 1.825** (math 3.04 / code 1.71 / cs 1.81 / fin 1.29 / chat 1.27)。VS B1 §4.2 R2 live-AL 2.38 低 0.55——**uniform −0.5 gap 在所有 5 domain 都出现，触发独立 audit**（详见 REVIEW_PROMPT_MOS.md） |
+| Phase 8 B2 frozen-pretrained-on-all bench (94641) | 🏃 RUNNING | 20 cells × 3 wave，ETA ~17-20:00 5/12 |
+| Phase 8 finalize (94781) | ⏸ Dependency afterany:94640:94641 | 自动 aggregate + plot 当 b2 完成 |
 
 详细数字、figure 路径、per-experiment finding 全部在 `Outline.md` §5。本表只跟踪
 SLURM job 状态。

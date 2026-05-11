@@ -701,22 +701,64 @@ round2，5 个 domain）。三个 system 各跑一次 spec-decode（同 SGLang s
 B1 已经在 §4.2 跑过，**直接拿 sequential R2 数据**（mean AL = 2.40）；
 B2 + MoS-Oracle 需要新跑。
 
-### 6.2 期望结果（数据待回填）
+### 6.2 实测结果（**preliminary，2026-05-11 part 1：MoS-Oracle 完成，B2 still RUNNING**）
 
-| 系统 | mean AL on 240K | 关键比较 | 期望落点 |
-|---|---:|---|---|
-| B1 single online draft | 2.40 | (已有数据) | — |
-| B2 frozen pretrained-on-all | ? | B2 vs B1：online finetune 跟 frozen mix 哪个更好 | ~2.30-2.50 |
-| **MoS-Oracle** | **?** | **MoS-Oracle vs B1**：routing 是否优于 online finetune | **≥ 2.55** |
-| | | **MoS-Oracle vs B2**：specialization 是否优于 mixed pretrain | **≥ B2 + 0.10** |
+#### MoS-Oracle 数字（94640 完成 2026-05-11 19:47，20 cells × 5 domain × 2 round × 2 rep 全 exit=0，trainer floor=0）
 
-**判定标准**：
-- MoS-Oracle ≥ B1 + 0.10 → 可 claim "换部署方式优于 online finetune"
-- MoS-Oracle ≥ B2 + 0.10 → 可 claim "specialization 在相同训练 compute 下
-  确实优于 mixed pretrain"，i.e. routing 不是冗余
+| Domain | B1 §4.2 R2 steady-state (live-AL) | **MoS-Oracle (frozen bench)** | gap |
+|---|---:|---:|---:|
+| math | 3.481 | **3.039** | −0.442 |
+| code | 2.228 | **1.711** | −0.517 |
+| commonsense | 2.370 | **1.814** | −0.557 |
+| finance | 1.924 | **1.288** | −0.636 |
+| chat | 1.877 | **1.273** | −0.604 |
+| **OVERALL** | **2.376** | **1.825** | **−0.551** |
 
-如果两个 ≥ 都成立，§6 上 paper headline 数字。如果其中一个不达，paper
-里把 MoS 降为 "limited evidence" 或讨论。
+![Fig 37: §6.2 MoS-Oracle vs B1 (B2 still running)](figures/mos_bench/comparison_3way.png)
+
+**意外结果：MoS-Oracle 在所有 5 个 domain 上都比 B1 低 0.44-0.64 AL，整体低 23%。**
+
+#### 这是不是 paper "shippable" 的 negative result？需要分情况讨论
+
+**Caveat 1（apples-to-oranges 不可比）**：B1 数字来自 §4.2 sequential R2 *live-AL*
+（trainer 持续在线更新中的 AL）；MoS-Oracle 是 frozen draft inference。直接对比不
+等价。Apples-to-apples B1 应该是「把 §4.2 sequential R2 末态 ckpt 冻结，再在
+同 240K traffic 上跑 bench_mos.sh 一遍」——这个 bench job 暂未跑。
+
+**Caveat 2（训练预算 ~10× 差距）**：
+- B1（Aurora online，batch=1 per step）：240K reqs × 1 update/req = 240K weight updates total（每 domain ~48K）
+- MoS specialist（SpecForge offline，batch=2×8 GPU = effective 16，3 epoch）：24K/16 × 3 = **4,500 updates/domain**
+- MoS = **~10% of B1 training compute**。Underfit 嫌疑大。
+
+**Caveat 3（数据 OOD by design）**：MoS specialist 训练用 **新采样 24K reqs/domain**（HF source 行 [50K:74K]），bench 用 §4.2 行 [0:48K]。同 domain 但不同
+具体 prompts。这是 *有意* 避免 memorization advantage，但代价是 specialist 在
+bench 上是 mild OOD（vs B1 已 train on bench prompts 本身）。
+
+#### B2 对比（仍 RUNNING，预计 ~17-20:00 5/12 出结果）
+
+| 关键比较 | 含义 |
+|---|---|
+| MoS-Oracle vs **B2** (same training compute, same epochs, same trainer) | 直接 fair compute-matched 对照 |
+| 如果 MoS-Oracle ≥ B2 + 0.10 | routing-to-specialist 确实有效——可 claim mitigation works |
+| 如果 MoS-Oracle ≈ B2 | mixed-pretrain 已经够好，routing 是冗余的 |
+| 如果 MoS-Oracle < B2 | specialization 反而损失（unlikely 但可能） |
+
+**判定**：把 B2 当 main baseline，MoS-Oracle vs B2 才是 §6 的核心 claim。MoS vs
+B1 的 gap 主要反映 training compute 不对等 + frozen vs online 区别，不直接反驳
+MoS 假设。
+
+#### 待审核的潜在 bug（请见 `REVIEW_PROMPT.md` §13）
+
+数字一致性 −0.5 AL 在所有 domain 都出现，**异常 uniform**——可能不只是 underfit。
+潜在 code/logic bug：
+1. specialist 数据切片是否真的没跟 §4.2 240K 重叠？
+2. SpecForge train_eagle3.py 是否真的训练在了对的 specialist 数据上？
+3. bench_mos.sh 是否路由对的 specialist 到对的 domain cell？
+4. aggregate_mos_bench.py 是否正确处理 SGLang accept_length → trainer floor=0？
+5. customjsonl benchmarker 是否正确加载 prompts？
+6. specialist 训练是否实质上 underfit（final loss 跟 baseline draft 比是否合理）？
+
+独立 audit 已发起，结果会回填到 `REVIEW_REPORT_MOS.md`。
 
 ### 6.3 工程量预算（Qwen 4B only，不做 Llama specialist）
 
