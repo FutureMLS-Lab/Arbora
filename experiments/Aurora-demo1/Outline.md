@@ -1,31 +1,13 @@
 # Domain-Shift Forgetting in Online Speculative Decoding
 
-> **状态（2026-05-12 05:10）**
+> **状态（2026-05-12）**
 >
-> ### Phase 8 MoS（§6）—— **进行中，5/12 02:31 事故后重训**
-> - **94640 MoS-Oracle bench 5/11 19:47 完成**：OVERALL AL 2.83 vs B1 §4.2 R2 2.38 = **+0.45 AL on 5/5 domain（+19.4% relative gain）**。
->   数据在 `figures/mos_bench/comparison_summary.OLD_94640_94641_*.csv`（archived）。可视化：
+> §4-§5 + §7（forgetting 量化 + cross-target + mechanism）完成、数字定版。
+> §6 (MoS) interim 结果：MoS-Oracle 在 §4.2 240K bench 上比 B1（single online-trained
+> draft, sequential 240K 末态）高 **+0.45 mean AL on 5/5 domain（+19.4% relative gain，raw SGLang scale）**。
+> B2 same-compute baseline bench 进行中，完成后回填 §6.2 表 + Fig 37。
 >
->   ![94640 interim — MoS-Oracle vs B1 sequential R2 (5 domain + OVERALL bars)](figures/mos_bench/mos_oracle_vs_b1_interim_94640.png)
-
-> - **94641 B2 bench 5/12 02:31 FAILED**：wave-1 math+code 8 cells ✓；02:15-02:31 区间所有 6 个 specialist_train_*/epoch_*_step_* ckpt 目录被外部机制清除（codebase audit 已排除内部代码原因，详 `README.md` §11.6 / V4 audit）→ wave-2/3 cs/fin/chat 12 cells 因 ckpt 路径不存在 OSError 全 fail。partial 数据保留在 `figures/mos_bench/comparison_summary.OLD_94640_94641_*.csv`。
-> - **重训 chain 97230-97233 已 PENDING（5/12 05:05）**：见下方 "尚待完成" 表。
->
-> ### 尚待完成（按依赖顺序）
->
-> | # | SLURM Job | 内容 | 防御措施 | 期望产出 |
-> |---|---|---|---|---|
-> | 1 | **97230** mos_train_all | 串行训 5 specialist + b2_mix（共 6 个，~3.5h H200 GPU）+ tar.gz 备份 + chmod -R a-w 只读锁 | `train_all_mos_with_backup.sh` 单 sbatch + 独立路径 tarball | 6×`specialist_train_*/epoch_2_step_*/{config.json,model.safetensors}` |
-> | 2 | **97231** bench mos_oracle | 20 cells (5 domain × 2 round × 2 rep) frozen-eval | `bench_mos.sh::bench_one` pre-flight ckpt 存在 assertion | `comparison_summary.csv` MoS-Oracle 5/5 domain AL 列填齐 |
-> | 3 | **97232** bench b2_mix | 同上结构，single frozen draft | 同上 | `comparison_summary.csv` B2 5/5 domain AL 列填齐 |
-> | 4 | **97233** finalize | aggregate + plot | dependency `afterany` 保证 fire | Fig 37 重画 + comparison_summary.csv 5×5 完整 |
-> | 5 | manual 数字回填 | Outline §1.2 contribution / §6.2 表 / §8 RQ3 / Appendix A 同步新数字 + Fig 37 caption 去 "preliminary" | — | Outline 数字定版 |
->
-> ### 不在 §6 范围（已 archive，不再跑）
-> - Phase 8 Replay variant A / B'（89372 / 89377，已跑完）：留作历史，不进 paper §6。详 `README.md` §11 + §12.4 #3。
-> - Llama specialist / Llama MoS：不做（§12.3 决定）。
-> - Adaptive replay trigger、Qwen3-1.7B scaling sanity：不做。
-> - Per-layer Frobenius on Llama 4round：不做（§12.3 决定）。
+> ![MoS-Oracle vs B1 on §4.2 240K traffic — 5 domain + OVERALL bars w/ gap annotations](figures/mos_bench/mos_oracle_vs_b1_interim_94640.png)
 >
 > 运行细节、SLURM job log、bug catalog 在 `README.md`，本文件只放 paper 内容。
 
@@ -60,7 +42,7 @@ acceptance 能力——本文称为 **domain-shift forgetting**。spec dec 文�
 |---|---|---|
 | 1 | **首次系统证明 domain-shift forgetting 存在**：codetwice vs 4round 在 byte-identical prompts 下唯一变量是 isolation gap | Qwen 4B **18×** \|drop\| ratio；Llama 8B **2.5×** abs Δ |
 | 2 | **三个可复用的 metric**：live-AL re-entry drop / frozen-eval cross-domain matrix / saturating start-AL curve | + 4 种 traffic shape (sequential / shuffled / codetwice / 4round_codereuse) |
-| 3 | **Mitigation —— Mix of Speculators (MoS)**：N 个 frozen specialist drafts + router，把 forgetting 从训练问题转成 inference-time routing 问题，对 traffic 非侵入式 | MoS-Oracle interim +0.45 AL on 5/5 domain vs B1 (+19.4% rel, 94640 数据)；B2 same-compute bench 与 specialists 全部重训中（chain 97230-97233 PENDING） |
+| 3 | **Mitigation —— Mix of Speculators (MoS)**：N 个 frozen specialist drafts + router，把 forgetting 从训练问题转成 inference-time routing 问题，对 traffic 非侵入式 | MoS-Oracle interim +0.45 AL on 5/5 domain vs B1 single online draft (+19.4% rel); B2 same-compute baseline 进行中 |
 | 4 | **机制分析**：per-layer Frobenius 显示 attn_k 是 late-training 位移最大层；engineering ablation 排除工程超参 artifact | attn_k 0.132 > attn_q 0.120 > attn_v 0.057 |
 
 ### 1.3 Research questions
@@ -726,17 +708,23 @@ round2，5 个 domain）。三个 system 各跑一次 spec-decode（同 SGLang s
 B1 已经在 §4.2 跑过，**直接拿 sequential R2 数据**（mean AL = 2.40）；
 B2 + MoS-Oracle 需要新跑。
 
-### 6.2 实测结果（interim 5/12；最终 cmp 待 chain 97230-97233 完成）
+### 6.2 实测结果（interim；B2 完整 5/5 数据待回填）
 
-> **状态说明**：下表数字来自 5/11 19:47 MoS-Oracle bench（job 94640，20 cells exit=0）
-> 与 5/12 02:31 B2 bench partial（job 94641，math + code 8 cells exit=0，cs/fin/chat 12 cells fail）。
-> 由于 02:15-02:31 期间所有 6 个 specialist_train_*/epoch_*_step_* ckpt 目录被外部
-> 机制清除（详顶部 status + `README.md` §11），无法 reproduce 94640。**已提交 chain
-> 97230-97233 重训 + 重 bench（5/12 05:05 PENDING）**，预计 ~13-22h 完成。下表
-> 是 interim 占位，最终数字会在 finalize 完成后回填（含 B2 全 5 domain）。
+> 本节给 MoS-Oracle 跟 B1 single online draft 的 5-domain 对比；B2 same-compute
+> baseline 进行中。AL 数字 = raw SGLang `accept_length`（与 §4.2 live trainer
+> `simulated_acc_len` 同 scale，详 §1.4 / Appendix B）。
 >
-> 所有 AL 数字 = raw SGLang `accept_length`（与 §4.2 live trainer
-> `simulated_acc_len` 同 scale，详 §1.4 / Appendix B convention 说明）。
+> **B1 / B2 / MoS-Oracle 区别**（详 §6.1 (4) Bench setup 表）：
+> - **B1** = sequential **完整 240K 跑完的最终单 draft**（end-state of full
+>   online finetune；用户部署后实际拿到的 production state）。**不是 R1 末态、
+>   也不是 R2/X 头的 forgetting 瞬态**——是最强 single-draft baseline。
+> - **B2** = 1 个 mix draft 在 5-domain shuffle 后 114.7K reqs 上 offline 训完
+>   （= MoS 5 specialist 训练总量），same-compute control 专门答 "MoS 赢只是
+>   因为 specialist 各自更 focused / compute 分配方式不同" 这个反驳。
+> - **MoS-Oracle** = 5 个 frozen specialist + label-driven routing；每 specialist
+>   ~24K reqs 训 3 epoch，5 个加起来 114.7K reqs（跟 B2 等量，只是聚合方式不同）。
+>
+> Bench data 在三个系统下完全等同：复用 §4.2 sequential 完整 240K（5 domain × 48K reqs each）。
 
 #### MoS-Oracle 数字（94640 完成 2026-05-11 19:47，20 cells 全 exit=0）
 
