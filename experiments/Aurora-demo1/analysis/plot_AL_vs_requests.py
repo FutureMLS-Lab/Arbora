@@ -651,8 +651,8 @@ def main():
             i * per_seg / 1000, color="black", linestyle=":", alpha=0.30, linewidth=0.7
         )
 
-    # NOTE: trainer-convention floor=0 (no SGLang bonus token). Random init
-    # AL ≈ 0; a y=0 line would coincide with the axis bottom, so we omit it.
+    # NOTE: raw AL scale; random init AL ≈ 0 coincides with axis bottom,
+    # so a y=0 line would be redundant.
 
     ax.set_xlabel("Requests served by SGLang (K)")
     ax.set_ylabel("acc_len")

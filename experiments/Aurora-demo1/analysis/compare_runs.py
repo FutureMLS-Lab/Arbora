@@ -470,8 +470,8 @@ def fig_trajectories_with_shading(runs, out):
             color=DOMAIN_SHADE_COLORS[domain],
         )
 
-    # NOTE: trainer-convention floor=0 (no SGLang bonus token). Random init
-    # AL ≈ 0; we don't draw a separate baseline line.
+    # NOTE: raw AL scale; random init AL ≈ 0; we don't draw a separate
+    # baseline line.
 
     ax.set_xlim(0, 1)
     ax.set_ylim(0.5, ymax)

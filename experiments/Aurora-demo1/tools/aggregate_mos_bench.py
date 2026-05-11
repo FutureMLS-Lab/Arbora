@@ -11,7 +11,7 @@ Schema (top level dict, with bench_name as the metrics key):
       "<bench_name>": [
         {"batch_size": 1, "steps": 5, ..., "metrics": [
             {"latency": ..., "output_throughput": ...,
-             "accept_length": <SGLang floor=1, includes bonus token>}
+             "accept_length": <raw SGLang accept_length>}
         ]}
       ]
     }

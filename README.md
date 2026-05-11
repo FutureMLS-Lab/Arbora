@@ -13,7 +13,7 @@
 
 ## Headline figures
 
-All paths are relative to the repository root. AL = accept length under the trainer convention (floor=0, no bonus token).
+All paths are relative to the repository root. AL = raw SGLang `accept_length` (same scale as trainer `simulated_acc_len` in this codebase; see `experiments/Aurora-demo1/README.md` §7).
 
 | Fig | Path | Caption |
 |---|---|---|

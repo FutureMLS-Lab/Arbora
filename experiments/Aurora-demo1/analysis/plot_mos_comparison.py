@@ -184,7 +184,7 @@ def main() -> int:
                         fontweight="bold", color=color)
     ax.set_xticks(x)
     ax.set_xticklabels([*DOMAINS, "OVERALL"], fontsize=11)
-    ax.set_ylabel("mean AL on §4.2 sequential 240K bench (trainer floor=0)",
+    ax.set_ylabel("mean AL on §4.2 sequential 240K bench (raw SGLang scale)",
                   fontsize=11)
     ax.set_title("§6.2 MoS-Oracle vs B1 / B2 baselines on §4.2 sequential 240K traffic\n"
                  "All systems share same target Qwen 4B + same SGLang spec-decode setup",

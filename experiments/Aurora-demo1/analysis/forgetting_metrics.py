@@ -123,9 +123,8 @@ def main() -> int:
         dom = m.group(2)
         seg_window[(rnd, dom)] = (t0, t1)
 
-    # Group frozen-eval AL by (iter_name, eval_domain). Subtract --subtract-bonus
-    # so the script always operates in trainer-convention floor=0, no matter
-    # whether the input CSV is raw SGLang (default) or already-converted.
+    # Group frozen-eval AL by (iter_name, eval_domain). --subtract-bonus is a
+    # legacy/manual knob (default 0.0 → raw SGLang passthrough; see README §7).
     frozen_iter_eval: dict[tuple[str, str], list[float]] = defaultdict(list)
     for r in frozen:
         try:

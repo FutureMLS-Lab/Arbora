@@ -90,8 +90,8 @@ baseline-1 → 仅作 secondary finding（详见 §6）。
   config-list `"1,5,1,6"`
 - **Traffic data**：`export DATASET=...` 覆盖 Aurora 默认 `merged_train_data.jsonl`，
   否则实验失效
-- **AL floor=0**：trainer convention（不含 bonus token）；frozen-eval 原始 SGLang
-  值已减 1 转成 trainer 约定（详见 §7）
+- **AL scale**：本仓库实测 SGLang `accept_length` 与 trainer
+  `simulated_acc_len` 同 scale（详见 §7），全文统一 raw 报数
 
 ### 1.4 Conda env
 
@@ -642,7 +642,7 @@ Qwen replay 246K reqs ≈ Phase 6 sequential 9.58h × 1.025 = **~10h on Qwen**�
 
 #### §10.4.1 Sequential — RQ1 retention/forgetting reproduces
 
-> Source: `figures/phase7_llama_sequential_seed42/summary.txt`; Phase 6 baseline `figures/sequential_seed43/summary.txt` (live-AL trainer convention floor=0)
+> Source: `figures/phase7_llama_sequential_seed42/summary.txt`; Phase 6 baseline `figures/sequential_seed43/summary.txt` (live-AL, raw scale)
 
 | Domain | Qwen Phase 6 R1 | R2 | Δ | Llama Phase 7 R1 | R2 | Δ |
 |---|---:|---:|---:|---:|---:|---:|

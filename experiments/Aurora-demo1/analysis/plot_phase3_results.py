@@ -377,8 +377,8 @@ def fig2_per_segment_box(acc_lens, seg_ranges, fig_dir, shuffled=False):
         fontweight="bold",
         ha="center",
     )
-    # NOTE: trainer-convention floor=0 (no SGLang bonus token). Random init
-    # AL ≈ 0 collapses onto axis bottom, no separate baseline line drawn.
+    # NOTE: raw AL scale; random init AL ≈ 0 collapses onto axis bottom,
+    # no separate baseline line drawn.
     ax.set_ylabel("acc_len")
     ax.set_title("Per-Segment acc_len Distribution: Domain Shifts Cause High Variance")
     ax.legend(loc="upper left")

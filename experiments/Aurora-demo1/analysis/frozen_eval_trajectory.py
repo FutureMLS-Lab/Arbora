@@ -105,17 +105,15 @@ def main() -> int:
     frozen = load_frozen(args.frozen_csv)
     segs = load_timeline(args.timeline_csv)
 
-    # Legacy convention conversion (off by default since 2026-05-11 audit). The
-    # original intent was to convert raw SGLang accept_length (floor=1) to
-    # trainer simulated_acc_len (floor=0). But empirical cross-check in this
-    # codebase shows the two values are already on the same scale, so the
-    # subtraction over-corrects. Kept here for legacy/manual use only.
+    # Legacy/manual subtraction (off by default). Raw SGLang accept_length and
+    # trainer simulated_acc_len are empirically on the same scale in this
+    # codebase, so no conversion is needed. Kept as an opt-in knob only.
     if args.subtract_bonus != 0.0:
         for r in frozen:
             r["AL_mean"] = r["AL_mean"] - args.subtract_bonus
         print(
-            f"[frozen_eval_trajectory] Subtracted bonus={args.subtract_bonus} from "
-            f"raw SGLang AL → trainer-convention floor=0",
+            f"[frozen_eval_trajectory] Subtracted bonus={args.subtract_bonus} "
+            f"from raw SGLang AL (legacy/manual mode)",
             file=sys.stderr,
         )
 
@@ -362,7 +360,7 @@ def main() -> int:
         "trainer iter step  (~PER_SEGMENT/SAVE_INTERVAL ckpts per training segment)"
     )
     ax.set_ylabel(
-        "frozen-eval AL  (trainer convention, floor=0; mean over 2 reps; held-out 200-400 prompt set)"
+        "frozen-eval AL  (raw SGLang accept_length; mean over 2 reps; held-out 200-400 prompt set)"
     )
     title_run = args.frozen_csv.stem.replace("frozen_eval_trajectory_", "")
     ax.set_title(

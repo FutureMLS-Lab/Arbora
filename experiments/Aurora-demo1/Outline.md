@@ -119,8 +119,10 @@ deterministic shuffle 后切成 round1 / round2 各 5 × 24K。所有训练实�
 
 | Metric | 来源 | 范围 | 用途 |
 |---|---|---|---|
-| **Live AL** | trainer per-step log (`acc_len_per_step.tsv`)，floor=0 | [0, 5] | 训练时实时观测；只在训练 prompts 上测；含 batch noise |
-| **Frozen-eval AL** | snapshot bench wave 在 5 个 unseen 200-400 prompt set 上跑，**raw SGLang accept_length（已 verified 跟 trainer log 同 scale）** | [0, 5+] | 真实 capability 测度；unseen prompts；论文主依赖 |
+| **Live AL** | trainer per-step log (`acc_len_per_step.tsv`) — raw `simulated_acc_len` | [0, 5] | 训练时实时观测；只在训练 prompts 上测；含 batch noise |
+| **Frozen-eval AL** | snapshot bench wave 在 5 个 unseen 200-400 prompt set 上跑 — raw SGLang `accept_length` | [0, 5+] | 真实 capability 测度；unseen prompts；论文主依赖 |
+
+两者在本仓库实测同 scale（详 §1.4 / Appendix B），全文统一 raw 报数。
 
 **测量窗口**：所有 "end-of-segment" / "start-of-segment" AL 数字都用每段
 **最后 / 最前 1% （pct_1 bin，约 240 reqs at PER_SEG=24K）** 取均值，与 §4.5 的 pct_1 binning
@@ -253,7 +255,7 @@ forgetting？
 in-noise）；4 个跨域切换 |drop| 全部 ≥ 10× SE（高度显著）→ **forgetting 是
 跨域现象，同域重曝几乎无 drop**。
 
-![Fig 10: codetwice 6 段完整 live-AL trajectory（trainer floor=0）](figures/phase6_codetwice_seed42/al_segment_bins_pct.png)
+![Fig 10: codetwice 6 段完整 live-AL trajectory](figures/phase6_codetwice_seed42/al_segment_bins_pct.png)
 
 #### Frozen-eval：unseen prompts 上是否也有 forgetting
 

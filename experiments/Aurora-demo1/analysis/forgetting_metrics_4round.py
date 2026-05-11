@@ -164,7 +164,7 @@ def main() -> int:
         seg_src[(r, dom)] = src
 
     # Group frozen-eval AL by (iter_name, eval_domain), averaging reps later.
-    # Subtract --subtract-bonus so script always operates in trainer floor=0.
+    # --subtract-bonus is a legacy/manual knob (default 0.0 → raw passthrough).
     frozen_iter_eval: dict[tuple[str, str], list[float]] = defaultdict(list)
     for r in frozen:
         try:
