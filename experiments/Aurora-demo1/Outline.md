@@ -1,14 +1,15 @@
 # Domain-Shift Forgetting in Online Speculative Decoding
 
-> **状态（2026-05-10）**
+> **状态（2026-05-12）**
 > - **§4-§5 + §7（Phase 6 / 7）实验完成**：Qwen 4B / Llama 8B 全套 traffic shape
 >   + cross-seed + per-layer Frobenius + throughput cost + engineering ablation。
 >   sign 约定统一为 drop = next − prev（drop < 0 = forgot），Outline + 全部 figure 已校齐。
-> - **§6 MoS（Phase 8）部署中**：specialist data 已重新采样（chat/code/cs/math
->   各 ~24K + finance 18.7K，不与 §4.2 240K bench 重叠）。SLURM job 94123
->   specialists response gen RUNNING、94125 b2_mix gen PENDING。下游训练
->   （`train_specialist.sh`）+ bench（`bench_mos.sh` 含 customjsonl benchmarker）
->   skeleton 就绪，等 response gen 完成自动接力。
+> - **§6 MoS（Phase 8）part 1 完成**：5 specialist + B2-mix 数据重采样（chat/code/cs/math
+>   各 ~24K + finance 18.7K，不与 §4.2 240K bench 重叠）+ SpecForge offline 训练
+>   epoch_2 全部落盘。**MoS-Oracle bench（94640）5/11 19:47 完成**：OVERALL AL
+>   2.83 vs B1 §4.2 R2 2.38 = **+0.45 AL on 5/5 domain（+19.4% relative gain，raw SGLang scale）**。
+>   B2 frozen-mix same-compute bench（94641）RUNNING ETA ~17-20:00 5/12；
+>   finalize（94781 afterany:94640:94641）pending。
 >
 > 运行细节、SLURM job log、bug catalog 在 `README.md`，本文件只放 paper 内容。
 
@@ -43,7 +44,7 @@ acceptance 能力——本文称为 **domain-shift forgetting**。spec dec 文�
 |---|---|---|
 | 1 | **首次系统证明 domain-shift forgetting 存在**：codetwice vs 4round 在 byte-identical prompts 下唯一变量是 isolation gap | Qwen 4B **18×** \|drop\| ratio；Llama 8B **2.5×** abs Δ |
 | 2 | **三个可复用的 metric**：live-AL re-entry drop / frozen-eval cross-domain matrix / saturating start-AL curve | + 4 种 traffic shape (sequential / shuffled / codetwice / 4round_codereuse) |
-| 3 | **Mitigation —— Mix of Speculators (MoS)**：N 个 frozen specialist drafts + router，把 forgetting 从训练问题转成 inference-time routing 问题，对 traffic 非侵入式 | specialist + router + bench 待跑 |
+| 3 | **Mitigation —— Mix of Speculators (MoS)**：N 个 frozen specialist drafts + router，把 forgetting 从训练问题转成 inference-time routing 问题，对 traffic 非侵入式 | MoS-Oracle +0.45 AL on 5/5 domain vs B1 (+19.4% rel); B2 same-compute bench RUNNING |
 | 4 | **机制分析**：per-layer Frobenius 显示 attn_k 是 late-training 位移最大层；engineering ablation 排除工程超参 artifact | attn_k 0.132 > attn_q 0.120 > attn_v 0.057 |
 
 ### 1.3 Research questions
@@ -1000,10 +1001,10 @@ Fig 36 把这三个 variant 的小 drop（左 panel，y 轴 0–0.04）和 4roun
 
 **RQ3 (mitigation)** — **Mix of Speculators (MoS)**：N 个 frozen specialist
 drafts + 一个轻量 router，在 inference time 解决 forgetting，不修改 traffic
-shape、不注入合成请求、对 production pipeline 是非侵入式部署。Specialist
-self-domain AL 应 ≥ §4.2 sequential R1-end-AL（无跨域 forgetting cap）；
-production-realistic mixed-traffic bench 上 MoS-Heuristic 应显著高于
-single-online sequential baseline。详见 §6（实验数据 5/22 回填）。
+shape、不注入合成请求、对 production pipeline 是非侵入式部署。**MoS-Oracle
+（label-driven routing）on §4.2 sequential 240K traffic**：5/5 domain AL 高于 B1
+sequential R2 +0.37 至 +0.56（mean +0.45 = +19.4% relative gain）。B2
+same-compute frozen-mix baseline bench 进行中。详见 §6.2。
 
 ### 8.2 Cross-target robustness
 
@@ -1070,6 +1071,7 @@ drop = next − prev（drop < 0 = forgot）。
 | 34-bis | §7.1 | `figures/phase6_4round_codereuse_seed43/per_layer_forgetting_heatmap.png` | per-layer heatmap seed=43 |
 | **35a** | **§7.2** | **`figures/throughput_analysis/tok_s_trajectory_phase6_codetwice_seed42.png`** | **codetwice 解码吞吐 trajectory** |
 | **35b** | **§7.2** | **`figures/throughput_analysis/tok_s_trajectory_phase6_4round_codereuse_seed42.png`** | **4round 解码吞吐 trajectory** |
+| **35c** | **§7.2** | **`figures/throughput_analysis/cost_bars_4target_2shape.png`** | **per-domain throughput cost bars (4 run × 5 domain, 18 non-zero cells)** |
 | **36** | **§7.3** | **`figures/engineering_ablation/3way_drop_comparison.png`** | **3-way 工程消融 (A control / B accumulate=8 / C wd=0.01)** |
 | **37** | **§6.2** | **`figures/mos_bench/comparison_3way.png`** | **MoS-Oracle vs B1 / B2 on §4.2 240K (preliminary; B2 pending)** |
 

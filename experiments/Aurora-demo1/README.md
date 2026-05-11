@@ -15,7 +15,7 @@ submission（投稿目标 2026-05-02 确认）。
 
 ---
 
-## 当前进度（2026-05-10）
+## 当前进度（2026-05-12）
 
 | Phase | 状态 | 备注 |
 |---|---|---|
@@ -39,7 +39,7 @@ submission（投稿目标 2026-05-02 确认）。
 | Sign convention sweep | ✅ 5/10 | drop = next − prev (drop < 0 = forgot) 整套 sweep 完成；Fig 15 / 15-Llama / 15-bis / 36 + all 4round drops *_pct_1.csv 全部 refresh |
 | Independent paper audit (3 轮 codex review) | ✅ 5/11 | V1/V2/V3 共 3 BLOCKER + 4 MAJOR + 3 MINOR + 2 STILL_BROKEN 全部 resolved |
 | **Phase 8 MoS specialist data 重采样** | ✅ 5/10 | `tools/build_specialist_data.py`：HF source seed=42 shuffle [50K:74K] 切片，与 §4.2 240K bench 不重叠。chat 23997 / code 24000 / cs 24000 / **finance 18712** (HF source 上限) / math 24000 = total 114709 reqs |
-| Phase 8 MoS response generation (specialists + b2_mix) | 🏃 RUNNING | jobs **94123** (specialists, 5×24K，gpuh2002，5/10 03:36 启动) + **94125** (b2_mix 115K，PENDING) |
+| Phase 8 MoS response generation (specialists + b2_mix) | ✅ 5/11 | jobs **94123** (specialists 5×24K, ~7h) + **94125** (b2_mix 115K, ~8h)；6/6 `<domain>_with_resp.jsonl` 落盘并通过 row-count/JSON 校验 |
 | Phase 8 MoS specialist + B2 training (SpecForge offline) | ✅ 5/11 | 5 specialist (~25min/each) + b2_mix (78min) 全 epoch_2_step_*/{config,safetensors} 落盘，verify_specialist_training.py 6/6 OK |
 | Phase 8 MoS-Oracle bench (94640) | ✅ 5/11 19:47 | 20 cells, **OVERALL mean AL = 2.83** (math 4.04 / code 2.71 / cs 2.81 / fin 2.29 / chat 2.27, raw SGLang scale)。VS B1 §4.2 R2 live-AL 2.38 高 **+0.45 on 5/5 domains** (+0.37 to +0.56 each)。 |
 | Phase 8 B2 frozen-pretrained-on-all bench (94641) | 🏃 RUNNING | 20 cells × 3 wave，ETA ~17-20:00 5/12 |
@@ -1023,7 +1023,7 @@ paper Section 顺序的 figure 总表，详细 path + source + 状态：
 
 1. **HEADLINE Qwen 18× isolation \|drop\| ratio** (Outline §4.6 / Fig 15)：codetwice −0.022 / 4round −0.388 → **\|drop\| 18× ratio**（cross-seed seed=43 复测 16.5×）
 2. **HEADLINE Llama 2.5× absolute \|Δ\|** (§5.4 / Fig 15-Llama)：codetwice +0.032 / 4round −0.893 → \|Δ\| 0.925 vs Qwen 0.366 = **2.5× absolute**。Cross-target ratio 上 Qwen mean −12.5% vs Llama mean −14.7%，gap 主要来自 code (Qwen −16.9% vs Llama −29.7%, 1.76×)
-3. **HEADLINE Mix of Speculators (MoS) proposal** (Outline §6)：5 个 frozen specialist drafts (per-domain 24K 重新采样 + 多 epoch 训到 plateau) + Oracle label routing，把 forgetting 从训练问题转为 inference-time routing。Same-compute B2 baseline (5×24K mix) 做对照。实验数据待 specialists 训完 + bench 结果 aggregate（参考本 README §0 当前进度的 Phase 8 行）
+3. **HEADLINE Mix of Speculators (MoS) proposal** (Outline §6)：5 个 frozen specialist drafts (per-domain 24K 重新采样 + 多 epoch 训到 plateau) + Oracle label routing，把 forgetting 从训练问题转为 inference-time routing。**MoS-Oracle bench 5/11 19:47 完成 (job 94640)**：OVERALL AL 2.83 vs B1 §4.2 R2 2.38 = **+0.45 AL on 5/5 domain (+19.4% relative gain, raw SGLang scale)** — math 4.04 / code 2.71 / cs 2.81 / fin 2.29 / chat 2.27。Same-compute B2 baseline (5×24K mix) bench 进行中 (job 94641, ETA ~17-20:00 5/12)；finalize (94781 afterany:94640:94641) 待 B2 完成后自动 aggregate + plot
 
 > Phase 8 Replay 数据（Variant A −67.6%/B' −55.4% on math）保留在本 README §11
 > 作为历史记录；由于测量位置 shift + production 不能注入合成请求，已不进

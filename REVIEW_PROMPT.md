@@ -1,281 +1,227 @@
-# Codex Review — AL convention cleanup commit `c3f1888`
+# Codex Review — Full Project Sanity Audit (pre-EMNLP, 2026-05-12)
 
-## Context
+## Mission
 
-经过 3 轮 audit (V1/V2/V3 reports，已删) 后，决定在 commit
-**`c3f1888`** 把原本两端 cancel 的 `-1.0 / +1.0` AL convention 彻底去掉，
-让整个 pipeline **raw → raw 单向**。
+EMNLP 2026 deadline 是 **2026-05-26 22:00 EDT**。距 deadline 还有 14 天。
+之前 3 轮 Outline + README cleanup（sign flip + AL convention 统一 + MoS interim
+data 回填）已 land。现在要你 **整本 paper / repo 范围内做最后一轮独立 review**，
+找出仍存在的：
 
-### 实测前提（已确立）
+1. 数字 / 表 / 图 之间的不一致（stale numbers, contradiction across docs）
+2. 论证缺口（claim 没有对应 evidence / evidence 不支撑 claim）
+3. Figure 路径或文件不存在 / 命名不一致
+4. Outline ↔ README ↔ analysis scripts 三方约定不齐
+5. 任何明显的 reviewer 会一眼挑出的破绽
 
-| Source | Value |
-|---|---:|
-| Live trainer `simulated_acc_len` (phase6_codetwice math seg0 last 50% bins) | **3.042** |
-| 同 draft frozen SGLang raw `accept_length` (math iter_17501) | **3.075** |
+**严格 review-only**：**不要修改任何文件**。把发现写成 markdown report 报告即可。
+我之后会基于你的报告自己改。
 
-两者在本仓库 essentially equal（diff 0.033，~1.1%）。结论：raw SGLang AL ≈
-trainer simulated_acc_len，**任何 `±1.0` 转换都是噪声放大**。
+## Context — Paper 核心 claim 树
 
-### 这次 cleanup 做了什么
-
-1. **Pipeline 单向化**：
-   - `aggregate_mos_bench.py`：drop `mean(accept_lens) - 1.0` → 写 raw
-   - `plot_mos_comparison.py:read_aggregate`：drop `+1.0` → 直接 passthrough
-   - `frozen_eval_trajectory.py` / `forgetting_metrics{,_4round}.py`：default
-     `--subtract-bonus=0.0`（V2 已改，V4 简化 help text，去掉 audit 引用）
-
-2. **Outline / README 清理**：
-   - Outline §1.4：删 "REVIEW_REPORT_MOS.md / _V2.md" reference
-   - Outline §4.4 / §4.5 / §5.2 / §5.3 / §6.2 / §8 / Appendix A / Appendix B：
-     删 "已修正 +1.0"、"详 §6.2 convention 说明" 等措辞，统一为
-     "raw SGLang accept_length（详 §1.4 / Appendix B）"
-   - Outline Appendix B：从旧 floor=0/1 dual convention 表，改写为
-     "本仓库实测两者已同 scale，统一 raw"
-   - README §0：MoS-Oracle row 删 audit references
-   - README §7 AL Convention：从 post-incident dual-table 改为 single clean
-     table（所有 source → raw scale）
-
-3. **删除历史审计文件**：
-   ```
-   REVIEW_PROMPT.md (旧)
-   REVIEW_PROMPT_AL_CONVENTION.md
-   REVIEW_PROMPT_MOS.md
-   REVIEW_PROMPT_MOS_V3.md
-   REVIEW_REPORT_MOS.md
-   REVIEW_REPORT_MOS_V2.md
-   REVIEW_REPORT_MOS_V3.md
-   AL_CONVENTION_AUDIT.md
-   ```
-
-4. **Cluster 重生成**（commit 不变，但确认 raw → raw 行为正确）：
-   - 跑了 `aggregate_mos_bench.py --variant mos_oracle` 写 raw aggregate.csv
-   - 跑了 `plot_mos_comparison.py` 输出 raw scale comparison_summary.csv +
-     comparison_3way.png
-   - 数字与 cleanup 前完全相同（OVERALL 2.83, +0.45）→ cancel 是真 cancel，
-     此次 cleanup 数学上等价
-
-5. **澄清误判**：上轮 audit 报告里"mixed-lineage CSV"是错误描述。实际
-   `frozen_eval_trajectory_phase7_llama_4round.csv` 1201 行（header + 1200
-   data）= 120 ckpt × 5 eval × 2 rep，全部 coherent。cluster 上的
-   `.bak.1778213123/` 是 5/8 job 93894 失败后的 archived dir，CSV 不引用它。
-
-## 你的任务
-
-作为 codex 独立第四方审查者，**verify commit `c3f1888` 的 cleanup 没引入
-regression，pipeline 现在确实是 raw → raw 单向**。
-
-最终交付：`REVIEW_REPORT.md`（仓库根），按 **CLEAN / STILL_DIRTY / REGRESSION /
-NEW_ISSUE** 分类。
-
----
-
-## 验证清单
-
-### A. 代码确实只写/读 raw
-
-```bash
-# aggregate_mos_bench.py 不再 -1
-ssh gpupcy2 'cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge && \
-    grep -nE "subtract|al0|\\- 1\\.0|\\+ 1\\.0" \
-        experiments/Aurora-demo1/tools/aggregate_mos_bench.py'
-
-# plot_mos_comparison.py 不再 +1
-ssh gpupcy2 'cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge && \
-    grep -nE "\\+ 1\\.0|al \\+ |restore raw" \
-        experiments/Aurora-demo1/analysis/plot_mos_comparison.py'
-
-# frozen_eval_trajectory.py / forgetting_metrics*.py default 0.0
-ssh gpupcy2 'cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge && \
-    grep -nE "default.*subtract.bonus|subtract.bonus.*default" \
-        experiments/Aurora-demo1/analysis/*.py'
+```
+RQ1 existence
+  └─ Fig 3 sequential 5/5 drop 全负（§4.2）+ Fig 6 shuffled control（§4.3）
+RQ2 quantification
+  ├─ Fig 10 codetwice (g=0) drop −0.022（§4.4）
+  ├─ Fig 11 4round (g=4) drop −0.388（§4.5）
+  ├─ Fig 15 HEADLINE: 18× |drop| ratio cross-seed (16.5× / 18×)（§4.6）
+  ├─ Fig 20 = Fig 15-Llama: 2.5× absolute |Δ| 跨 target（§5.4）
+  └─ Saturating start-AL Fig 13 + frozen-eval Fig 16/17
+RQ3 mitigation — MoS proposal（§6）
+  ├─ MoS-Oracle vs B1 完成: +0.45 AL on 5/5 (Fig 37 preliminary, B2 missing)
+  └─ B2 same-compute baseline RUNNING (94641)
+Reviewer-defense
+  ├─ §7.1 per-layer Frobenius: attn_k 0.132 late training 排名 #1
+  ├─ §7.2 throughput cost: 16-29% Qwen / 20-35% Llama
+  └─ §7.3 engineering ablation: |Δ vs A| ≤ 0.0056 vs isolation 0.388 = 14× 差距
 ```
 
-期望：
-- `aggregate_mos_bench.py` 只剩 raw `mean(accept_lens)` 一行，docstring/comment
-  不再提 `-1.0` / floor 转换
-- `plot_mos_comparison.py:read_aggregate` 不加 `+1.0`，docstring 简洁
-- 3 个 script default 都 `0.0`
+## Recent State
 
-### B. cluster 上 aggregate.csv 是 raw scale
+| Commit | What |
+|---|---|
+| `c3f1888` | AL convention 单向化 (raw → raw) |
+| `6b2533f` | 4 codex-caught + 6 self-caught residuals fixed |
+| `665fa55` | 5 figure regen on cluster (4 frozen-eval + comparison_3way) |
+| **本次清理（uncommitted）** | Outline 顶 banner / §1.2 / §8 RQ3 / Appendix A Fig 35c + README §0 row 42 / §12.4 #3 — 7 处 stale info 同步到 MoS-Oracle 完成态 |
 
-```bash
-ssh gpupcy2 'cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge && \
-    cat experiments/Aurora-demo1/results/mos_bench_mos_oracle/aggregate.csv | head -5'
-```
+## Files to read (in this order, on cluster or local)
 
-期望：mean_AL 列值在 raw scale (math ~4.04, code ~2.71, cs ~2.81, fin ~2.29,
-chat ~2.27)，而不是 ~3.04 / ~1.71 / ~1.81 等 -1 scale。
+1. `experiments/Aurora-demo1/Outline.md` (~1104 lines) — paper truth source
+2. `experiments/Aurora-demo1/README.md` (~1036 lines) — phase tracking + bug catalog
+3. `README.md` (top-level, ~120 lines) — repo-level AL convention statement
+4. `AGENTS.md` — workflow + Phase 7 lesson catalog（§0.5.5 RESUME deprecated 等）
+5. `experiments/Aurora-demo1/figures/` 目录 listing — 跟 Outline Appendix A 对账
 
-### C. comparison_summary.csv + Outline §6.2 + README §0 三处数字一致
+Numerical-claim verification (cluster only, optional):
+- `figures/phase6_codetwice_seed42/al_segment_bins.csv` — Outline §4.4 表数字
+- `figures/phase6_4round_codereuse_seed42/live_al_round_drops_4round__pct_1.csv` — §4.5 Table 2 数字
+- `figures/phase7_llama_4round_seed42/live_al_round_drops_4round__pct_1.csv` — §5.3 cross-target 表
+- `figures/mos_bench/comparison_summary.csv` (cluster) — §6.2 MoS-Oracle 数字
+- `figures/throughput_analysis/production_cost_per_run_domain.csv` — §7.2 cost bars
 
-```bash
-# CSV
-ssh gpupcy2 'cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge && \
-    cat experiments/Aurora-demo1/figures/mos_bench/comparison_summary.csv'
+## Review dimensions (检查清单)
 
-# Outline §6.2
-ssh gpupcy2 'cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge && \
-    sed -n "725,750p" experiments/Aurora-demo1/Outline.md'
+### A. Outline 内部一致性
 
-# README §0 status row
-ssh gpupcy2 'cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge && \
-    grep -B1 -A2 "MoS-Oracle" experiments/Aurora-demo1/README.md | head'
-```
+- [ ] Status banner (顶部 quote block) 跟 §6.2 / §8 RQ3 / §1.2 contributions 状态一致？
+- [ ] Figure 索引 (Appendix A) 覆盖正文所有 ![Fig X](path) 引用？反过来，Appendix A
+      列的 figure 都在正文出现？
+- [ ] §3.1 "每域 ~50K samples，共 250K" 跟 §6.1 finance 18.7K cap / 总 114,709 reqs
+      表述是否兼容？读者是否会被 50K vs 18.7K 困惑？
+- [ ] §1.2 contribution table 数字（18× / 2.5× / specialist data）是否跟正文 §4.6 /
+      §5.4 / §6 数字对得上？
+- [ ] sign convention: 整 Outline 应该统一 "drop = next − prev (drop < 0 = forgot)"。
+      检查是否有遗留正号 |drop| 没标 abs / 或写 "decrease" 但其实数据是 next-prev。
+- [ ] §4.5 "非 anchor domains" 那张表 ΔR2→R3 / ΔR3→R4 注释 "测的是 recall not
+      forgetting"——这个解释是否完整？读者能否在不读 code 的情况下理解？
 
-三处都应有 math=4.04 / code=2.71 / cs=2.81 / fin=2.29 / chat=2.27 / OVERALL=2.83 /
-gap=+0.45。任何不一致 → STILL_DIRTY 或 REGRESSION。
+### B. README 内部一致性
 
-### D. Outline / README 没有 audit reference / +1.0 修正 残留
+- [ ] §0 当前进度表行间是否前后矛盾（如：response gen RUNNING 但 training 已 done）？
+- [ ] §1-§12 中 phase/bug references 是否仍准确？尤其 §10.5 / §11.5 bug catalog
+      引用的文件路径 / 行号是否还活着？
+- [ ] §12.2 figure 索引（59 figure refs）跟 §0 progress table / Outline Appendix A
+      是否互不冲突？
+- [ ] §12.4 headline numbers 三个跟 Outline §4.6 / §5.4 / §6.2 完全一致？
 
-```bash
-ssh gpupcy2 'cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge && \
-    grep -nE "REVIEW_REPORT|REVIEW_PROMPT|已修正 \\+1\\.0|--subtract-bonus 1\\.0|over-correction" \
-        experiments/Aurora-demo1/Outline.md \
-        experiments/Aurora-demo1/README.md'
-```
+### C. Outline ↔ README 跨文档
 
-期望：empty（无匹配）。
+- [ ] AL convention 表述：Outline §1.4 / Appendix B vs README §7 — 是否说同一件事？
+      （"raw SGLang accept_length 与 trainer simulated_acc_len 同 scale"）
+- [ ] Phase / experiment 命名：Outline 不提 phase 编号但用 "§4.4 codetwice"；
+      README 用 phase 编号 + run tag。两边对照关系清楚吗？
+- [ ] MoS 数字：Outline §6.2 表 vs README §0 row 44 vs README §12.4 #3 — 三个
+      地方都引 OVERALL 2.83 / +0.45 / +19.4%，verify 三个一致。
 
-### E. Convention 解释一致性
+### D. Figure 完整性
 
-Outline §1.4 / Outline Appendix B / README §7 三处都应说同一件事：
-"raw SGLang ≈ trainer simulated_acc_len，本文统一 raw scale，
-不做任何 floor 转换"。
+- [ ] Outline Appendix A 每行 path 应存在 (`ls -la`)？
+- [ ] 正文 ![Fig 23](path) / ![Fig 26](path) 等所有引用对应文件存在？
+- [ ] Cross-seed bis figures 是否在 Appendix A 都列了对应行？
+- [ ] Fig 35c (`cost_bars_4target_2shape.png`) 在 §7.2 引用，刚刚加入 Appendix A
+      ——verify 文件存在且 dim 合理。
+- [ ] Fig 37 caption 说 "MoS-Oracle vs B1 (B2 still running)"——准确反映了
+      `comparison_3way.png` 的内容吗（图里 B2 是 placeholder 还是 missing bar）？
 
-跨三处读，如果有任何一处仍说 "SGLang floor=1 → trainer floor=0" 这种历史
-convention 而没标注为 deprecated → STILL_DIRTY。
+### E. 论证完整性 / RQ → evidence map
 
-### F. 历史审计文件确实删了
+- [ ] **RQ1 existence**: §4.2 + §4.3 + §4.4 codetwice same-domain control 三个
+      evidence 是否足以独立支撑 "domain-shift forgetting 真实存在" 这个 claim？
+      reviewer 会不会问 "你没控制 trainer noise / cold-start effect"？§7.3 ablation
+      有没有提供足够 noise-floor 数字回应？
+- [ ] **RQ2 quantification**: Fig 15 18× ratio 跨 seed (16.5×/18×)，Fig 15-Llama
+      2.5× absolute——absolute vs ratio 两个 cross-comparison 是否被清楚区分？
+      （绝对值不可跨 target，ratio 跨 target 可比——这一点在 §5.1 / §5.3 已加 ratio
+      列，verify 解释充分）
+- [ ] **RQ3 mitigation**: MoS-Oracle 当前 evidence 是 "vs B1 + 0.45 on 5/5"。
+      B1 是 online finetune 末态；B2 same-compute mix 还在跑。如果 B2 ≈ MoS，则
+      "specialization > mixing" 论点站不住；reviewer 一定会问。Outline §6.2 是否
+      preemptively 处理这个 risk？
 
-```bash
-ssh gpupcy2 'cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge && \
-    ls REVIEW_*.md AL_CONVENTION_AUDIT.md 2>&1 | head'
-```
+### F. Stale / outdated 信息
 
-期望：8 个文件都 "No such file or directory"。
+- [ ] 日期 stamps: 找所有 "TBD" / "5/22 回填" / "预计 ~17-20:00 5/12" / 等具体
+      日期——今天 5/12，未来日期是否都还合理？
+- [ ] Outline § references 是否还指向真实存在的 section（重排过 section 编号
+      后的孤儿引用）？
+- [ ] "future work" 提及的 follow-up（learning router / Llama specialist / scaling sanity）
+      是否还跟 §6 / §12.3 not-budgeted 列表一致？
 
-### G. 删除文件没在别处留 dangling reference
+### G. Code / scripts (sample only, depth ≤ 2)
 
-```bash
-ssh gpupcy2 'cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge && \
-    grep -rnE "REVIEW_REPORT_MOS|REVIEW_PROMPT_MOS|REVIEW_PROMPT_AL|AL_CONVENTION_AUDIT" \
-        experiments/ analysis/ tools/ benchmarks/ --include="*.md" \
-        --include="*.py" --include="*.sh" 2>&1 | grep -v "^Binary" | head'
-```
+- [ ] `analysis/aggregate_mos_bench.py` + `analysis/plot_mos_comparison.py`：post-cleanup
+      raw → raw pipeline 是否真的无残留 ±1.0？(grep `+ 1` / `- 1` / `subtract` 范围内)
+- [ ] `tools/build_specialist_data.py`：finance 18.7K cap 在脚本里如何 handle？
+      Outline §6.1 解释跟代码行为是否对得上？
+- [ ] `analysis/frozen_eval_trajectory.py`：post-fix 默认 `--subtract-bonus=0.0`？
+      help text 中是否还有 stale "trainer floor=0" 字样？
 
-期望：empty（PLAN_MoS.md 里若仍有 "REVIEW_PROMPT.md 第二轮 audit" 是历史文档
-不影响 runtime，可标 MINOR）。
+### H. Paper-ready 评估
 
-### H. finalize_mos_bench.sh 仍能正确处理 94641 b2_mix 完成后的 chain
+- [ ] 如果今天就要 submit，最 critical 的 missing 是什么？（candidate：B2 baseline
+      数字 / Llama MoS 实验 / scaling sanity / replay 重新进 paper）
+- [ ] Section 顺序是否合理？读者能否从 §1 → §8 → Appendix 顺读理解？
+- [ ] 是否有 reviewer "我一眼能挑出来" 的破绽——比如 "你比 B1 只是因为 B1 是
+      online 而 MoS 是 offline，根本不是 fair comparison"？Outline §6.1 关键控制 1/2
+      处理够吗？
 
-```bash
-ssh gpupcy2 'squeue -u chuyi2024 -h -o "%i %T %j %M %L"'
-ssh gpupcy2 'cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge && \
-    cat experiments/Aurora-demo1/finalize_mos_bench.sh | tail -30'
-```
+### I. 数字精度 + cross-CSV 验证（可选，cluster 上跑）
 
-期望：
-- 94641 b2_mix RUNNING（or COMPLETED if you read late）
-- 94781 mos_finalize PENDING with `Dependency` reason
-- finalize 脚本仍 call `aggregate_mos_bench.py` + `plot_mos_comparison.py`
-  no env override needed → 两端都 raw → 输出 raw
-
-trap check：如果 finalize chain 已经 fired（94641 done），verify
-`comparison_summary.csv` 里 B2 列填好且也是 raw scale (~2.x range, not ~1.x)。
-
-### I. 其他 paper 数字未受影响
-
-cleanup 影响的是 MoS pipeline + frozen-eval display layer。其他实验（live-AL §4.2、
-codetwice/4round live drops、Fig 15 isolation comparison、Fig 36 engineering
-ablation、§7.1 per-layer Frobenius、§7.2 throughput cost）**不应**受影响。
-
-抽 3 个 cell cross-check：
-```bash
-# §4.4 codetwice frozen-eval seg 2 code (Outline says 2.547)
-ssh gpupcy2 'cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge && \
-    awk -F, "/,code,/ && \$1 ~ /^85[0-9][0-9]$/" \
-        experiments/Aurora-demo1/figures/phase6_codetwice_seed42/frozen_eval_trajectory.csv | head -3'
-
-# §4.5 4round seg 5 round2/math start (Outline §4.5 anchor table says ~3.65)
-ssh gpupcy2 'cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge && \
-    awk -F, "/,math,/ && \$2==\"5\"" \
-        experiments/Aurora-demo1/figures/phase6_4round_codereuse_seed42/frozen_eval_trajectory.csv | head -3'
-
-# §5.3 Llama 4round R1 code seg end (Outline says 2.71)
-ssh gpupcy2 'cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge && \
-    awk -F, "/,code,/ && \$1 ~ /^55[0-9][0-9]$/ && \$2==\"1\"" \
-        experiments/Aurora-demo1/figures/phase7_llama_4round_seed42/frozen_eval_trajectory.csv | head'
-```
-
-期望：CSV 值与 Outline 引用值一致（rounded 2 dp）。
-
----
-
-## Cluster Sanity Check
+如果方便 SSH cluster，跑这些 quick checks：
 
 ```bash
-# Cluster HEAD should be c3f1888 (cleanup) or later
-ssh gpupcy2 'cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge && \
-    git log --oneline -5'
+# §6.2 MoS 表 OVERALL=2.83, +0.45 — verify
+ssh gpupcy "awk -F, 'NR>1 {sum+=$3; n++} END{print sum/n}' \
+  /data/.../figures/mos_bench/aggregate.csv"  # 期望 ~2.83
 
-# Working tree clean
-ssh gpupcy2 'cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge && \
-    git status --short | head'
+# §4.5 Table 2 code anchor 4 drops — verify −0.388 / −0.407 / −0.367
+ssh gpupcy "head /data/.../live_al_round_drops_4round__pct_1.csv"
 
-# b2_mix + finalize chain
-ssh gpupcy2 'squeue -u chuyi2024'
+# §7.3 noise floor 0.0018 — verify  
+ssh gpupcy "diff between phase6_codetwice_seed42 vs seed43 drop_btw"
 ```
 
----
+## Output Format
 
-## 输出格式 (`REVIEW_REPORT.md`)
+写一份 markdown report，结构：
 
-```markdown
-# Codex Review — c3f1888 cleanup verification
+```
+# Codex Full-Project Audit — 2026-05-12
 
-Auditor: Codex independent reviewer
-Audit date: 2026-05-11/12
-Cluster HEAD: <hash>
-Scope: commit c3f1888 cleanup (removal of ±1.0 dance + audit file deletion)
+## Verdict: [CLEAN / NEEDS_FIX / BLOCKING_ISSUES]
 
-## Verdict
-（一句话：cleanup 完成度 X/9 check 通过；发现 Y 个 STILL_DIRTY / Z 个 REGRESSION /
-W 个 NEW_ISSUE）
-
-## CLEAN (cleanup 验证通过的 check)
-- **Check A** (script no ±1)：PASS — evidence ...
+## A. Outline 内部
+- [PASS/WARN/FAIL] description
 - ...
 
-## STILL_DIRTY (cleanup 没做干净)
-- ...
+## B. README 内部
+...
 
-## REGRESSION (cleanup 引入新问题)
-- ...
+## C. Outline ↔ README
+...
 
-## NEW_ISSUE (V3 没 cover 的新发现)
-- ...
+## D. Figures
+...
 
-## Cluster Sanity Check Results
-（贴每个命令输出）
+## E. RQ → evidence
+...
+
+## F. Stale info
+...
+
+## G. Code spot-check
+...
+
+## H. Paper-ready judgment
+...
+
+## I. Numerical verify (if SSH was available)
+...
+
+## Top 3 most urgent
+1. ...
+2. ...
+3. ...
+
+## Nitpicks (cosmetic, can ignore)
+- ...
 ```
 
----
+每条 finding 要包含：
+- 文件路径 + 行号（如可定位）
+- 当前文本（短 quote）
+- 为什么是问题
+- 建议怎么改（**不要自己改，只建议**）
 
-## 工作约束
+把 FAIL/WARN 都写进来，最后 "Top 3" 帮我 prioritize。
 
-- 不改任何 source file，只读 + 写 `REVIEW_REPORT.md`
-- cluster ssh `gpupcy2`, repo `/data/home/chuyi2024/rw/speculative-decoding/SpecForge`,
-  branch `claude/phase8-replay-mitigation`, HEAD = `c3f1888` 或更新
-- 引 commit hash + line number；empirical 数字优先于推理
-- **scope = commit c3f1888 cleanup verification only**。不重新跑 V1/V2/V3
-  已 close 的 finding（数据 overlap / 训练数据路径 / customjsonl loading /
-  config 一致性 / prompt OOD / SGLang spec params / static_refs convention 等）
-- 重点：
-  - cleanup 数学上是否 equivalent (raw=raw_pre)
-  - cleanup 是否在某些地方漏改（残留 -1 / +1）
-  - 删文件是否漏 dangling reference
-  - finalize chain 自动跑完 b2 后是否仍 OK
+## Rules
 
-## Time budget
+- **不修改任何文件** — review-only
+- 你可以 ssh `gpupcy` (`gpupcy2.cluster.local`)，但不必须；纯 local review 也 OK
+- 不需要跑训练 / 不需要起 sbatch；最多读 CSV
+- 信息量优先于篇幅；同质 finding 合并报告
+- 如果有冲突的两处 claim、不确定哪个正确，列出两边 + 给我判断依据，**不要替我决定**
 
-~30-45 min（focused verification）
+时长预算：~30 分钟人脑 / ~5 分钟读 + grep。
