@@ -40,7 +40,7 @@ acceptance 能力——本文称为 **domain-shift forgetting**。spec dec 文�
 
 | # | 贡献 | 关键数字 |
 |---|---|---|
-| 1 | **首次系统证明 domain-shift forgetting 存在**：codetwice vs 4round 在 byte-identical prompts 下唯一变量是 isolation gap | Qwen 4B **18×** \|drop\| ratio；Llama 8B **2.5×** abs Δ |
+| 1 | **Quantify domain-shift forgetting under controlled code re-exposure**：codetwice vs 4round 在 byte-identical prompts 下唯一变量是 isolation gap | Qwen 4B **18×** \|drop\| ratio；Llama 8B **2.5×** abs Δ |
 | 2 | **三个可复用的 metric**：live-AL re-entry drop / frozen-eval cross-domain matrix / saturating start-AL curve | + 4 种 traffic shape (sequential / shuffled / codetwice / 4round_codereuse) |
 | 3 | **Mitigation —— Mix of Speculators (MoS)**：N 个 frozen specialist drafts + router，把 forgetting 从训练问题转成 inference-time routing 问题，对 traffic 非侵入式 | MoS-Oracle interim +0.45 AL on 5/5 domain vs B1 single online draft (+19.4% rel); B2 same-compute baseline 进行中 |
 | 4 | **机制分析**：per-layer Frobenius 显示 attn_k 是 late-training 位移最大层；engineering ablation 排除工程超参 artifact | attn_k 0.132 > attn_q 0.120 > attn_v 0.057 |
@@ -185,10 +185,10 @@ matrix；外加 mix_no_math ablation（mixed 训练集去掉 10K math 重训）�
 **Setup**：10 段 = round1/*（5 domain）→ round2/*（5 domain），seed=42。
 PER_SEGMENT=24K reqs。
 
-**度量**（贯穿全文）：**drop = 后段头 − 前段末 = R2/X 段前 1% 的平均 AL
-**减** R1/X 段后 1% 的平均 AL**（pct_1 binning，PER_SEG=24K 时 1% ≈ 240 reqs；
-跟 §4.5 4round drops 与 §7.3 ablation 同一种窗口）。**drop < 0 即遗忘**——trainer 离开 X
-domain、又训了 4 段非-X 之后回到 X 时 acceptance 比离开前更低。
+**度量定义（本文 §4-§5 全部 drop 计算沿用此约定，后续章节直接引用）**：
+**drop = 后段头 − 前段末 = R2/X 段前 1% 的平均 AL **减** R1/X 段后 1% 的平均 AL**
+（pct_1 binning，PER_SEG=24K 时 1% ≈ 240 reqs）。**drop < 0 = forgot**——
+trainer 离开 X domain、又训了 4 段非-X 之后回到 X 时 acceptance 比离开前更低。
 
 **Per-domain forgetting drops (Qwen 4B seed=42)**：
 
@@ -230,9 +230,8 @@ shuffled 的 per-domain "drop" 表。
 - **sequential**：同样 240K，10 个段每个边界都有可见 drop（已在 Fig 3 端点
   数据点上量化为 5/5 domain drop < 0）。
 
-→ **同样的 240K reqs，同样的随机种子，唯一改变 traffic 是否按 domain isolation
-分段**——shuffled 没有 forgetting 信号，sequential 有 5/5 domain drop。这是
-forgetting 由 *isolation* 引起的 control 证据。
+→ Holding data and seed fixed，sequential traffic 显示 5/5 domain drop；shuffled
+（每段内容相同）无 drop 信号。Isolation 是 forgetting 的来源。
 
 ![Fig 6: sequential vs shuffled live-AL trajectory overlay（4-run；shuffled 平滑无 drop，sequential 段间全部 drop）](figures/comparison_runs/04_trajectories_with_seq_shading.png)
 
@@ -308,7 +307,7 @@ in-noise）；4 个跨域切换 |drop| 全部 ≥ 10× SE（高度显著）→ *
 
 #### Code anchor cross-round forgetting drops（paper Table 2）
 
-度量同 §4.2：drop = 后段头 − 前段末（drop < 0 = forgot）。
+Drop convention 见 §4.2。
 
 | Transition | end of prev round | start of next round | drop = next − prev (<0 = forgot) |
 |---|---:|---:|---:|
@@ -322,7 +321,7 @@ forgetting。3 轮 |drop| 紧密聚集在 0.388 ± 0.020，**isolation 引发的
 
 ![Fig 11: 4round 20 段完整 live-AL trajectory](figures/phase6_4round_codereuse_seed42/al_segment_bins_pct.png)
 
-![Fig 12: 5 domain × 3 cross-round transition grouped bar](figures/phase6_4round_codereuse_seed42/live_al_round_drops_4round__pct_1.png)
+![Fig 12: 5 domains × 3 transitions grouped bar](figures/phase6_4round_codereuse_seed42/live_al_round_drops_4round__pct_1.png)
 
 #### 非 anchor domains 的 cross-round drops（参考，不进 paper headline）
 
@@ -419,7 +418,7 @@ R3→R4 +0.036) → frozen-eval 上 saturating curve 与 live-AL 同形。
 ### 4.6 Headline —— Fig 15：codetwice vs 4round 18× isolation effect
 
 **直接对比**：codetwice (g=0) 和 4round (g=4) 的 code² start AL，**code 段输入
-byte-identical，唯一变量是 isolation gap**。drop = next − prev（drop < 0 = forgot）。
+byte-identical，唯一变量是 isolation gap**。Drop convention 见 §4.2。
 
 | | codetwice (back-to-back) | 4round (4-seg gap) | \|drop\| ratio |
 |---|---:|---:|---:|
@@ -447,10 +446,9 @@ byte-identical，唯一变量是 isolation gap**。drop = next − prev（drop <
 
 ![Fig 15-bis: anchor isolation comparison seed=43 (16.5× ratio)](figures/phase6_anchor_isolation_comparison_seed43.png)
 
-**Take-away (RQ1 + RQ3 hint)**：forgetting 由 *非自身 domain 间隔时间* 决定，
-跟 *是否同一份 prompts* 无关。byte-identical 同 prompts 在不同隔离时间下，
-|drop| 差 18×——这是 isolation 的直接 causal effect。**缩短 isolation gap
-是有效缓解策略**。
+**Take-away (RQ1 + RQ3 hint)**：byte-identical 同 prompts 在 isolation gap
+g=0 vs g=4 下 |drop| 差 18× — 隔离 4 段非-self domain 是 forgetting 的来源
+（跟 prompt 内容无关）。**缩短 isolation gap 是有效缓解策略**。
 
 ---
 
@@ -466,10 +464,9 @@ byte-compat：traffic segments 相同 jsonl、PER_SEGMENT=24K、4 traffic shape
 
 ### 5.1 Sequential —— per-domain forgetting drop, Qwen vs Llama
 
-度量与 §4.2 完全一致：drop = R2/X 头段 (first 1% bin) − R1/X 末段 (last 1% bin)，
-**drop < 0 = forgot**。绝对数值在不同 ceiling 的 target 之间不可直接对比，因此
-增加一列 **drop_ratio = drop / R1/X 末段 AL**，表示 "forgetting 占该 domain
-acceptance 能力的比例"——这才是跨 target 真正可比的指标。
+Drop convention 见 §4.2。绝对数值在不同 ceiling 的 target 之间不可直接对比，因此
+增加一列 **drop_ratio = drop / R1/X 末段 AL**（forgetting 占该 domain
+acceptance 能力的比例）——这才是跨 target 真正可比的指标。
 
 | Domain | Qwen R1 end | Qwen drop | **Qwen ratio** | Llama R1 end | Llama drop | **Llama ratio** |
 |---|---:|---:|---:|---:|---:|---:|
@@ -524,9 +521,8 @@ acceptance 能力的比例"——这才是跨 target 真正可比的指标。
 
 #### Cross-round drops（Llama vs Qwen，pct_1 binning）
 
-度量同上：drop = next_round_start − prev_round_end，**drop < 0 = forgot**。
-跨 target 比较加 **ratio = drop / prev_round_end** 列（forgetting 占该 round
-末段 acceptance 能力的比例）。
+Drop convention 见 §4.2。跨 target 加 **ratio = drop / prev_round_end** 列（forgetting
+占该 round 末段 acceptance 能力的比例）。
 
 **Forgetting (ΔR1→R2，fresh round2 prompts，可比)**：
 
@@ -600,7 +596,7 @@ Llama R4 start 比 Qwen 高 +0.85（更高 spec-dec ceiling）。**两个 target
 
 ### 5.4 Cross-Target Headline —— Fig 15-Llama
 
-度量同上：drop = next − prev（drop < 0 = forgot）。
+Drop convention 见 §4.2。
 
 |  | codetwice (g=0) | 4round (g=4) | \|Δ\| (4round − codetwice 的绝对值) |
 |---|---:|---:|---:|
@@ -739,10 +735,11 @@ round2，5 个 domain）。三个 system 各跑一次 spec-decode（同 SGLang s
 B1 已经在 §4.2 跑过，**直接拿 sequential R2 数据**（mean AL = 2.40）；
 B2 + MoS-Oracle 需要新跑。
 
-### 6.2 实测结果（interim；B2 完整 5/5 数据待回填）
+### 6.2 实测结果（MoS-Oracle vs B1; same-compute B2 baseline pending）
 
-> 本节给 MoS-Oracle 跟 B1 single online draft 的 5-domain 对比；B2 same-compute
-> baseline 进行中。AL 数字 = raw SGLang `accept_length`（与 §4.2 live trainer
+> 本节给 MoS-Oracle 跟 B1 single online draft 的 5-domain 对比。B2 same-compute
+> baseline experiment 是 §6 fair-compute 关键比较，pending 完成后回填 §6.2 表 + Fig 37。
+> AL 数字 = raw SGLang `accept_length`（与 §4.2 live trainer
 > `simulated_acc_len` 同 scale，详 §1.4 / Appendix B）。
 >
 > **B1 / B2 / MoS-Oracle 区别**（详 §6.1 (4) Bench setup 表）：
@@ -757,7 +754,7 @@ B2 + MoS-Oracle 需要新跑。
 >
 > Bench data 在三个系统下完全等同：复用 §4.2 sequential 完整 240K（5 domain × 48K reqs each）。
 
-#### MoS-Oracle 数字（94640 完成 2026-05-11 19:47，20 cells 全 exit=0）
+#### MoS-Oracle 数字
 
 | Domain | B1 §4.2 R2 steady-state (live-AL) | **MoS-Oracle (raw SGLang)** | gap |
 |---|---:|---:|---:|
@@ -768,10 +765,10 @@ B2 + MoS-Oracle 需要新跑。
 | chat | 1.88 | **2.27** | **+0.40** |
 | **OVERALL** | **2.38** | **2.83** | **+0.45** |
 
-![Fig 37: §6.2 MoS-Oracle vs B1 (B2 still running)](figures/mos_bench/comparison_3way.png)
+![Fig 37: MoS-Oracle vs B1; same-compute B2 baseline pending](figures/mos_bench/comparison_3way.png)
 
-**MoS-Oracle 在 5/5 domain 全部高于 B1 +0.37 至 +0.56 AL，整体 +0.45**——
-inference-time routing-to-specialist mitigation **确实有效**。
+MoS-Oracle 在 5/5 domain 上比 B1 高 +0.37 至 +0.56 AL（整体 +0.45）。
+Inference-time routing-to-specialist mitigation 在 strongest single-draft baseline 上有效。
 
 #### 相对增幅
 
@@ -784,18 +781,15 @@ inference-time routing-to-specialist mitigation **确实有效**。
 | chat | +0.40 | +21.3% |
 | **mean of ratios** | | **+19.4%** |
 
-均匀的 +20% 增幅说明 MoS specialist 在自己 domain 上确实有 +0.4-0.6 AL 的提升，
-跟 B1 sequential R2（在线训完整 240K reqs）的 ceiling 比仍占优。这超过 §6.2
-预设的 "≥ B1 + 0.10 AL" judgement threshold (5 倍 over)。
+均匀的 +20% 增幅说明 MoS specialist 在自己 domain 上有 +0.4-0.6 AL 提升，
+跟 B1 sequential R2（在线训完整 240K reqs）的 ceiling 比仍占优。
 
-#### B2 对比（仍 RUNNING，预计 ~17-20:00 5/12 出结果）
+#### Two key comparisons
 
-| 关键比较 | 含义 |
+| Comparison | What it tests |
 |---|---|
-| MoS-Oracle vs **B1** (online finetune, full training compute) | ✅ 已完成：MoS > B1 by +0.45 → can claim "routing > online finetune" |
-| MoS-Oracle vs **B2** (frozen mix, same training compute as MoS) | 待 94641 完成 → 主测 "specialization > mixing" |
-
-**判定**：B1 对比已支持 §6 mitigation claim。B2 对比仍是核心 same-compute 检验。
+| MoS-Oracle vs **B1** (online finetune, 240K compute) | "Does routing-to-specialist beat full online finetune?" — supported, MoS > B1 by +0.45 |
+| MoS-Oracle vs **B2** (frozen mix, same compute as MoS) | "Does specialization beat mixing at equal compute?" — same-compute control, pending |
 
 #### Robustness（特别说明）
 
@@ -1024,13 +1018,13 @@ Fig 36 把这三个 variant 的小 drop（左 panel，y 轴 0–0.04）和 4roun
 
 ### 8.1 RQ-by-RQ answer
 
-**RQ1 (existence)** — domain-shift forgetting 真实存在。
-- Live-AL 跨域切换跌幅 0.4-2.5；同域 back-to-back 跌幅 −0.02（in noise）；**量级
-  差 ≥ 20×**（§4.4 + §4.6）。
-- Frozen-eval 上 cs/fin/chat 训练期间 code AL 从 2.547 跌到 2.364（drop 0.18）
-  → unseen prompt 上 forgetting 真存在（§4.4）。
+**RQ1 (existence)** — forgetting observed consistently across sequential + anchor-reuse settings.
+- Live-AL 跨域切换跌幅 0.4-2.5；同域 back-to-back 跌幅 −0.02（in noise）；量级
+  差 ≥ 20×（§4.4 + §4.6）。
+- Frozen-eval 上 cs/fin/chat 训练期间 code AL 从 2.547 跌到 2.364（drop 0.18）→
+  forgetting holds on unseen prompts（§4.4）。
 - Forgetting 是 **partial 不是 catastrophic**：codetwice code retain 94%、math
-  retain 95%（§4.4，按 raw scale 重算 retention 比例）。
+  retain 95%（§4.4，按 raw scale 重算）。
 
 **RQ2 (quantification)** — 三个 metric × 四种 traffic shape：
 - **Live-AL re-entry drop**（pct_1 binning，drop = next − prev）：codetwice
@@ -1088,7 +1082,7 @@ drop = next − prev（drop < 0 = forgot）。
 | 10-bis | §4.4 | `figures/phase6_codetwice_seed43/al_segment_bins_pct.png` | Codetwice seed=43 cross-seed |
 | 11 | §4.5 | `figures/phase6_4round_codereuse_seed42/al_segment_bins_pct.png` | 4round 20 段 live-AL trajectory |
 | 11-bis | §4.5 | `figures/phase6_4round_codereuse_seed43/al_segment_bins_pct.png` | 4round seed=43 cross-seed |
-| 12 | §4.5 | `figures/phase6_4round_codereuse_seed42/live_al_round_drops_4round__pct_1.png` | 5×3 cross-round drops grouped bar |
+| 12 | §4.5 | `figures/phase6_4round_codereuse_seed42/live_al_round_drops_4round__pct_1.png` | 5 domains × 3 transitions grouped bar |
 | 12-bis | §4.5 | `figures/phase6_4round_codereuse_seed43/live_al_round_drops_4round__pct_1.png` | 4round seed=43 cross-round drops |
 | 13 | §4.5 | `figures/phase6_4round_codereuse_seed42/start_al_round_progression__start.png` | start-AL × 3 window × 5 domain |
 | 13-bis | §4.5 | `figures/phase6_4round_codereuse_seed43/start_al_round_progression__start.png` | 4round seed=43 start-AL |

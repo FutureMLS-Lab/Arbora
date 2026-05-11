@@ -420,7 +420,7 @@ codetwice (0 隔离) 时 Llama 几乎无 forgetting (+0.032, code 完全 retaine
 >
 > Bench traffic = §4.2 sequential 240K = `pool[0:48K]` per domain。**B1 训练时已经见过 bench 里的每一条 prompt**（sequential 240K 是 B1 的训练 run；虽中间有 forgetting，但仍有 memorization 优势）。
 >
-> 如果 MoS specialist + B2 也用 `pool[0:48K]` 训练，bench AL 高就成 *memorization advantage*——reviewer 第一刀就砍："你训练数据 = 测试数据，赢的是死记，不是 method"。
+> 如果 MoS specialist + B2 也用 `pool[0:48K]` 训练，bench AL 高就 confounds memorization with specialization——无法区分"specialization 起效"还是"训练 = 测试"。
 >
 > 为了把 **memorization** 跟 **specialization** 彻底分开：
 > - MoS specialist 和 B2 都从 `pool[50K:74K]` 切片（与 bench 数据 **零重叠**）
@@ -567,16 +567,14 @@ EAGLE3 draft 11 个层组（覆盖 state_dict 全部 named params）：embed / f
 | **B** grad-accum | `draft_accumulation_steps=8` | `ablate_accumulate8_codetwice_seed42` | **−0.0275** |
 | **C** weight-decay | AdamW `weight_decay=0.01` | `ablate_l2reg_codetwice_seed42` | **−0.0235** |
 
-**Noise floor**：A variant 在 seed=42 上 drop=−0.0219，seed=43 上 drop=−0.0237 → 跨 seed |Δ| = **0.0018**。这就是 "完全相同实验、只换随机种子" 时 drop 自身抖动的幅度。
+Noise floor（A variant seed=42 vs seed=43）：**|Δ| = 0.0018**。
 
-| Variant | \|drop_btw\| | \|Δ vs A\| | vs noise floor 0.0018 | 解读 |
-|---|---:|---:|---:|---|
-| B grad-accum | 0.0275 | 0.0056 | 3.1× | 真效应，但 effect ~25% drop 增大 |
-| C weight-decay | 0.0235 | 0.0015 | 0.8× | noise floor 以内，no detectable effect |
+| Variant | \|drop_btw\| | \|Δ vs A\| | vs noise floor |
+|---|---:|---:|---:|
+| B grad-accum=8 | 0.0275 | 0.0056 | 3.1× |
+| C weight_decay=0.01 | 0.0235 | 0.0015 | 0.8× (within noise) |
 
-**关键 calibration**——3 个 variant |drop_btw| 全部 0.022-0.028，而 §4.5 4round code anchor R1→R2 |drop| = **0.388**（同 Qwen 4B seed=42、同份 prompts，唯一不同 isolation gap g=0→g=4）：
-
-> 0.388 / 0.0275 = **14×**。即便把工程超参 effect 算到最大（B variant），也只能解释 4round 跨域 isolation 的 1/14。剩下 13/14 来自 isolation gap 本身——**不是工程 artifact**。
+**Calibration**：The largest engineering variant changes |drop| by 0.0056, far below the 4round isolation |drop| = **0.388**（同 Qwen 4B seed=42 同份 prompts，唯一差 isolation gap g=0→g=4）。Ratio = 14× → isolation effect 比工程超参 effect 高一个量级。
 
 ![Fig 36: 3-way 工程消融 (A control / B accumulate=8 / C wd=0.01) — 左 panel 三 variant |drop| 都 < 0.03 (noise floor ±0.0018)，右 panel 同 y 轴叠加 4round R1→R2 |drop| 0.388，14× 差距](figures/engineering_ablation/3way_drop_comparison.png)
 
@@ -584,10 +582,10 @@ EAGLE3 draft 11 个层组（覆盖 state_dict 全部 named params）：embed / f
 
 ## §8 Findings Summary
 
-### RQ1 (existence) — domain-shift forgetting 真实存在
-- Live-AL 跨域切换跌幅 0.4-2.5；同域 back-to-back 跌幅 −0.02 (in noise)；**量级差 ≥ 20×** (§4.4 + §4.6)
-- Frozen-eval 上 cs/fin/chat 训练期间 code AL 从 2.547 跌到 2.364 → unseen prompt 上 forgetting 真存在 (§4.4)
-- Forgetting 是 **partial 不是 catastrophic**：codetwice code retain 94%、math retain 95%
+### RQ1 (existence) — forgetting observed across sequential + anchor-reuse settings
+- Live-AL 跨域切换跌幅 0.4-2.5；同域 back-to-back 跌幅 −0.02 (in noise)；量级差 ≥ 20× (§4.4 + §4.6)
+- Frozen-eval 上 cs/fin/chat 训练期间 code AL 从 2.547 跌到 2.364 → forgetting holds on unseen prompts (§4.4)
+- Forgetting partial 不是 catastrophic：codetwice code retain 94%、math retain 95%
 
 ### RQ2 (quantification) — 三个 metric × 四种 traffic shape
 - **Live-AL re-entry drop**：codetwice (g=0) −0.022 / 4round (g=4) −0.388 → **|drop| 18× ratio**，cross-seed reproducible (16.5× / 18×)
@@ -605,7 +603,7 @@ EAGLE3 draft 11 个层组（覆盖 state_dict 全部 named params）：embed / f
 | 4round drop | −0.388 | −0.893 |
 | **\|Δ\| (4round vs codetwice)** | 0.366 | **0.925 = 2.5× Qwen** |
 
-→ forgetting **不是 Qwen-specific artifact**，是 EAGLE3 online speculator 架构无关现象。
+→ forgetting reproduces across targets; effect is larger on Llama 8B（architecture-agnostic 现象）。
 
 ### Mechanism
 - **forgetting 集中在 attention 机制**（attn_k late training 排名 #1，attn_v 衰减最快，layernorm/embed 几乎不动）→ §7.1
@@ -614,45 +612,17 @@ EAGLE3 draft 11 个层组（覆盖 state_dict 全部 named params）：embed / f
 
 ---
 
-## Appendix: Figure Index
+## Headline figures
 
-按 paper section 顺序：
+只列 paper 主图。完整 37-figure 索引在 `Outline.md` Appendix A。
 
-| Fig | Section | Path | 内容 |
-|---|---|---|---|
-| 1 | §4.1 | `../draft-demo2/figures_v2/matrix.png` | 7×5 offline cross-domain accept-length matrix |
-| 2 | §4.1 | `../draft-demo2/figures_v1/vocab_coverage_matrix.png` | top-32K coverage ≥ 99.4% |
-| 3 | §4.2 | `figures/sequential_seed42/06_AL_vs_requests.png` | Sequential live AL 240K-req trajectory |
-| 6 | §4.3 | `figures/comparison_runs/04_trajectories_with_seq_shading.png` | seq vs shuffle live-AL overlay (4-run) |
-| 10 | §4.4 | `figures/phase6_codetwice_seed42/al_segment_bins_pct.png` | Codetwice 6 段 live-AL trajectory |
-| 10-bis | §4.4 | `figures/phase6_codetwice_seed43/al_segment_bins_pct.png` | Codetwice seed=43 cross-seed |
-| 11 | §4.5 | `figures/phase6_4round_codereuse_seed42/al_segment_bins_pct.png` | 4round 20 段 live-AL trajectory |
-| 11-bis | §4.5 | `figures/phase6_4round_codereuse_seed43/al_segment_bins_pct.png` | 4round seed=43 cross-seed |
-| 12 | §4.5 | `figures/phase6_4round_codereuse_seed42/live_al_round_drops_4round__pct_1.png` | 5×3 cross-round drops grouped bar |
-| 12-bis | §4.5 | `figures/phase6_4round_codereuse_seed43/live_al_round_drops_4round__pct_1.png` | 4round seed=43 cross-round drops |
-| 13 | §4.5 | `figures/phase6_4round_codereuse_seed42/start_al_round_progression__start.png` | start-AL × 3 window × 5 domain |
-| 14 | §4.5 | `figures/phase6_4round_codereuse_seed42/start_al_round_progression__delta.png` | start-AL increments per round |
-| **15** | **§4.6** | **`figures/phase6_anchor_isolation_comparison.png`** | **HEADLINE：codetwice vs 4round, 18× isolation drop ratio** |
-| 15-bis | §4.6 | `figures/phase6_anchor_isolation_comparison_seed43.png` | seed=43 cross-seed (16.5× ratio) |
-| 16 | §4.4 | `figures/phase6_codetwice_seed42/frozen_eval_trajectory.png` | Codetwice frozen-eval 5×36 trajectory |
-| 17 | §4.5 | `figures/phase6_4round_codereuse_seed42/frozen_eval_trajectory.png` | 4round frozen-eval 5×120 trajectory |
-| 19 | §4.5 | `figures/phase6_4round_codereuse_seed42/code_anchor_start_al_table.png` | code anchor start-AL × 4 window 表 |
-| **15-Llama** | **§5.4** | **`figures/phase7_anchor_isolation_comparison_llama.png`** | **HEADLINE Llama：abs Δ 0.925 = 2.5× Qwen** |
-| 21 | §5.2 | `figures/phase7_llama_codetwice_seed42/frozen_eval_trajectory.png` | Llama codetwice frozen-eval |
-| 22 | §5.3 | `figures/phase7_llama_4round_seed42/frozen_eval_trajectory.png` | Llama 4round frozen-eval |
-| 23-Llama | §5.1 | `figures/sequential_forgetting/qwen_vs_llama_sequential.png` | per-domain forgetting drop ratio Qwen vs Llama |
-| 24 | §5.2 | `figures/phase7_llama_codetwice_seed42/al_segment_bins_pct.png` | Llama codetwice 6 段 trajectory |
-| 25 | §5.3 | `figures/phase7_llama_4round_seed42/al_segment_bins_pct.png` | Llama 4round 20 段 trajectory |
-| 26 | §5.1 | `figures/phase7_llama_sequential_seed42/al_segment_bins_pct.png` | Llama sequential segment bins |
-| 27 | §5.1 | `figures/phase7_llama_sequential_seed42/01_acc_len_full_trajectory.png` | Llama sequential 全轨迹 240K reqs |
-| 12-Llama | §5.3 | `figures/phase7_llama_4round_seed42/live_al_round_drops_4round__pct_1.png` | Llama 4round cross-round drops |
-| 13-Llama | §5.3 | `figures/phase7_llama_4round_seed42/start_al_round_progression__start.png` | Llama code anchor start-AL × 4 round |
-| **34** | **§7.1** | **`figures/phase6_4round_codereuse_seed42/per_layer_forgetting_heatmap.png`** | **per-layer Frobenius heatmap (20 段 × 11 层组)** |
-| 34-bis | §7.1 | `figures/phase6_4round_codereuse_seed43/per_layer_forgetting_heatmap.png` | per-layer heatmap seed=43 |
-| **35a** | **§7.2** | **`figures/throughput_analysis/tok_s_trajectory_phase6_codetwice_seed42.png`** | **codetwice 解码吞吐 trajectory** |
-| **35b** | **§7.2** | **`figures/throughput_analysis/tok_s_trajectory_phase6_4round_codereuse_seed42.png`** | **4round 解码吞吐 trajectory** |
-| **35c** | **§7.2** | **`figures/throughput_analysis/cost_bars_4target_2shape.png`** | **per-domain throughput cost bars (4 run × 5 domain)** |
-| **36** | **§7.3** | **`figures/engineering_ablation/3way_drop_comparison.png`** | **3-way 工程消融 (A control / B accumulate=8 / C wd=0.01) — 14× isolation vs engineering gap** |
-| **37** | **§6.2** | **`figures/mos_bench/mos_oracle_vs_b1_interim_94640.png`** | **MoS-Oracle vs B1 on §4.2 240K (interim; B2 待回填)** |
+| Fig | Section | Path |
+|---|---|---|
+| **15** | §4.6 | `figures/phase6_anchor_isolation_comparison.png` — 18× isolation \|drop\| ratio (Qwen) |
+| **15-Llama** | §5.4 | `figures/phase7_anchor_isolation_comparison_llama.png` — 2.5× cross-target |
+| **13** | §4.5 | `figures/phase6_4round_codereuse_seed42/start_al_round_progression__start.png` — saturating start-AL |
+| **34** | §7.1 | `figures/phase6_4round_codereuse_seed42/per_layer_forgetting_heatmap.png` — per-layer Frobenius |
+| **36** | §7.3 | `figures/engineering_ablation/3way_drop_comparison.png` — engineering-ablation control |
+| **37** | §6.2 | `figures/mos_bench/mos_oracle_vs_b1_interim_94640.png` — MoS-Oracle vs B1 |
 
-完整数据 + Appendix B AL convention + paper-级散文 expansion 在 `Outline.md`。
+paper-级散文 expansion + AL convention 详 `Outline.md`。

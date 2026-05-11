@@ -723,9 +723,13 @@ isolation gap，跨 target reproduction 加强而非削弱 paper 主结论**。
 
 ---
 
-## 11. Phase 8：Replay shape — RQ3 algorithmic mitigation（COMPLETED 2026-05-07）
+## 11. Phase 8：Replay shape — RQ3 algorithmic mitigation（ARCHIVED, **NOT in paper**）
 
-> **状态（2026-05-07 13:41 完成）**：Variant A (89372, 10h14m) + Variant B' (89377, 10h11m) 全部 COMPLETED, 15/15 segs 全 exit=0。
+> **⚠️ SUPERSEDED**: paper §6 mitigation 改为 **MoS proposal**（见 §0 + Outline §6）。
+> 本节是 Phase 8 replay 实验的 historical record，**不进 paper**，保留供 reproducibility
+> 与未来 replay variant 跟进。具体决定见 §12.4 #3 + Outline §12.3。
+>
+> **历史状态**：Variant A (89372, 10h14m) + Variant B' (89377, 10h11m) 全部 COMPLETED, 15/15 segs 全 exit=0。
 >
 > **Headline (Qwen 4B baseline 修正后, commit dcd1d6e)**：
 >
