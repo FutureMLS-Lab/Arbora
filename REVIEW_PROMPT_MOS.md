@@ -1,190 +1,204 @@
-# MoS Pipeline 独立 Audit — 是否有 code/logic bug 导致 MoS-Oracle 异常低？
+# MoS Pipeline 二次 Audit — Coverage Gaps + 后修验证 (Codex)
 
 ## Context（必读）
 
-EMNLP paper §6 提出 Mix of Speculators (MoS) 作为 inference-time forgetting
-mitigation。设计：5 个 frozen specialist drafts（每个只在一个 domain 上训）+
-Oracle label routing。94640 mos_oracle bench 2026-05-11 19:47 跑完，**preliminary
-结果**：
+第一轮 audit 已完成（`REVIEW_REPORT_MOS.md`），核心 finding 是
+`aggregate_mos_bench.py` 和 `frozen_eval_trajectory.py` 在 SGLang
+`accept_length` 上做 `-1.0` 减法是 over-correction。Empirical cross-check on
+phase6_codetwice:
 
-| Domain | B1 §4.2 R2 live-AL (steady-state) | MoS-Oracle (frozen bench) | gap |
-|---|---:|---:|---:|
-| math | 3.481 | 3.039 | −0.442 |
-| code | 2.228 | 1.711 | −0.517 |
-| commonsense | 2.370 | 1.814 | −0.557 |
-| finance | 1.924 | 1.288 | −0.636 |
-| chat | 1.877 | 1.273 | −0.604 |
-| **OVERALL** | **2.376** | **1.825** | **−0.551** |
+| Measurement | Value |
+|---|---:|
+| Live trainer `simulated_acc_len` math seg0 last 50% bins | 3.042 |
+| Same draft frozen SGLang raw `accept_length` math eval | 3.075 |
 
-**Trigger for this audit**: MoS-Oracle 在 5/5 domain 都比 B1 低 0.44-0.64，且
-gap 数字异常 uniform（−0.5±0.1）。**uniform gap 通常暗示 systematic bug，不只是
-underfit**。如果是 underfit 应该是 domain-dependent（math 容易学会，chat 难
-学，gap 应该不均匀）。
+→ 两者 essentially equal in this codebase. `-1.0` 是 over-correction by ~1.0.
 
-但也可能是：(a) §4.2 R2 live-AL（trainer 持续训练中）vs MoS frozen 不可比；(b)
-MoS specialist 训练 compute 仅 ~10% of B1（4500 steps vs 48K steps per domain）。
+**已修复**（display-layer only，避免动 scripts + 重跑 bench）：
+- `plot_mos_comparison.py:read_aggregate` 加 `+1.0`
+- Outline §6.2 / §4.4 / §4.5 / §5.3 frozen-eval 表所有 cell 手动 `+1.0`
+- comparison_3way.png 重画
+
+§6.2 conclusion flipped:
+- Before: MoS-Oracle 1.825 vs B1 2.376 = **−0.55 underperform**
+- After (+1.0 correction): MoS-Oracle 2.825 vs B1 2.376 = **+0.45 outperform on 5/5 domains**
+
+第一轮 audit 详见 `REVIEW_REPORT_MOS.md`。本 prompt 是第二轮 codex 审计，
+**只查第一轮没覆盖到 / 仍不确定的部分**。
+
+---
 
 ## 你的任务
 
-作为外部 reviewer，verify MoS pipeline **每一步**是否存在 code/logic bug，回答
-"−0.5 AL gap 是不是 bug 引起的"。如果是 bug 请定位具体 file:line 并给 fix
-recommendation。如果不是 bug，请给出 underfit / 数据 OOD / 测量 setup 哪个最
-可能解释 gap 的判断。
+作为 codex（code-aware second reviewer），sweep 整个 codebase 找出第一轮 audit
+没覆盖到的潜在问题，特别针对以下 5 个 coverage gap。
 
-工作风格：不要客气，直接列出每一步的检查结果。每条 finding 配 file:line + 实际
-数据证据。区分 BLOCKER (一定是 bug 必须修) / MAJOR (高度可疑) / MINOR /
-NOT_A_BUG (排除)。最终输出 `REVIEW_REPORT_MOS.md` 到仓库根。
+最终交付：`REVIEW_REPORT_MOS_V2.md`（仓库根），按 BLOCKER / MAJOR / MINOR /
+CLEAR 分类。
 
-## Audit Checklist（按顺序）
+---
 
-### 1. Specialist 数据切片是否真的没跟 §4.2 bench prompts 重叠？
+## Coverage Gap 1: `finalize_mos_bench.sh` 端到端正确性
 
-涉及代码:
-- `experiments/Aurora-demo1/tools/build_specialist_data.py`
-- 跟 `experiments/draft-demo2/prepare_data.py:88-102` 对照
+94781 `mos_finalize` SLURM job 有 dependency chain `afterany:94640:94641`，
+当两个 bench 都 terminal 时自动跑 `aggregate_mos_bench.py` + `plot_mos_comparison.py`。
 
-声明: HF source seed=42 shuffle 后取行 [50000:74000] 为 specialist 数据；§4.2
-sequential 用行 [0:48000]。Disjoint by construction。
+**Question**：这个自动 chain 在 +1.0 修复后还正确吗？
 
 需要 verify:
-- [ ] `build_specialist_data.py:65-79` 用的 shuffle key 跟 `prepare_data.py:99`
-  完全相同（都是 `seed=42`，相同的 `HF_ENDPOINT`、相同的 `data_files`、
-  相同的 `split`）？
-- [ ] HF datasets 的 `.shuffle(seed=42).select(range(N_SKIP, N_SKIP+N))` 是否
-  跟 `prepare_data.py` 的 `.shuffle(seed=42).select(range(N_TRAIN))` 完全
-  disjoint？datasets library 的 shuffle 实现是 deterministic 的吗？
-- [ ] 实际验证：cluster 上读 `onlinesd_math_50k.jsonl` 的所有 `id` 字段，跟
-  `onlinesd_math_specialist_24k.jsonl` 的所有 `id` 字段做交集；交集应该是空。
-  如果非空说明有 overlap，那 specialist 在 bench prompts 上已经训过 → 不该
-  underperform。
+- [ ] `aggregate_mos_bench.py` 仍 -1.0（未改）→ 出的 aggregate.csv 是 `-1` 的
+- [ ] `plot_mos_comparison.py:read_aggregate` 加 +1.0 → plot 用 raw scale
+- [ ] `plot_mos_comparison.py:read_b1_per_domain` 不 +1.0（B1 from al_segment_bins
+  is trainer floor=0 ≈ raw SGLang already）
+- [ ] **Trap**: 如果 codex 跑 `finalize_mos_bench.sh` 完，B2 bench 完成后
+  aggregate.csv 也会 `-1`'d；plot 时加 +1.0 → comparison 表 B2 数字也回到
+  raw scale → 跟 MoS-Oracle 同 scale → 对比 valid
+
+run on cluster 后 inspect output files + 数字 reasonable 性 sanity-check
+(b2_mix overall mean AL 应 ~2.5-3.5 if MoS expectation holds).
+
+## Coverage Gap 2: `static_refs.csv` 跟 `frozen_eval_trajectory.csv` convention 不一致
+
+第一轮 m3 指出:
+- `aggregate_static_refs.py:32` 写 raw SGLang `mean(accept_lens)`，无 `-1`
+- `aggregate_mos_bench.py:73` 减 1
+- `frozen_eval_trajectory.py` 默认 `--subtract-bonus 1.0` 减 1
+- `ingest_event_log.py:57` 写 raw `mean(als)`，无 `-1` → `frozen_eval_trajectory_*.csv`
+  实际是 raw
+
+需要 verify:
+- [ ] 哪些 downstream caller 比较了 `static_refs.csv` (raw) 和 `frozen_eval_trajectory.csv`
+  (raw) 的数字？— 这两个都是 raw 同 scale 没问题
+- [ ] **但**：`frozen_eval_trajectory.py` 画图时 default subtract 了 1.0；
+  那么 figure y-axis 跟 Outline §4.4/§4.5/§5.3 表（已 +1.0）一致吗？或者
+  figure axes 跟表偏 1.0？
+- [ ] 取 1 个具体 figure (e.g. `figures/phase6_codetwice_seed42/frozen_eval_trajectory.png`)，
+  把 y-axis 范围跟 Outline §4.4 表的范围 (peak math 3.22, code 2.55, ...) 比
+- [ ] 如果 figure 跟表不一致，标记 BLOCKER (需重画)
+
+## Coverage Gap 3: Llama 4round 5/10 重 ingest 的 csv 用哪个 convention
+
+5/10 跑 `tools/ingest_event_log.py --run-prefix phase7_llama_4round_seed42` 重新
+生成 `frozen_eval_trajectory_phase7_llama_4round.csv` (1200 rows, 完整 120 ckpts)。
+
+需要 verify:
+- [ ] CSV 里的 AL_mean 是 raw 还是 `-1`?  
+  `ingest_event_log.py:57` 写 `mean(als)`，应 raw。Cluster cross-check:
+  随机抽 1 个 (iter, eval_domain) row 跟原始 bench JSON 对比 raw `accept_length`
+- [ ] 如果是 raw → Outline §5.3 已 +1.0 是对的
+- [ ] 如果 csv 已经 `-1`'d (assumption broken)，需重 fix
+
+## Coverage Gap 4: 还有没有其他 file/位置在做 `-1.0` 而我们没发现
+
+第一轮发现了 3 个 -1 source：
+- `aggregate_mos_bench.py:73`
+- `frozen_eval_trajectory.py` (`--subtract-bonus` default 1.0)
+- 其他 references in `plot_AL_vs_requests.py:391-392` (axhline at y=1.0 hardcoded)
+
+需要 verify（codex 用 grep）:
+- [ ] `grep -rn "subtract.bonus\|- 1\.0\|+ 1\.0\|accept_length.*-\|al_mean.*-\|simulated_acc_len.*+\|axhline.*1\.0\|baseline.*1\.0\|floor=1" experiments/ analysis/ tools/ benchmarks/`
+- [ ] 对每个 hit 判断是 over-correction 还是 legit usage
+- [ ] 任何 "+1" 添加的地方也要查（可能修补别处的 -1）
+- [ ] specifically：`forgetting_metrics.py` / `forgetting_metrics_4round.py` /
+  `compare_replay_3way.py` / `plot_phase8_replay_trajectory.py` 等过去 Phase 8
+  脚本是否引用过 SGLang AL
+
+## Coverage Gap 5: 已修正的 Outline 数字是否还有遗漏
+
+第一轮修了 4 个表：
+- §6.2 MoS-Oracle 主表
+- §4.4 codetwice frozen-eval matrix
+- §4.5 4round frozen-eval R1-R4 表
+- §5.3 Llama frozen-eval R1-R4 表
+
+需要 verify Outline / README 是否还有遗漏：
+- [ ] §1.2 Contributions 表是否引用 frozen-eval 数字？(应纯 live-AL)
+- [ ] §3 / §4.1 Offline matrix 是否用 SGLang bench? (应在 draft-demo2)
+- [ ] §4.6 Fig 15 isolation drop 是否用 SGLang AL? (应纯 live-AL 同 §4.2 R2)
+- [ ] §5.4 Llama 2.5× 是否纯 live-AL?
+- [ ] §6 任何 prose 是否还引用旧 1.83 / 1.27 / 1.29 (math 3.04 / code 1.71 / etc.) 数字
+- [ ] §8 Findings Summary 是否提到 frozen-eval 具体数字
+- [ ] README §12.4 Headline numbers 是否还有 frozen-eval 的旧值
+- [ ] Figure 标题 / annotations 是否还用旧 scale
+
+specifically grep Outline + README for hardcoded values 1.547 / 2.217 / 1.825
+/ 1.71 / 1.29 / 1.27 / 1.81 / 1.83 等可能未更新的旧 frozen-eval 数字。
+
+---
+
+## Cluster Sanity Check Commands (强制执行)
 
 ```bash
+# Gap 2 - verify static_refs vs frozen_eval csv convention same draft
 ssh gpupcy2 'cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge && conda run -n specforge python -c "
-import json
-b = set(json.loads(l)[\"id\"] for l in open(\"cache/dataset/onlinesd_math_50k.jsonl\"))
-s = set(json.loads(l)[\"id\"] for l in open(\"cache/dataset/specialist_data/onlinesd_math_specialist_24k.jsonl\"))
-print(f\"B={len(b)} S={len(s)} overlap={len(b&s)}\")
+import csv, json
+# Inspect first 3 rows of each
+for f in [\"experiments/Aurora-demo1/results/static_refs.csv\",
+          \"experiments/Aurora-demo1/results/frozen_eval_trajectory_phase6_codetwice.csv\"]:
+    print(f, \"head:\")
+    for r in list(csv.DictReader(open(f)))[:3]:
+        print(\" \", {k:v for k,v in r.items() if k in [\"model\", \"run_tag\", \"iter\", \"eval\", \"AL_mean\", \"mean_AL\"]})
 "'
+
+# Gap 3 - Llama 4round csv convention
+ssh gpupcy2 'cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge && conda run -n specforge python -c "
+import csv
+rows = list(csv.DictReader(open(\"experiments/Aurora-demo1/results/frozen_eval_trajectory_phase7_llama_4round.csv\")))
+# Random sample: math eval at iter_30001
+match = [r for r in rows if r[\"eval\"]==\"math\" and int(r[\"iter\"])==30001]
+for r in match[:2]:
+    print(f\"iter {r[\"iter\"]} math {r[\"rep\"]}: AL_mean={r[\"AL_mean\"]}\")
+"'
+# Then verify raw JSON for same cell at iter_30001 eval-math
+ssh gpupcy2 'ls /data/home/chuyi2024/rw/speculative-decoding/SpecForge/experiments/Aurora-demo1/results/phase7_llama_4round_seed42/iter_0030001__eval-math__rep1/*.jsonl'
+# Read raw accept_length from that JSON, compare to csv AL_mean
+
+# Gap 4 - grep all potential -1 sources
+ssh gpupcy2 'cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge && grep -rn "subtract.bonus\|accept_length.*-.*1\|al0 = .*- 1\|mean_AL.*-.*1\|axhline.*1\.0" experiments/Aurora-demo1/ analysis/ tools/ benchmarks/ | head -30'
+
+# Gap 5 - check old numbers still in Outline / README
+ssh gpupcy2 'cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge && grep -nE "1\.547|2\.217|1\.825|1\.711|1\.288|1\.273|1\.814" experiments/Aurora-demo1/Outline.md experiments/Aurora-demo1/README.md | head'
 ```
 
-### 2. SpecForge train_eagle3.py 是否真的训练在对的 specialist 数据上？
+---
 
-涉及代码:
-- `experiments/Aurora-demo1/train_specialist.sh:69-72`
-- `scripts/train_eagle3.py` 接受 `--train-data-path`
-
-需要 verify:
-- [ ] train_specialist.sh 的 `INPUT_DATA="$REPO_ROOT/cache/dataset/specialist_data/onlinesd_${VARIANT}_specialist_24k_with_resp.jsonl"`
-  确实指向对的 domain。math variant → math_specialist.jsonl ✓ 还是 误指 b2_mix？
-- [ ] 看每个 specialist 训练 log（`experiments/Aurora-demo1/logs/mos_train_*94130-94134.log`），
-  确认 "train-data-path" 行打印的是正确路径
-- [ ] 看 final ckpt 的 config.json — 是否包含 vocab_mapping 跟 §4.2 sequential
-  ckpt 一致？hidden_size / num_layers / draft_vocab_size 是否对？
-
-### 3. bench_mos.sh 路由对的 specialist 到对的 domain cell 吗？
-
-涉及代码:
-- `experiments/Aurora-demo1/bench_mos.sh:48-85`
-
-声明: `if [[ "$VARIANT" == "mos_oracle" ]]; then for d in domains; do
-DRAFT_DIR[$d]=specialist_train_$d/epoch_*/...; done; fi`
-
-需要 verify:
-- [ ] bench_mos.sh CELLS 数组构建 (line 86-93)：每个 cell 是
-  `${d}|${round}|${rep}|${prompt_file}|${DRAFT_DIR[$d]}` — 对的 prompt 配对的
-  draft？验证 math__round1__rep1 cell 实际用的 draft 是 specialist_train_math
-- [ ] 看 bench 日志（`logs/mos_bench_mos_oracle_math_round1_rep1_gpu0.log`）
-  开头 `--speculative-draft-model-path ` 那一行，是否指向
-  `specialist_train_math/epoch_2_step_4500`？
-- [ ] 5 个 specialist 的 ckpt path 是否都 resolve 到正确 dir（不要 math 误指
-  code）？
-
-### 4. aggregate_mos_bench.py 是否正确处理 SGLang accept_length → trainer floor=0？
-
-涉及代码:
-- `experiments/Aurora-demo1/tools/aggregate_mos_bench.py:55-72`
-
-声明: SGLang `accept_length` 含 bonus token（floor=1）；script 做 `mean - 1.0`
-得 trainer floor=0。
-
-需要 verify:
-- [ ] sample 一个 result JSON（如 `mos_bench_mos_oracle/math__round1__rep1/
-  mos_oracle__math__round1__rep1_results_*.jsonl`），把 raw `accept_length` 数字
-  打印，跟 aggregate.csv 的 math row 比 (后者应等于前者 −1.0)
-- [ ] 跟 §4.2 sequential 的 al_segment_bins.csv 比，那个 csv 是 trainer floor=0
-  还是 SGLang floor=1？两个数字之间的相对关系是否一致
-
-### 5. customjsonl benchmarker 是否正确加载 prompts？
-
-涉及代码:
-- `benchmarks/benchmarker/customjsonl.py`
-
-需要 verify:
-- [ ] `_extract_first_user` 从 conversations 列表里取 first user-turn content
-  时是否会因 system prompt 等元素被误识别
-- [ ] num_samples 截断是否生效（`onlinesd:24000:<path>` 应限定为 24000）；
-  如果 N > 实际行数会怎样
-- [ ] 跟 `onlinesd` benchmarker (`onlinesd.py`) 比，是否有任何 prompt 提取
-  逻辑的差异（如果有差异会导致 MoS 在跟 §4.2 比较时 OOD）
-
-### 6. Specialist 训练是否实质上 underfit？
-
-需要 verify:
-- [ ] 看每个 specialist 训练 log 末尾的 train_loss（应当 < 1.0 if converged）
-- [ ] 跟 §0.5b baseline draft 训练 (job 81190, round1 mix) 的 final loss 比较
-- [ ] 比较 specialist 最终 step 数（4500 = 24K/16 × 3 epoch）跟 baseline draft
-  (37500 = 5 × 7500 steps) 的 weight update 数量
-- [ ] 如果 underfit 是主因，加 epoch 应该单调改善 → recommendation: 跑 6-10
-  epoch instead of 3 重新训
-
-### 7. SGLang spec-decode setup（draft + target 协同）是否正确？
-
-需要 verify:
-- [ ] specialist EAGLE3 draft 用的 chat_template 跟 target Qwen 4B 一致吗
-  （cache/vocab_mapping/*.pt 验证）
-- [ ] specialist trained on `with_resp` data（response 是 Qwen 4B greedy 生成）
-  vs bench 实际跑的 prompt 风格是否一致？
-- [ ] `--speculative-num-steps 5 --speculative-eagle-topk 1
-  --speculative-num-draft-tokens 6` 跟 §4.2 sequential 训练时 SGLang 用的
-  是否一致
-
-### 8. 是否潜在数据 OOD 严重到主导 −0.5 gap？
-
-需要 verify:
-- [ ] specialist 训练数据 prompt 分布跟 bench prompt 分布的 KL/JSD 估计
-  （取每域随机 1000 sample，统计 length / first-token / 等浅特征对比）
-- [ ] 如果分布 mismatch 严重 → recommendation: 用 §4.2 round1/round2 prompts
-  跑一个 ablation specialist（重叠 bench data，纯检查 ceiling）
-
-## 工作约束
-
-- ~2-3h，只读，不改代码 / Outline
-- cluster: `gpupcy2`，repo `/data/home/chuyi2024/rw/speculative-decoding/SpecForge`，
-  branch `claude/phase8-replay-mitigation`
-- 报告引 commit hash + 实测数据
-- 写到 `REVIEW_REPORT_MOS.md`
-
-## 最终交付
+## 输出格式 (`REVIEW_REPORT_MOS_V2.md`)
 
 ```markdown
-# MoS Pipeline Audit Report
+# MoS Pipeline 二次 Audit Report (V2)
 
-## 总体判断
-一句话 verdict：MoS-Oracle −0.5 AL gap 是 (BUG / UNDERFIT / DESIGN-OOD / 测量不可比) 主导？
+## Verdict
+（一句话：还有 X 个 BLOCKER / Y 个 MAJOR 没在第一轮修，详见下）
 
-## BLOCKER（一定是 bug，必须修）
-...
+## BLOCKER (must fix before paper submission)
+1. **Where**: file:line / Outline §X
+   **Issue**: 具体
+   **Evidence**: cluster 实测 + 引用第一轮报告
+   **Fix**: 推荐方案
 
-## MAJOR（高度可疑，建议复测）
+## MAJOR
 ...
 
 ## MINOR
 ...
 
-## NOT_A_BUG（已排除）
+## CLEAR (已 verify 没问题，跟第一轮一致)
 ...
 
-## Recommended next experiment
-（如果 not a bug，给一个最 cheap 的 follow-up 实验，比如 6-epoch 重训 specialist /
- 或者 §4.2 prompts overlap specialist 训练）
+## Cluster Sanity Check Results
+（贴每个命令的输出）
 ```
+
+## 工作约束
+
+- 不改任何 source 文件，只读 + 写 `REVIEW_REPORT_MOS_V2.md`
+- 用 cluster ssh `gpupcy2`, repo `/data/home/chuyi2024/rw/speculative-decoding/SpecForge`,
+  branch `claude/phase8-replay-mitigation`, HEAD `4da4f17` 或更新
+- 引 commit hash，empirical 数字优先于推理
+- 不重做第一轮 audit 已 cover 的部分（数据 overlap / 路由 / 训练数据路径 /
+  customjsonl loading / config 一致性 / prompt OOD / SGLang spec params）—
+  那些已 clear，详 `REVIEW_REPORT_MOS.md` N1-N7
+
+## Time budget
+
+~1-1.5h（这是 second-pass，scope 比第一轮小）。
