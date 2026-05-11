@@ -631,7 +631,33 @@ inference-time routing 问题。
 
 ### 6.1 实验设计
 
-**(1) 训 5 个 specialist draft**
+#### 三个 system 各自答的 reviewer 问题
+
+| System | Inference draft | Training data | Training mode | 答的 reviewer 问题 |
+|---|---|---|---|---|
+| **B1** | sequential **完整 240K 跑完**的 single end-state draft | §4.2 sequential 240K **(= bench 自身)** | Aurora online per-step | "online finetune 的 production 末态够用吗？" |
+| **B2** | 1 个 frozen mix draft | pool[50K:74K] all 5 domain shuffle = **114.7K reqs**（= MoS 总训练量） | SpecForge offline 3 ep | "MoS 赢只是因为 specialization 真有效，还是 compute 分配方式不同？" |
+| **MoS-Oracle** | 5 个 frozen specialist + label routing | pool[50K:74K] per-domain split = **114.7K total**（B2 等量，只是聚合方式不同） | SpecForge offline 3 ep / specialist | （提出的方法） |
+
+**B2 的角色**：跟 MoS-Oracle **训练数据完全相同**（5 specialist 数据拼起来 shuffle = B2 数据），唯一区别是把 114.7K 拆成 "5 个 domain-focused specialist + Oracle 路由" vs "1 个 5-domain mix expert"：
+- 若 MoS ≈ B2：specialization + routing 没用，single mix 已经够
+- 若 MoS ≫ B2：specialization 真的提供 inference-time 优势，routing 有价值
+
+> #### 关键 design 决策：disjoint training data
+>
+> Bench traffic = §4.2 sequential 240K = `pool[0:48K]` per domain。**B1 训练时已经见过 bench 里的每一条 prompt**（sequential 240K 是 B1 的训练 run；虽然中间有 forgetting 中断，但仍有 memorization 优势）。
+>
+> 如果 MoS specialist + B2 也用 `pool[0:48K]` 训练，bench AL 高就成了 *memorization advantage*——reviewer 第一刀就砍："你训练数据 = 测试数据，赢的是死记，不是 method"。
+>
+> 为了把 **memorization** 跟 **specialization** 彻底分开：
+> - MoS specialist 和 B2 都从 `pool[50K:74K]` 切片（与 bench 数据 **零重叠**）
+> - MoS/B2 在 bench 上的 AL **完全来自 generalization**（specialization 学到的 domain 规律）
+> - B1 保留 memorization 优势——**这是给 B1 的 handicap，对 MoS/B2 不利**
+> - MoS 在这种 handicap 下还赢 B1 +0.45 → **specialization 效应强于 B1 的 memorization + 2× 训练量**
+>
+> 同时让 **B2 = MoS = 114.7K 同 disjoint pool 切片** 才能站住 same-compute 比较；如果允许重叠或不同 split，B2 control 就没意义了。
+
+#### (1) 训 5 个 specialist draft
 
 每个 specialist 对应一个 domain，从 random init 开始用只属于自己 domain
 的数据训到 live-AL plateau：
@@ -644,12 +670,11 @@ inference-time routing 问题。
 | finance 专家 | `specialist_data/onlinesd_finance_specialist_24k.jsonl` | **18,712**（cap，详下） | 同上 |
 | chat 专家 | `specialist_data/onlinesd_chat_specialist_24k.jsonl` | 23,997 | 同上 |
 
-**关键控制 1：specialist 训练数据 ≠ bench 数据**——specialist 的 24K reqs
-**重新从原始 5-domain corpus（zelc/onlinesd 上的 MetaMathQA / CodeFeedback /
-等）采样**：把 HF source 用 seed=42 shuffle 后，跳过前 50K 行（这部分被
-§4.2 sequential 240K traffic 用了），取第 [50K:74K] 行作为 specialist 数据。
-这样 specialist 在 bench 上的高 AL 一定是 "specialization 真起效"，**不是
-"在 bench 数据上预训练过" 的 memorization advantage**。
+**关键控制 1：specialist 训练数据 ≠ bench 数据**——执行上面"disjoint training data"
+设计：HF source 用 seed=42 shuffle 后，**skip 前 50K 行**（被 §4.2 sequential 240K
+traffic 用了，即 bench data），取 `[50K:74K]` 行作 specialist 训练数据。这保证
+specialist 在 bench 上的高 AL 来自 **generalization (specialization 学到 domain
+规律)**，与 memorization 无关。
 
 **Finance 数据短缺说明**：raw HF source 中 5 个 domain 的总行数分别是
 chat 100,000 / code 200,764 / commonsense 101,913 / **finance 68,712** /
@@ -665,21 +690,23 @@ per-step。每个 specialist 单独训一份 ckpt，2-3 epoch 跑完，看 val-A
 plateau 后停。这跟 §4.2 sequential 不是同 trainer，但本节就是要
 inference-time mitigation（specialist 本来就 frozen，不需要 online trainer）。
 
-**(2) B2 baseline —— frozen pretrained-on-all draft**
+#### (2) B2 baseline —— same-compute frozen mix draft
 
-为了答 reviewer "MoS 的胜利会不会只是因为它有 5× 训练数据" 这个反驳，加一
-个 same-compute baseline：
+**B2 角色**：MoS-Oracle 的 same-compute control。给 B2 一份**跟 MoS specialist 总训练数据完全相同**的数据（5 specialist 的 jsonl 拼起来 shuffle = 114,709 reqs），但训成 1 个 mix draft 而不是 5 个 domain-focused specialist：
 
-- 数据：5 specialist 数据全部拼接 + shuffle = **114,709 reqs**（与 5 specialist
-  *总训练数据完全一致*，是 same-compute baseline；finance 18.7K 短缺
-  effect 也对称体现在 B2 上）
-- 训练方式：同 SpecForge offline batched，2-3 epoch
-- inference：单一 frozen draft，不 routing，所有 request 都用它
+| | B2 | MoS-Oracle |
+|---|---|---|
+| 训练数据 | 5 specialist data 拼+shuffle，总 114,709 reqs | 同样 114,709 reqs，但按 domain split 给 5 个 specialist |
+| Trainer | SpecForge offline 3 epoch | 同 trainer，同 epoch |
+| inference draft 个数 | 1 (mix) | 5 (per-domain specialist) |
+| inference 时怎么用 | 所有 request 都过同一 draft | label → 路由到对应 specialist |
+| **唯一差别** | 数据**聚合方式**（mixed 训 1 个 vs split 训 5 个） | |
 
-**B2 跟 MoS-Oracle 用相同总训练数据量、相同 trainer、相同 epoch**——
-唯一区别是 "5 个独立 single-domain draft + 路由" vs "1 个 5-domain mix
-draft"。如果 B2 ≈ MoS-Oracle，说明 single-mix 已经够，routing 没必要；
-如果 MoS-Oracle ≫ B2，说明 specialization 是 inference-time 真有效的。
+**B2 排除的是 "MoS 赢只是因为 compute 分配方式不同" 这个反驳**：
+- 如果 **B2 ≈ MoS-Oracle**：数据汇总训单 mix draft 已经够，5-specialist + routing 是过度设计
+- 如果 **MoS-Oracle ≫ B2**：specialization 是 inference-time 真有效的，**routing 是核心方法贡献**
+
+→ paper §6 的核心 claim 不是 "MoS > B1"（这只能说 "routing > online finetune"），而是 "MoS > B2"（说 "specialization > mixing at same compute"）。所以 B2 是 paper §6 的 fair-compute control。
 
 **(3) Router —— 来一个 request 怎么选 draft**
 

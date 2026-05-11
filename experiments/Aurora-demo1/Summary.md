@@ -398,7 +398,35 @@ codetwice (0 隔离) 时 Llama 几乎无 forgetting (+0.032, code 完全 retaine
 
 ### §6.1 实验设计
 
-**(1) 5 个 specialist draft**
+#### 三个 system 各自答的 reviewer 问题
+
+| System | Inference draft | Training data | Training mode | 答的 reviewer 问题 |
+|---|---|---|---|---|
+| **B1** | sequential **240K 完整跑完**的 single end-state draft | §4.2 sequential 240K **(= bench 自身)** | Aurora online per-step | "online finetune production 末态够用吗？" |
+| **B2** | 1 个 frozen mix draft | pool[50K:74K] all 5 domain shuffle = **114.7K reqs**（= MoS 总训练量） | SpecForge offline 3 ep | "MoS 赢只是因为 specialization 真有效，还是 compute 分配方式不同？" |
+| **MoS-Oracle** | 5 个 frozen specialist + label routing | pool[50K:74K] per-domain split = **114.7K total**（B2 等量，只是聚合方式不同） | SpecForge offline 3 ep / specialist | （提出的方法） |
+
+**B2 的角色**：跟 MoS-Oracle **训练数据完全相同**（5 specialist 数据拼起来 shuffle = B2 数据），唯一区别 = "5 个 domain-focused specialist + Oracle 路由" vs "1 个 5-domain mix expert"。
+- 若 **MoS ≈ B2**：specialization + routing 没用，single mix 已经够
+- 若 **MoS ≫ B2**：specialization 真有效，routing 是核心方法贡献
+
+→ paper §6 真正 headline 是 **"MoS > B2"**（"specialization > mixing at same compute"），不是 "MoS > B1"。B2 是 paper §6 fair-compute control，**MoS-vs-B2 才是核心实验**。
+
+> #### 关键 design 决策：disjoint training data
+>
+> Bench traffic = §4.2 sequential 240K = `pool[0:48K]` per domain。**B1 训练时已经见过 bench 里的每一条 prompt**（sequential 240K 是 B1 的训练 run；虽中间有 forgetting，但仍有 memorization 优势）。
+>
+> 如果 MoS specialist + B2 也用 `pool[0:48K]` 训练，bench AL 高就成 *memorization advantage*——reviewer 第一刀就砍："你训练数据 = 测试数据，赢的是死记，不是 method"。
+>
+> 为了把 **memorization** 跟 **specialization** 彻底分开：
+> - MoS specialist 和 B2 都从 `pool[50K:74K]` 切片（与 bench 数据 **零重叠**）
+> - MoS/B2 在 bench 上的 AL **完全来自 generalization**（specialization 学到的 domain 规律）
+> - B1 保留 memorization 优势——**这是给 B1 的 handicap，对 MoS/B2 不利**
+> - MoS 在这种 handicap 下还赢 B1 +0.45 → specialization 效应**强于** B1 的 memorization + 2× 训练量
+>
+> 同时让 **B2 = MoS = 114.7K 同 disjoint pool 切片** 才能站住 same-compute 比较——若允许重叠或不同 split，B2 control 就没意义。
+
+#### (1) 5 个 specialist draft
 
 每个 specialist 对应一个 domain，random init 开始用只属于自己 domain 的数据训到 live-AL plateau：
 
@@ -410,36 +438,23 @@ codetwice (0 隔离) 时 Llama 几乎无 forgetting (+0.032, code 完全 retaine
 | finance | `onlinesd_finance_specialist_24k.jsonl` | **18,712** (cap) | 同上 |
 | chat | `onlinesd_chat_specialist_24k.jsonl` | 23,997 | 同上 |
 
-**关键控制 1：specialist 训练数据 ≠ bench 数据**——重新从原始 5-domain corpus 采样，seed=42 shuffle 后**skip 前 50K**（§4.2 sequential 240K traffic 用了），取 [50K:74K] 作 specialist。这样 specialist 在 bench 上的高 AL 一定是 specialization 起效，**不是 memorization advantage**。
+**关键控制 1**：执行上面 disjoint design——HF source seed=42 shuffle 后 skip 前 50K（被 §4.2 bench 用），取 [50K:74K] 作 specialist 数据。
 
-**Finance 18.7K cap 说明**：raw HF source 各 domain 总行数：chat 100K / code 200,764 / cs 101,913 / **finance 68,712** / math 147,788。Finance skip 50K 后只剩 18,712 行，达不到 24K 目标。其它 4 个 domain 都 cap 24K（equal-compute）。总训练量 = 5×24K − 5,288 = **114,709 reqs**。
+**Finance 18.7K cap**：raw HF source 总行数 chat 100K / code 200,764 / cs 101,913 / **finance 68,712** / math 147,788。Finance skip 50K 后只剩 18,712 行；其它 4 个 cap 24K（equal-compute）；总训练量 = 5×24K − 5,288 = **114,709 reqs**。
 
-**关键控制 2：训练方式 = SpecForge offline batched**（`scripts/train_eagle3.py`，3 epoch），不是 Aurora online per-step（specialist 本来就 frozen，不需要 online trainer）。
+**关键控制 2**：训练方式 = SpecForge offline batched（`scripts/train_eagle3.py`，3 epoch），不是 Aurora online per-step（specialist 本来就 frozen）。
 
-**(2) B2 baseline —— frozen pretrained-on-all draft**
+#### (2) B2 baseline —— same-compute frozen mix draft
 
-为答 "MoS 胜利会不会只是因为有 5× 训练数据" 这个反驳，加 same-compute baseline：
-- 数据：5 specialist 数据全部拼接 + shuffle = **114,709 reqs**（与 5 specialist 总训练数据完全一致）
-- 训练方式：同 SpecForge offline 3 epoch
-- inference：单一 frozen draft，不 routing，所有 request 都用它
+跟 MoS-Oracle 数据完全相同（5 specialist 数据拼起来 shuffle = 114,709 reqs）、同 trainer、同 epoch；唯一差别是**数据聚合方式**（mix 训 1 个 draft vs split 训 5 个 specialist）。这样 MoS-vs-B2 排除了 compute 分配方式不同的反驳，孤立出 specialization 本身的效应。
 
-**B2 跟 MoS-Oracle 用相同总训练数据量、相同 trainer、相同 epoch**——唯一区别是 "5 个独立 single-domain draft + 路由" vs "1 个 5-domain mix draft"。
+#### (3) Router —— Oracle
 
-**(3) Router —— Oracle**
+只测 **Oracle router**：每个 bench request 自带 ground-truth domain label（`traffic_timeline.csv` 已有），inference 时直接 lookup label → 加载对应 specialist。**0 router 训练**，是 MoS 路由准确率 100% 时的 upper bound。学习型 router (zero-shot prompt 分类) 作 follow-up。
 
-只测 **Oracle router**：每个 bench request 自带 ground-truth domain label（`traffic_timeline.csv` 已有），inference 时直接 lookup label → 加载对应 specialist。**0 router 训练**，是 MoS 路由准确率 100% 时的 upper bound。学习型 router (zero-shot prompt 分类、轻量 classifier) 作 follow-up。
+#### (4) Bench setup
 
-**(4) Bench setup**
-
-| 系统 | inference draft | 训练数据 | 训练方式 |
-|---|---|---|---|
-| **B1** single online draft | §4.2 sequential **240K 完整跑完末态** draft（production state；最强 single-draft baseline） | §4.2 sequential 240K (R1+R2 全部) | Aurora online per-step |
-| **B2** frozen pretrained-on-all | 1 mixed-trained frozen draft | 新采样 114,709 reqs mix shuffle | SpecForge offline 3 ep |
-| **MoS-Oracle** | 5 specialist + label routing | 新采样 114,709 reqs (per-domain split) | SpecForge offline 3 ep / specialist |
-
-**B1 是用户部署后实际拿到的 production state**——sequential 240K **完整跑完**的最终单 draft，**不是 R1 末态、也不是 R2/X 头的 forgetting 瞬态**。**B2 是 same-compute control**，回应 reviewer 关于训练量公平性的反驳。
-
-Bench traffic：**复用 §4.2 sequential 完整 240K**（5 domain × 48K reqs each），三系统同 SGLang server / 同 Qwen 4B target / 同 temp=0 / per-domain mean AL + overall 240K mean。
+Bench traffic = **§4.2 sequential 完整 240K**（5 domain × 48K reqs each）。三系统同 SGLang server / 同 Qwen 4B target / 同 temp=0 / 测 per-domain mean AL + overall 240K mean。
 
 ### §6.2 实测结果 (interim; B2 待回填)
 
