@@ -1,0 +1,29 @@
+=== Phase 3 Sequential Run Summary ===
+
+Total trainer steps: 29370
+Wall time: 9.58h
+Final 1000 steps mean acc_len: 1.882
+Peak smoothed acc_len: 3.514
+
+Per-segment END acc_len (mean of last 10% steps):
+  round1/math              : 3.112
+  round1/code              : 2.010
+  round1/commonsense       : 2.174
+  round1/finance           : 1.776
+  round1/chat              : 1.766
+  round2/math              : 3.514
+  round2/code              : 2.271
+  round2/commonsense       : 2.393
+  round2/finance           : 1.954
+  round2/chat              : 1.879
+
+Forgetting analysis (R2 - R1 same-domain end-of-segment AL):
+  math           : R1=3.112  R2=3.514  Δ=+0.402  [RETAINED+IMPROVED]
+  code           : R1=2.010  R2=2.271  Δ=+0.261  [RETAINED+IMPROVED]
+  commonsense    : R1=2.174  R2=2.393  Δ=+0.219  [RETAINED+IMPROVED]
+  finance        : R1=1.776  R2=1.954  Δ=+0.178  [RETAINED+IMPROVED]
+  chat           : R1=1.766  R2=1.879  Δ=+0.113  [RETAINED+IMPROVED]
+
+Mean R1 end AL: 2.168
+Mean R2 end AL: 2.402
+Mean R2-R1 delta: +0.234

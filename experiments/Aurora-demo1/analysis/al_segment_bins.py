@@ -136,20 +136,29 @@ def compute_bins(
     per_seg: int,
     bin_kind: str,
     bin_width: float,
+    seg_n_samples: list[int] | None = None,
 ) -> list[dict]:
     """Bin per-step AL within each segment, by either reqs (bin_width = N reqs)
     or percentile (bin_width = P% of per_seg). Returns one dict per non-empty bin.
+
+    When ``seg_n_samples`` is provided (Phase 8 replay slots: 240-2000 reqs,
+    not uniform per_seg=24K), pct binning uses each seg's actual n_samples so a
+    400-req replay slot gets ``bin_width_reqs = 4`` (1% of 400), not 240
+    (1% of 24K). Without seg_n_samples, falls back to global per_seg uniform
+    behavior (Phase 6/7 byte-compat).
     """
     rows: list[dict] = []
-    if bin_kind.startswith("pct"):
-        bin_width_reqs = per_seg * bin_width / 100.0  # P% → reqs
-    else:
-        bin_width_reqs = float(bin_width)
-    if bin_width_reqs <= 0:
-        return rows
-    n_bins_per_seg = max(int(np.ceil(per_seg / bin_width_reqs)), 1)
+    use_per_seg = seg_n_samples is not None and len(seg_n_samples) == n_segs
 
     for s in range(n_segs):
+        seg_reqs_total = int(seg_n_samples[s]) if use_per_seg else per_seg
+        if bin_kind.startswith("pct"):
+            bin_width_reqs = seg_reqs_total * bin_width / 100.0
+        else:
+            bin_width_reqs = float(bin_width)
+        if bin_width_reqs <= 0:
+            continue
+        n_bins_per_seg = max(int(np.ceil(seg_reqs_total / bin_width_reqs)), 1)
         in_seg = seg_idx == s
         if not in_seg.any():
             continue
@@ -163,9 +172,9 @@ def compute_bins(
                 continue
             vals = seg_acc[mask]
             req_lo = b * bin_width_reqs
-            req_hi = min((b + 1) * bin_width_reqs, per_seg)
-            pct_lo = req_lo / per_seg * 100.0
-            pct_hi = req_hi / per_seg * 100.0
+            req_hi = min((b + 1) * bin_width_reqs, seg_reqs_total)
+            pct_lo = req_lo / seg_reqs_total * 100.0
+            pct_hi = req_hi / seg_reqs_total * 100.0
             rows.append(
                 {
                     "seg_idx": s,
@@ -220,10 +229,11 @@ def plot_bins(
     bin_kind_label: str,
     out_path: Path,
     title_suffix: str,
+    seg_n_samples: list[int] | None = None,
 ) -> None:
     """One figure with the same X-axis convention as plot_AL_vs_requests.py:
 
-    - x = **cumulative** requests served by SGLang (0 → n_segs × per_seg)
+    - x = **cumulative** requests served by SGLang
     - y = acc_len (trainer-log scale: floor = 0, NOT 1)
     - background = domain-colored bands; same-domain repeats get progressively
       darker alpha so 4 code segments in the 4round_codereuse run are visually
@@ -232,12 +242,27 @@ def plot_bins(
     - per-bin mean as a dense red line spanning all segments + std fill band
     - random-init baseline at y=0 (per README §10.bis: trainer-log
       ``simulated_acc_len`` has range [0, K], NOT the SGLang [1, K+1])
+
+    Variable-length segments (e.g., Phase 8 replay slots with 240/480/720
+    reqs vs base 24K): pass ``seg_n_samples`` (per-seg actual counts read
+    from traffic_timeline.csv n_samples column). When given, x-positions
+    and tick spacing track the actual cumulative reqs per segment instead
+    of the uniform ``per_seg`` assumption. Without it, falls back to
+    uniform behaviour (Phase 6/7 sequential / 4round runs unchanged).
     """
     setup_style()
     fig, ax = plt.subplots(figsize=(15, 6))
 
     n_segs = len(segs)
-    total_K = n_segs * per_seg / 1000.0
+    # Per-seg cumulative req boundaries. cum_n[i] = sum of n_samples[0..i-1].
+    # cum_n has length n_segs + 1. For uniform runs this equals s * per_seg.
+    if seg_n_samples is not None and len(seg_n_samples) == n_segs:
+        cum_n = [0]
+        for n in seg_n_samples:
+            cum_n.append(cum_n[-1] + int(n))
+    else:
+        cum_n = [s * per_seg for s in range(n_segs + 1)]
+    total_K = cum_n[-1] / 1000.0
 
     # --- ymax: scale purely to actual data (no fixed floor — smoke runs only
     #     reach ~1.0 so a hardcoded 4.2 floor would leave half the canvas empty).
@@ -247,8 +272,8 @@ def plot_bins(
     domain_occ_bg: dict[str, int] = defaultdict(int)
     alpha_steps = [0.10, 0.16, 0.22, 0.28]
     for s, (seg_name, _, _) in enumerate(segs):
-        x0 = s * per_seg / 1000.0
-        x1 = (s + 1) * per_seg / 1000.0
+        x0 = cum_n[s] / 1000.0
+        x1 = cum_n[s + 1] / 1000.0
         domain = seg_name.split("/")[-1]
         occ = domain_occ_bg[domain]
         domain_occ_bg[domain] += 1
@@ -297,7 +322,7 @@ def plot_bins(
             continue
         xs_mid = np.array(
             [
-                (s * per_seg + (r["bin_start_req"] + r["bin_end_req"]) / 2.0) / 1000.0
+                (cum_n[s] + (r["bin_start_req"] + r["bin_end_req"]) / 2.0) / 1000.0
                 for r in seg_rows
             ]
         )
@@ -316,14 +341,40 @@ def plot_bins(
             markeredgewidth=1.0,
             zorder=5,
         )
+        # First-bin (start) ^ marker + last-bin (end) v marker per segment.
+        # These are the values used in cross-segment drop tables (e.g. §4.4
+        # codetwice 5-transition table, §4.5 4round cross-round drops).
+        if len(xs_mid) >= 1:
+            x_start, y_start = float(xs_mid[0]), float(ys_mid[0])
+            ax.plot(x_start, y_start, "^", color="#1a73e8", markersize=8,
+                    markerfacecolor="white", markeredgewidth=1.4, zorder=11)
+            ax.annotate(
+                f"start {y_start:.2f}", (x_start, y_start),
+                textcoords="offset points", xytext=(0, -14),
+                ha="center", fontsize=7.5, color="#1a73e8",
+                fontweight="bold", zorder=12,
+            )
+        if len(xs_mid) >= 2:
+            x_end, y_end = float(xs_mid[-1]), float(ys_mid[-1])
+            ax.plot(x_end, y_end, "v", color="black", markersize=8,
+                    markerfacecolor="white", markeredgewidth=1.4, zorder=11)
+            ax.annotate(
+                f"end {y_end:.2f}", (x_end, y_end),
+                textcoords="offset points", xytext=(0, 10),
+                ha="center", fontsize=7.5, fontweight="bold", zorder=12,
+            )
 
     # --- Domain labels at top of each band; show occurrence index when a
     #     domain repeats (codetwice has 2× code; 4round_codereuse has 4×
     #     of every domain). Pure "code / code" is ambiguous; "code¹ / code²"
     #     reads at a glance.
-    #     For narrow bands (smoke 4round = 1K/seg), full names like
-    #     "commonsense" overflow neighbors. Abbreviate cs/fin so even 1K
-    #     bands stay legible without having to rotate.
+    #     For narrow bands (smoke 4round = 1K/seg, Phase 8 replay = 240-2000
+    #     reqs), full names overflow neighbors. Use 3-tier strategy:
+    #       1. Detect "narrow band" (< 0.4 of widest seg) → use shorter label
+    #          (▼ marker for replay, abbreviated dom name otherwise)
+    #       2. Stagger label y-position alternately (high/lower) for adjacent
+    #          narrow bands to avoid horizontal collision
+    #       3. Use rotation=45 if still too crowded
     DOMAIN_SHORT = {
         "math": "math",
         "code": "code",
@@ -332,35 +383,79 @@ def plot_bins(
         "chat": "chat",
     }
     SUP = {0: "", 1: "¹", 2: "²", 3: "³", 4: "⁴", 5: "⁵"}
+    REPLAY_PREFIX = "replay_after_"
+
     domain_total = defaultdict(int)
     for seg_name, _, _ in segs:
         domain_total[seg_name.split("/")[-1]] += 1
+    seg_widths_K = [(cum_n[i + 1] - cum_n[i]) / 1000.0 for i in range(n_segs)]
+    median_width = sorted(seg_widths_K)[n_segs // 2] if n_segs else 1.0
+
     domain_seen: dict[str, int] = defaultdict(int)
+    narrow_label_idx = 0  # Counter for staggering narrow labels
     for i, (seg_name, _, _) in enumerate(segs):
         domain = seg_name.split("/")[-1]
         domain_seen[domain] += 1
-        sup = (
-            SUP.get(domain_seen[domain], f"^{domain_seen[domain]}")
-            if domain_total[domain] > 1
-            else ""
-        )
-        x_mid = (i + 0.5) * per_seg / 1000.0
-        short = DOMAIN_SHORT.get(domain, domain)
+        x_mid = (cum_n[i] + cum_n[i + 1]) / 2.0 / 1000.0
+        is_narrow = seg_widths_K[i] < 0.4 * median_width
+        is_replay = domain.startswith(REPLAY_PREFIX)
+
+        if is_replay:
+            # Replay segs (Phase 8): show short ▼Rk label where k = which
+            # replay slot (1-5). The full name overflows in 240-2K wide bands.
+            # Find the replay slot index by counting prior replay segs.
+            n_prior_replay = sum(
+                1 for j in range(i)
+                if segs[j][0].split("/")[-1].startswith(REPLAY_PREFIX)
+            )
+            label = f"▼R{n_prior_replay + 1}"
+            color = "#888"
+            fontsize = 7
+        elif is_narrow:
+            # Other narrow segs (smoke runs): drop superscript, abbreviate
+            short = DOMAIN_SHORT.get(domain, domain)[:4]
+            label = short
+            color = "#444"
+            fontsize = 7
+        else:
+            sup = (
+                SUP.get(domain_seen[domain], f"^{domain_seen[domain]}")
+                if domain_total[domain] > 1
+                else ""
+            )
+            short = DOMAIN_SHORT.get(domain, domain)
+            label = f"{short}{sup}"
+            color = "#222"
+            fontsize = 9
+
+        # Place label position:
+        #   - main wide segs at top (y=0.97)
+        #   - replay narrow segs DROPPED below (y=0.85) so they don't collide
+        #     with neighboring wide-seg labels at the same x range
+        #   - other narrow segs (smoke runs) staggered at 0.97/0.91
+        if is_replay:
+            y_frac = 0.85
+        elif is_narrow:
+            y_frac = 0.97 if (narrow_label_idx % 2 == 0) else 0.91
+            narrow_label_idx += 1
+        else:
+            y_frac = 0.97
         ax.text(
             x_mid,
-            ymax * 0.97,
-            f"{short}{sup}",
+            ymax * y_frac,
+            label,
             ha="center",
             va="top",
-            fontsize=9,
-            alpha=0.85,
-            fontweight="bold",
+            fontsize=fontsize,
+            alpha=0.95 if is_replay else 0.85,
+            fontweight="bold" if (not is_narrow or is_replay) else "normal",
+            color=color,
         )
 
     # --- Segment boundary dividers ---
     for i in range(1, n_segs):
         ax.axvline(
-            i * per_seg / 1000.0,
+            cum_n[i] / 1000.0,
             color="black",
             linestyle=":",
             alpha=0.30,
@@ -377,12 +472,26 @@ def plot_bins(
     ax.set_xlim(0, total_K)
     ax.set_ylim(0, ymax)
     # One tick per segment boundary so ticks line up with the shading.
-    tick_step = per_seg / 1000.0
-    ax.set_xticks(np.arange(0, total_K + tick_step / 2, tick_step))
-    ax.set_xticklabels(
-        [f"{t:g}" for t in np.arange(0, total_K + tick_step / 2, tick_step)]
-    )
-    ax.set_title(f"AL trajectory across {int(total_K)}K requests — {title_suffix}")
+    # For variable-length runs (Phase 8 with replays), boundaries can be
+    # 0.4K apart (24K main seg + 0.4K replay slot), which overlaps tick
+    # labels visually. Strategy: keep ALL boundary tick marks (so visual
+    # gridlines align with shading), but only put a numeric LABEL on the
+    # ticks that are ≥ 2K away from the previously labeled tick. The narrow
+    # replay-slot boundary still gets a tick mark, just no number — its
+    # presence is shown by the band shading itself.
+    tick_xs = [c / 1000.0 for c in cum_n]
+    label_min_gap = 2.0  # K-reqs
+    last_labeled = -1e9
+    tick_labels = []
+    for x in tick_xs:
+        if x - last_labeled >= label_min_gap:
+            tick_labels.append(f"{x:g}")
+            last_labeled = x
+        else:
+            tick_labels.append("")
+    ax.set_xticks(tick_xs)
+    ax.set_xticklabels(tick_labels, fontsize=8)
+    ax.set_title(f"AL trajectory across {total_K:.1f}K requests — {title_suffix}")
     ax.legend(loc="lower right", fontsize=10)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -429,9 +538,32 @@ def main() -> int:
         return 1
     per_seg = per_seg_requests_from_timeline(timeline_path, default=PER_SEG_DEFAULT)
 
-    cum_req, seg_idx = steps_to_cum_requests_ts(step_ts, segs, per_seg=per_seg)
-    # Within-segment reqs: subtract the segment offset.
-    within_reqs = cum_req - seg_idx.astype(float) * per_seg
+    # Per-seg actual n_samples (Phase 8 replay slots are NOT uniform per_seg —
+    # they're 240/480/720/960/1200 reqs for B' or 400-2000 for A). Read
+    # n_samples per row so plot bands and ticks track the real cumulative
+    # x positions.
+    seg_n_samples: list[int] = []
+    with open(timeline_path) as f:
+        for r in csv.DictReader(f):
+            ec = (r.get("exit_code") or "").strip()
+            if ec and ec != "0":
+                continue
+            try:
+                seg_n_samples.append(int(r.get("n_samples", per_seg)))
+            except (ValueError, TypeError):
+                seg_n_samples.append(per_seg)
+    if len(seg_n_samples) != len(segs):
+        seg_n_samples = None  # type: ignore  # falls back to uniform inside plot_bins
+
+    cum_req, seg_idx = steps_to_cum_requests_ts(step_ts, segs, per_seg=per_seg,
+                                                 seg_n_samples=seg_n_samples)
+    # Within-segment reqs: subtract per-segment cumulative start (so 400-req
+    # replay slot at cum_starts=24000 has within_reqs ∈ [0, 400], not [0, 23999]).
+    if seg_n_samples is not None:
+        cum_starts = np.array([0] + list(np.cumsum(seg_n_samples)), dtype=float)
+        within_reqs = cum_req - np.where(seg_idx >= 0, cum_starts[np.clip(seg_idx, 0, None)], 0)
+    else:
+        within_reqs = cum_req - seg_idx.astype(float) * per_seg
     # Steps that fall outside any segment are dropped from binning.
     keep = seg_idx >= 0
     if not keep.any():
@@ -463,6 +595,7 @@ def main() -> int:
             per_seg=per_seg,
             bin_kind=pct_kind,
             bin_width=args.bin_pct,
+            seg_n_samples=seg_n_samples,
         )
         all_rows.extend(pct_rows)
         print(f"  pct bins ({pct_kind}): {len(pct_rows)} rows")
@@ -477,6 +610,7 @@ def main() -> int:
             per_seg=per_seg,
             bin_kind=reqs_kind,
             bin_width=args.bin_reqs,
+            seg_n_samples=seg_n_samples,
         )
         all_rows.extend(reqs_rows)
         print(f"  reqs bins ({reqs_kind}): {len(reqs_rows)} rows")
@@ -494,6 +628,7 @@ def main() -> int:
             bin_kind_label=f"pct_{args.bin_pct:g}",
             out_path=plot_prefix.with_name(plot_prefix.name + "_pct.png"),
             title_suffix=f"percentile bins ({args.bin_pct:g}% wide)",
+            seg_n_samples=seg_n_samples,
         )
     if reqs_rows:
         plot_bins(
@@ -506,6 +641,7 @@ def main() -> int:
             bin_kind_label=f"reqs_{args.bin_reqs}",
             out_path=plot_prefix.with_name(plot_prefix.name + "_reqs.png"),
             title_suffix=f"absolute-reqs bins ({args.bin_reqs} reqs wide)",
+            seg_n_samples=seg_n_samples,
         )
     return 0
 

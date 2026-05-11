@@ -127,14 +127,122 @@ def print_anchor_table(csv_path: Path) -> None:
         print(" | ".join(parts))
 
 
-def plot_progression(csv_path: Path, out_path: Path) -> None:
-    fig, axes = plt.subplots(1, 2, figsize=(14, 5.5), sharey=True)
-    rounds = [1, 2, 3, 4]
+def _draw_trajectory_panel(ax, csv_path: Path, bin_kind: str = "pct_1") -> None:
+    """Top panel: full live-AL trajectory across all 20 segments with
+    ▼ markers at end-of-segment bins and ▲ markers at start-of-segment
+    bins (the data points feeding the round-progression panels below).
+    Domain-colored shading + R2/R3/R4 dividers."""
+    rows = list(csv.DictReader(open(csv_path)))
+    seg_bins: dict[int, dict[int, dict]] = defaultdict(dict)
+    seg_name: dict[int, str] = {}
+    for r in rows:
+        if r["bin_kind"] != bin_kind:
+            continue
+        s = int(r["seg_idx"])
+        seg_bins[s][int(r["bin_idx"])] = r
+        seg_name[s] = r["segment"]
+    seg_idxs = sorted(seg_bins.keys())
+    if not seg_idxs:
+        ax.text(0.5, 0.5, "(no bins)", ha="center", va="center",
+                transform=ax.transAxes)
+        return
 
-    for ax, bin_kind in zip(axes, ["pct_1", "reqs_1000"]):
+    x_vals, y_vals = [], []
+    seg_x_starts, seg_x_ends = {}, {}
+    cur_x = 0
+    for s in seg_idxs:
+        bins = seg_bins[s]
+        seg_x_starts[s] = cur_x
+        for idx in sorted(bins.keys()):
+            mean_al = float(bins[idx]["mean_AL"])
+            if mean_al > 0:
+                x_vals.append(cur_x)
+                y_vals.append(mean_al)
+            cur_x += 1
+        seg_x_ends[s] = cur_x - 1
+
+    import numpy as _np
+    x_arr = _np.array(x_vals)
+    y_arr = _np.array(y_vals)
+    total_x = cur_x
+
+    for s in seg_idxs:
+        domain = seg_name[s].split("/")[-1]
+        x0, x1 = seg_x_starts[s], seg_x_ends[s]
+        round_n = (s // 5) + 1
+        alpha = {1: 0.10, 2: 0.18, 3: 0.13, 4: 0.22}.get(round_n, 0.10)
+        ax.axvspan(x0, x1, alpha=alpha,
+                   color=DOMAIN_COLORS.get(domain, "#999"), zorder=0)
+        if s > 0 and s % 5 == 0:
+            ax.axvline(x0, color="#1a73e8", linestyle="--",
+                       alpha=0.45, linewidth=1.0, zorder=1)
+            ax.text(x0 + 1, 1.005, f"R{round_n} starts",
+                    color="#1a73e8", fontsize=8.5, fontweight="bold",
+                    va="bottom", transform=ax.get_xaxis_transform(),
+                    zorder=10)
+
+    ax.plot(x_arr, y_arr, color="#34495e", linewidth=1.0,
+            alpha=0.85, zorder=4)
+
+    # Markers at start (▲) and end (▼) of each domain segment
+    for s in seg_idxs:
+        domain = seg_name[s].split("/")[-1]
+        col = DOMAIN_COLORS.get(domain, "#444")
+        bins = seg_bins[s]
+        sorted_idx = sorted(bins.keys())
+        first_v = next((float(bins[i]["mean_AL"]) for i in sorted_idx
+                        if float(bins[i]["mean_AL"]) > 0), None)
+        last_v = next((float(bins[i]["mean_AL"]) for i in reversed(sorted_idx)
+                       if float(bins[i]["mean_AL"]) > 0), None)
+        if first_v is not None:
+            x_first = seg_x_starts[s] + sorted_idx[0]
+            ax.plot(x_first, first_v, marker="^", color=col,
+                    markersize=7, markeredgecolor="white",
+                    markeredgewidth=0.7, zorder=8)
+        if last_v is not None:
+            x_last = seg_x_starts[s] + sorted_idx[-1]
+            ax.plot(x_last, last_v, marker="v", color=col,
+                    markersize=7, markeredgecolor="white",
+                    markeredgewidth=0.7, zorder=8)
+
+    domain_handles = [
+        plt.Line2D([], [], color=DOMAIN_COLORS[d], marker="s",
+                   markersize=10, linestyle="None", label=d)
+        for d in DOMAIN_ORDER
+    ] + [
+        plt.Line2D([], [], color="#444", marker="^", markersize=8,
+                   linestyle="None", label="start of seg"),
+        plt.Line2D([], [], color="#444", marker="v", markersize=8,
+                   linestyle="None", label="end of seg"),
+    ]
+    ax.legend(handles=domain_handles, loc="lower right",
+              fontsize=8, framealpha=0.95, ncol=2)
+    ax.set_xlim(0, total_x)
+    if y_arr.size:
+        ax.set_ylim(0, max(y_arr.max() * 1.10, 4.0))
+    ax.set_xlabel(f"bin index across all 20 segments (binning = {bin_kind})")
+    ax.set_ylabel("binned mean acc_len")
+    ax.set_title("Live-AL trajectory  "
+                 "(▼ = end-of-seg data point;  ▲ = start-of-seg data point;  "
+                 "rows in right panels are these dots collected per (domain, round))")
+    ax.grid(True, linestyle=":", alpha=0.3)
+
+
+def plot_progression(csv_path: Path, out_path: Path) -> None:
+    """User-requested 2026-05-07 layout: top-row trajectory companion +
+    bottom-row 1×2 round-progression panels (pct_1 + reqs_1000). Same
+    domain colors across all panels — every dot in the top trajectory
+    is plotted as a (round, AL) point in one of the bottom panels."""
+    fig = plt.figure(figsize=(15, 11))
+    gs = fig.add_gridspec(2, 2, height_ratios=[1.0, 1.1], hspace=0.32)
+    ax_traj = fig.add_subplot(gs[0, :])
+    _draw_trajectory_panel(ax_traj, csv_path, bin_kind="pct_1")
+
+    rounds = [1, 2, 3, 4]
+    bottom_axes = [fig.add_subplot(gs[1, 0]), fig.add_subplot(gs[1, 1])]
+    for ax, bin_kind in zip(bottom_axes, ["pct_1", "reqs_1000"]):
         seg_data = load_seg_data(csv_path, bin_kind)
         per_domain = domain_round_data(seg_data)
-
         for domain in DOMAIN_ORDER:
             d = per_domain.get(domain)
             if d is None:
@@ -145,43 +253,27 @@ def plot_progression(csv_path: Path, out_path: Path) -> None:
             lw_start = 2.6 if is_anchor else 1.2
             mk_end = 9 if is_anchor else 6
             mk_start = 8 if is_anchor else 5
-            label_end = f"{domain} end" + (" (anchor)" if is_anchor else "")
-            label_start = f"{domain} start" + (" (anchor)" if is_anchor else "")
-            ax.plot(
-                rounds,
-                d["ends"],
-                "o-",
-                color=color,
-                linewidth=lw_end,
-                markersize=mk_end,
-                label=label_end,
-            )
-            ax.plot(
-                rounds,
-                d["starts"],
-                "s--",
-                color=color,
-                linewidth=lw_start,
-                markersize=mk_start,
-                alpha=0.75,
-                label=label_start,
-            )
-
-        ax.set_title(f"bin_kind = {bin_kind}", fontsize=11)
+            ax.plot(rounds, d["ends"], "o-", color=color,
+                    linewidth=lw_end, markersize=mk_end,
+                    label=f"{domain} end" + (" (anchor)" if is_anchor else ""))
+            ax.plot(rounds, d["starts"], "s--", color=color,
+                    linewidth=lw_start, markersize=mk_start, alpha=0.75,
+                    label=f"{domain} start" + (" (anchor)" if is_anchor else ""))
+        ax.set_title(f"Round progression  (bin_kind = {bin_kind})", fontsize=10)
         ax.set_xlabel("round occurrence (R1 = 1st time domain seen, R4 = 4th)")
+        ax.set_ylabel("mean AL  (start = ▲, end = ▼ from top trajectory)")
         ax.set_xticks(rounds)
         ax.grid(True, linestyle=":", alpha=0.4)
+    bottom_axes[1].legend(loc="lower right", fontsize=7, ncol=2)
 
-    axes[0].set_ylabel("mean AL  (start = first bin, end = last bin of segment)")
-    axes[1].legend(loc="lower right", fontsize=7, ncol=2)
-
+    run_tag = csv_path.parent.name
     fig.suptitle(
-        "phase6_4round_codereuse: per-round start/end live AL trajectory\n"
-        "(bold = code anchor with identical prompts every round; "
-        "thin = non-anchor domains alternating r1/r2 prompts)",
-        fontsize=11,
+        f"{run_tag}: per-round start/end live-AL progression with trajectory companion\n"
+        "Top = full live-AL trajectory with start/end markers per segment;  "
+        "Bottom-left = pct_1 round progression;  Bottom-right = reqs_1000 round progression\n"
+        "(bold = code anchor; thin = non-anchor domains alternating round1/round2 prompts)",
+        fontsize=11, fontweight="bold", y=0.995,
     )
-    plt.tight_layout()
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     plt.savefig(out_path, bbox_inches="tight", dpi=150)

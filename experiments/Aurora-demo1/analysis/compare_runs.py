@@ -78,9 +78,13 @@ def _parse_line_ts(line):
 def find_run_data(run_name, exp_dir=Path("experiments/Aurora-demo1")):
     """Returns (acc_len_source, timeline_csv) or (None, None) if missing.
 
-    Looks for a backup TSV first; if missing, falls back to the trainer log
-    matching the run's actual run_tag (NOT a hardcoded "sequential" prefix —
-    a `shuffled_seed42` run's log lives at `aurora_shuffled_seed42_*.log`).
+    Search priority:
+      1. _FINAL_<timestamp> backup dir tsv (preferred — frozen reproducible)
+      2. Live results/<run>/acc_len_per_step.tsv (Phase 7 lesson: trainer log
+         file is shared across run restarts and accumulates across runs sharing
+         the same run_tag, so post-truncated tsv is the canonical source for
+         single-run analysis. See README §10.5 bug 8.)
+      3. Trainer log file (last fallback)
     """
     backups = sorted((exp_dir / "results").glob(f"{run_name}_FINAL_*"))
     if backups:
@@ -93,6 +97,10 @@ def find_run_data(run_name, exp_dir=Path("experiments/Aurora-demo1")):
     tl_live = live / "traffic_timeline.csv"
     if not tl_live.exists():
         return None, None
+    # Prefer live tsv if present — it's the canonical truncated/curated source.
+    tsv_live = live / "acc_len_per_step.tsv"
+    if tsv_live.exists():
+        return tsv_live, tl_live
     log_pattern = f"aurora_{run_name}_*.log"
     logs = sorted((exp_dir / "logs").glob(log_pattern))
     if logs:
@@ -169,11 +177,14 @@ def parse_seg_ranges(timeline_csv, total_steps, step_ts=None):
     return ranges, total_s, segs
 
 
-def end_of_segment(acc_lens, ranges, frac=0.10, step_ts=None, segs=None):
-    """Mean acc_len in last `frac` of segment time (or last `frac` of steps if
-    no timestamps). Skips a 5% trailing margin to avoid the buffer-drain
-    transition into the next domain.
+def end_of_segment(acc_lens, ranges, tail_reqs=1000, per_segment_reqs=24000,
+                   step_ts=None, segs=None):
+    """Mean acc_len in the LAST `tail_reqs` requests of each segment. Default
+    1000 reqs unifies with the W=1000 reqs window used in
+    `live_al_round_progression_4round.py` and `start_al_round_progression_4round.py`.
+    `tail_reqs / per_segment_reqs` becomes the fraction of segment time/step-count.
     """
+    tail_frac = float(tail_reqs) / float(per_segment_reqs)
     ends = []
     for i, (s0, s1) in enumerate(ranges):
         n = s1 - s0
@@ -183,13 +194,12 @@ def end_of_segment(acc_lens, ranges, frac=0.10, step_ts=None, segs=None):
         if step_ts is not None and segs is not None:
             t0, t1 = segs[i][1], segs[i][2]
             dt = max(t1 - t0, 1)
-            win_end_t = t1 - 0.05 * dt
-            win_start_t = win_end_t - max(frac, 0.05) * dt
+            win_start_t = t1 - tail_frac * dt
             seg_ts = step_ts[s0:s1]
-            mask = (seg_ts >= win_start_t) & (seg_ts <= win_end_t)
+            mask = (seg_ts >= win_start_t) & (seg_ts <= t1)
             tail = acc_lens[s0:s1][mask]
         else:
-            tail = acc_lens[s1 - max(int(n * frac), 50) : s1]
+            tail = acc_lens[s1 - max(int(n * tail_frac), 50) : s1]
         ends.append(tail.mean() if len(tail) else 0.0)
     return np.array(ends)
 
@@ -216,7 +226,18 @@ def load_run(run_name):
     if not ranges:
         print(f"    timeline empty or invalid")
         return None
-    end_AL = end_of_segment(acc_lens, ranges, step_ts=step_ts, segs=segs)
+    per_seg = 24000
+    meta_p = src.parent / "run_meta.json"
+    if meta_p.exists():
+        try:
+            import json as _json
+            with open(meta_p) as f:
+                _m = _json.load(f)
+            per_seg = int(_m.get("per_segment", per_seg))
+        except Exception:
+            pass
+    end_AL = end_of_segment(acc_lens, ranges, tail_reqs=1000, per_segment_reqs=per_seg,
+                            step_ts=step_ts, segs=segs)
     return {
         "name": run_name,
         "acc_lens": acc_lens,
@@ -268,26 +289,65 @@ def fig_endAL_grouped(runs, out):
     )
     ax.set_xticks(x)
     ax.set_xticklabels([s.replace("/", "\n") for s in SEGMENTS], fontsize=9)
-    ax.set_ylabel("End-of-segment acc_len (last 10% steps)")
+    ax.set_ylabel("End-of-segment acc_len (last 1000 reqs)")
     ax.set_title("End-of-Segment acc_len Across Runs (n=10 segments per run)")
     ax.legend(loc="upper right")
     plt.savefig(out / "01_endAL_per_segment_grouped.png")
     plt.close()
 
 
+PER_RUN_STYLE = {
+    # seed43 (dashed) drawn FIRST and THICKER underneath; seed42 (solid)
+    # drawn LAST on top but THINNER so seed43's wider dashes still flank
+    # the solid line and remain visible. Without this asymmetry the top
+    # line would visually occlude the bottom one wherever data overlaps.
+    "sequential_seed43": {"color": "#f39c12", "linestyle": "--", "linewidth": 3.4, "alpha": 0.95, "zorder": 4},
+    "shuffled_seed43":   {"color": "#16a085", "linestyle": "--", "linewidth": 3.4, "alpha": 0.95, "zorder": 4},
+    "sequential_seed42": {"color": "#c0392b", "linestyle": "-",  "linewidth": 1.6, "alpha": 1.0,  "zorder": 6},
+    "shuffled_seed42":   {"color": "#2980b9", "linestyle": "-",  "linewidth": 1.6, "alpha": 1.0,  "zorder": 6},
+}
+PLOT_ORDER = ["sequential_seed43", "shuffled_seed43",
+              "sequential_seed42", "shuffled_seed42"]
+
+
 def fig_trajectories_overlay(runs, out):
+    """4-line per-run cross-seed trajectory overlay.
+
+    seed42 = solid, seed43 = dashed (slightly thicker so dash pattern shows
+    even when sitting on top of the same-condition seed42 line). Each
+    (condition, seed) pair gets its OWN color so overlap doesn't visually
+    flatten 4 lines into 2.
+
+    Legend has 4 entries that match the 4 plotted lines 1:1. Cross-seed
+    reproducibility shows up as the visual proximity of the same-condition
+    pair (red↔orange for sequential, blue↔teal for shuffled).
+    """
     fig, ax = plt.subplots(figsize=(15, 5.5))
-    palette = ["#5f9ea0", "#d4a017", "#9b59b6", "#e74c3c"][: len(runs)]
-    for r, color in zip(runs, palette):
+    runs_by_name = {r["name"]: r for r in runs}
+    for name in PLOT_ORDER:
+        r = runs_by_name.get(name)
+        if r is None:
+            continue
         sm = smooth(r["acc_lens"], 200)
-        x = np.arange(len(r["acc_lens"]))
-        x_sm = x[len(x) - len(sm) :]
-        ax.plot(x_sm, sm, color=color, linewidth=2.0, label=r["name"], alpha=0.9)
-    ax.set_xlabel("Trainer step")
+        x = np.arange(len(r["acc_lens"])) / r["total_steps"]
+        x_sm = x[len(x) - len(sm):]
+        style = PER_RUN_STYLE[name]
+        ax.plot(x_sm, sm, label=name, **style)
+    # Defensive: any non-canonical-named runs
+    for r in runs:
+        if r["name"] not in PER_RUN_STYLE:
+            sm = smooth(r["acc_lens"], 200)
+            x = np.arange(len(r["acc_lens"])) / r["total_steps"]
+            x_sm = x[len(x) - len(sm):]
+            ax.plot(x_sm, sm, color="#444444", linestyle=":",
+                    linewidth=1.8, alpha=0.8, label=r["name"], zorder=4)
+    ax.set_xlabel("Normalized trainer-step progress (0 = run start, 1 = run end)")
     ax.set_ylabel("Smoothed acc_len (window=200)")
-    ax.set_title("Learning Trajectory Comparison")
-    ax.legend(loc="upper left")
-    ax.axhline(y=1.0, color="#c0392b", linestyle="--", alpha=0.5)
+    ax.set_title("Learning Trajectory Comparison  "
+                 "(per-run lines: seed42 = solid, seed43 = dashed)")
+    ax.legend(loc="upper left", fontsize=10, framealpha=0.95)
+    ax.axhline(y=1.0, color="#888888", linestyle=":", alpha=0.5,
+               label="random init baseline")
     plt.savefig(out / "02_trajectories_overlay.png")
     plt.close()
 
@@ -366,19 +426,29 @@ def fig_trajectories_with_shading(runs, out):
             zorder=10,
         )
 
-    # Both runs' smoothed trajectories on normalized x
-    palette = {
-        "sequential_seed42": "#c0392b",  # red
-        "shuffled_seed42": "#1f77b4",
-    }  # blue
-    for r in runs:
+    # 4 explicit lines, one per (condition, seed) pair, each with its own
+    # color so even when seed42/seed43 overlap visually you can still tell
+    # them apart by hue. seed42 = solid (lw=2.0), seed43 = dashed (lw=2.4
+    # so the dash pattern is visibly thicker than the underlying solid).
+    runs_by_name = {r["name"]: r for r in runs}
+    for name in PLOT_ORDER:
+        r = runs_by_name.get(name)
+        if r is None:
+            continue
         sm = smooth(r["acc_lens"], 200)
         x = np.arange(len(r["acc_lens"])) / r["total_steps"]
-        x_sm = x[len(x) - len(sm) :]
-        color = palette.get(r["name"], "#444444")
-        ax.plot(
-            x_sm, sm, color=color, linewidth=2.2, label=r["name"], alpha=0.95, zorder=5
-        )
+        x_sm = x[len(x) - len(sm):]
+        style = PER_RUN_STYLE[name]
+        ax.plot(x_sm, sm, label=name, **style)
+    # Defensive: any non-canonical run (neither sequential nor shuffled)
+    # plotted on its own.
+    for r in runs:
+        if not (r["name"].startswith("sequential") or r["name"].startswith("shuffled")):
+            sm = smooth(r["acc_lens"], 200)
+            x = np.arange(len(r["acc_lens"])) / r["total_steps"]
+            x_sm = x[len(x) - len(sm):]
+            ax.plot(x_sm, sm, color="#444444", linestyle=":",
+                    linewidth=1.8, alpha=0.8, label=r["name"], zorder=4)
 
     # Domain labels at top (only sequential's pattern is meaningful)
     ymax = max(r["acc_lens"].max() * 1.10 for r in runs)
@@ -400,14 +470,8 @@ def fig_trajectories_with_shading(runs, out):
             color=DOMAIN_SHADE_COLORS[domain],
         )
 
-    ax.axhline(
-        y=1.0,
-        color="#888888",
-        linestyle=":",
-        alpha=0.6,
-        linewidth=1,
-        label="random init baseline (acc_len=1.0)",
-    )
+    # NOTE: raw AL scale; random init AL ≈ 0; we don't draw a separate
+    # baseline line.
 
     ax.set_xlim(0, 1)
     ax.set_ylim(0.5, ymax)

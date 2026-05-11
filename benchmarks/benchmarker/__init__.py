@@ -1,5 +1,6 @@
 from .aime import AIMEBenchmarker
 from .ceval import CEvalBenchmarker
+from .customjsonl import CustomJsonlBenchmarker
 from .financeqa import FinanceQABenchmarker
 from .gpqa import GPQABenchmarker
 from .gsm8k import GSM8KBenchmarker
@@ -17,6 +18,7 @@ __all__ = [
     "BENCHMARKS",
     "AIMEBenchmarker",
     "CEvalBenchmarker",
+    "CustomJsonlBenchmarker",
     "GSM8KBenchmarker",
     "HumanEvalBenchmarker",
     "Math500Benchmarker",

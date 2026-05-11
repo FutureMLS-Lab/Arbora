@@ -6,7 +6,8 @@
 #SBATCH --gres=gpu:8
 #SBATCH --cpus-per-task=192
 #SBATCH --mem=1900G
-#SBATCH --time=08:00:00
+# 24h: actual ~3-5h for typical snapshot wave; 24h leaves 19h+ buffer.
+#SBATCH --time=24:00:00
 #SBATCH --output=experiments/Aurora-demo1/logs/snapshot_bench_%j.log
 #SBATCH --error=experiments/Aurora-demo1/logs/snapshot_bench_%j.log
 

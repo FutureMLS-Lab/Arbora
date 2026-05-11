@@ -6,22 +6,24 @@
 
 | | |
 |---|---|
-| Venue | EMNLP submission (wrap-up stage, 2026-05-05) |
-| Working branch | `claude/phase6-experiment-handoff-vhQTe` (GitHub `ryanw0608/SpecForge-1`); CI lint passing as of commit `8c16d5e`. |
+| Venue | EMNLP submission (deadline 2026-05-26) — paper near final; §6 MoS mitigation B2 baseline still benchmarking |
+| Working branch | `claude/phase8-replay-mitigation` (GitHub `ryanw0608/SpecForge-1`); CI lint passing through commit `aabfea5`. |
 | Cross-seed replicate | seed=42 complete; seed=43 **4/4 runs done** (codetwice / 4round / sequential / shuffled). Headline 18× / 16.5× isolation ratio (Fig 15) is cross-seed verified. |
+| Cross-target replicate | Llama-3.1-8B sequential / codetwice / 4round all complete; isolation effect **2.5× absolute** vs Qwen 4B (Fig 20 / Fig 15-Llama). |
+| §6 MoS mitigation | MoS-Oracle bench complete: OVERALL AL 2.83 vs B1 sequential R2 2.38 = **+0.45 on 5/5 domains** (preliminary). Same-compute B2 baseline RUNNING. |
 | Frozen training pipeline | `specforge/core/`, `scripts/train_eagle3.py`, `experiments/Aurora-demo1/_run_aurora_core.sh` are frozen for cross-seed reproducibility. |
 
 ## Headline figures
 
-All paths are relative to the repository root. AL = accept length under the trainer convention (floor=0, no bonus token).
+All paths are relative to the repository root. AL = raw SGLang `accept_length` (same scale as trainer `simulated_acc_len` in this codebase; see `experiments/Aurora-demo1/README.md` §7).
 
 | Fig | Path | Caption |
 |---|---|---|
-| **15** | `experiments/Aurora-demo1/figures/phase6_anchor_isolation_comparison.png` | **The headline.** Same byte-identical code prompts, two isolation regimes: back-to-back (codetwice, drop +0.022) vs four non-code segments interleaved (4round, drop +0.388) → **18× isolation drop ratio** (seed=42). seed=43 sibling at `phase6_anchor_isolation_comparison_seed43.png` reproduces a 16.5× ratio. |
+| **15** | `experiments/Aurora-demo1/figures/phase6_anchor_isolation_comparison.png` | **The headline.** Same byte-identical code prompts, two isolation regimes: back-to-back (codetwice, drop = −0.022) vs four non-code segments interleaved (4round, drop = −0.388) → **18× \|drop\| ratio** (seed=42; drop = next − prev, negative = forgot). seed=43 sibling at `phase6_anchor_isolation_comparison_seed43.png` reproduces a 16.5× ratio. |
 | 1 | `experiments/draft-demo2/figures_v2/matrix.png` | 7×5 offline cross-domain accept-length matrix establishing the §5.1 prerequisite that AL degradation is a *capability* phenomenon, not a vocab-coverage one. |
 | 11 | `experiments/Aurora-demo1/figures/phase6_4round_codereuse_seed42/al_segment_bins_pct.png` | Live-AL trajectory across 20 segments (4 rounds × 5 domains) with code anchor reused round-to-round; visualizes saturating cross-round dynamics underlying RQ2. |
 
-The full figure index (Figs 1–17 plus seed=43 cross-seed siblings and per-experiment supplements) lives in `experiments/Aurora-demo1/Outline.md` Appendix A.
+The full figure index (Figs 1–37 — covering Phase 6 codetwice / 4round, Phase 7 Llama cross-target, Phase 8 MoS mitigation, plus seed=43 cross-seed siblings and per-experiment supplements) lives in `experiments/Aurora-demo1/Outline.md` Appendix A.
 
 ## Repository structure
 
@@ -60,7 +62,7 @@ The full reproduction recipe (sbatch headers, segment configurations, seed sweep
 # 1. Clone this repository and switch to the working branch
 git clone https://github.com/ryanw0608/domain-shift-forgetting.git domain-shift-forgetting
 cd domain-shift-forgetting
-git checkout claude/phase6-experiment-handoff-vhQTe
+git checkout claude/phase8-replay-mitigation
 
 # 2. SpecForge env (host machine with internet; see AGENTS.md §0.7.1)
 conda create -n specforge python=3.11 -y && conda activate specforge

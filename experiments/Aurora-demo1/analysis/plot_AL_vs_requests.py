@@ -151,9 +151,20 @@ def parse_acc_len_tsv(path):
 
 
 def load_segments(timeline_csv):
+    """Read traffic_timeline.csv → list of (segment_name, start_unix, end_unix).
+
+    Skips rows with non-zero exit_code: those are failed-mid attempts that
+    were re-run via RESUME_FROM_TIMELINE=1, leaving stale rows in the CSV
+    with a tiny window. Including them double-counts segments and corrupts
+    per-segment AL binning. Phase 7 codetwice 85091→85092 was the first
+    case to hit this (seg 1 has both exit=1 and exit=0 rows).
+    """
     rows = list(csv.DictReader(open(timeline_csv)))
     segs = []
     for r in rows:
+        ec = (r.get("exit_code") or "").strip()
+        if ec and ec != "0":
+            continue
         segs.append((r["segment"], int(r["start_unix"]), int(r["end_unix"])))
     return segs
 
@@ -161,11 +172,15 @@ def load_segments(timeline_csv):
 def per_seg_requests_from_timeline(timeline_csv, default=PER_SEG_DEFAULT):
     """Read n_samples from the CSV so Phase 4 (PER_SEGMENT=1000/8000) plots
     use the right per-segment width. Falls back to the module default
-    (24000) if the column is missing or rows disagree.
+    (24000) if the column is missing or rows disagree. Skips exit_code != 0
+    rows (failed-mid attempts whose n_samples is stale; see load_segments).
     """
     rows = list(csv.DictReader(open(timeline_csv)))
     vals = []
     for r in rows:
+        ec = (r.get("exit_code") or "").strip()
+        if ec and ec != "0":
+            continue
         v = r.get("n_samples")
         if v is None or v == "":
             continue
@@ -199,33 +214,42 @@ def step_to_segment(step_ts, segs):
     return seg_idx
 
 
-def steps_to_cum_requests_ts(step_ts, segs, per_seg=PER_SEG_DEFAULT):
+def steps_to_cum_requests_ts(step_ts, segs, per_seg=PER_SEG_DEFAULT,
+                             seg_n_samples=None):
     """Convert each step's timestamp to cumulative requests served.
 
-    Per-segment, requests served grows linearly from `i*per_seg` at start_unix
-    to `(i+1)*per_seg` at end_unix. Steps falling in inter-segment gaps are
-    snapped to the nearest segment boundary; steps before the first or after
-    the last segment are clamped.
+    For each segment i with n_i requests (default per_seg, override via
+    seg_n_samples for non-uniform runs like Phase 8 replay), cum_req grows
+    linearly from cum_starts[i] at start_unix to cum_starts[i] + n_i at end_unix
+    where cum_starts[i] = sum(n_j for j<i). When seg_n_samples is None, falls
+    back to uniform per_seg behavior (Phase 6/7 paths unchanged byte-for-byte).
+    Steps falling in inter-segment gaps are snapped to the nearest segment
+    boundary; steps before the first or after the last segment are clamped.
     """
+    if seg_n_samples is None:
+        seg_n_samples = [per_seg] * len(segs)
+    cum_starts = [0]
+    for n in seg_n_samples:
+        cum_starts.append(cum_starts[-1] + int(n))
     cum_req = np.zeros(len(step_ts), dtype=float)
     seg_idx = step_to_segment(step_ts, segs)
     for i, (_, t0, t1) in enumerate(segs):
         in_seg = seg_idx == i
         if in_seg.any():
             frac = (step_ts[in_seg] - t0) / max(t1 - t0, 1)
-            cum_req[in_seg] = i * per_seg + np.clip(frac, 0, 1) * per_seg
+            cum_req[in_seg] = cum_starts[i] + np.clip(frac, 0, 1) * seg_n_samples[i]
     # Pre-first-segment: clamp to 0
     pre = step_ts < segs[0][1]
     cum_req[pre & (seg_idx == -1)] = 0
     # Post-last-segment (drain): clamp to total
     post = step_ts > segs[-1][2]
-    cum_req[post & (seg_idx == -1)] = len(segs) * per_seg
+    cum_req[post & (seg_idx == -1)] = cum_starts[-1]
     # Inter-segment gaps: snap to boundary between adjacent segs
     for i in range(len(segs) - 1):
         t1, t0_next = segs[i][2], segs[i + 1][1]
         if t0_next > t1:
             in_gap = (step_ts > t1) & (step_ts < t0_next) & (seg_idx == -1)
-            cum_req[in_gap] = (i + 1) * per_seg
+            cum_req[in_gap] = cum_starts[i + 1]
     return cum_req, seg_idx
 
 
@@ -285,6 +309,72 @@ def end_of_segment_AL(
     return np.array(ends)
 
 
+def start_of_segment_AL(
+    acc_lens, seg_idx, segs, step_ts=None, win_reqs=1000, per_seg=PER_SEG_DEFAULT,
+):
+    """Mean acc_len in the first ``win_reqs`` requests of segment i.
+
+    Mirror of :func:`end_of_segment_AL` for the segment's *opening* window —
+    used for annotating R2/X start values that pair with R1/X end markers.
+    """
+    starts = []
+    for i, (_, t0, t1) in enumerate(segs):
+        in_seg = np.where(seg_idx == i)[0]
+        if len(in_seg) == 0:
+            starts.append(float("nan"))
+            continue
+        if step_ts is not None:
+            dt = max(t1 - t0, 1)
+            frac = min(win_reqs / max(per_seg, 1), 1.0)
+            win_end_t = t0 + frac * dt
+            seg_ts = step_ts[in_seg]
+            mask = seg_ts <= win_end_t
+            window = in_seg[mask]
+        else:
+            n = len(in_seg)
+            frac = min(win_reqs / max(per_seg, 1), 1.0)
+            win = max(int(n * frac), 30)
+            window = in_seg[:win]
+        if len(window) == 0:
+            window = in_seg[: max(30, len(in_seg) // 20)]
+        starts.append(float(acc_lens[window].mean()))
+    return np.array(starts)
+
+
+def end_of_segment_last_k(
+    acc_lens, seg_idx, segs, step_ts=None, win_reqs=1000, per_seg=PER_SEG_DEFAULT,
+):
+    """Mean acc_len in the LAST ``win_reqs`` requests of segment i.
+
+    Matches the ``last 1k reqs`` window used in §4.2 sequential forgetting
+    drop table. Use this for figure markers/labels that pair with
+    :func:`start_of_segment_AL` to make the figure consistent with the
+    Outline §4.2 / §4.5 metric tables.
+    """
+    ends = []
+    for i, (_, t0, t1) in enumerate(segs):
+        in_seg = np.where(seg_idx == i)[0]
+        if len(in_seg) == 0:
+            ends.append(float("nan"))
+            continue
+        if step_ts is not None:
+            dt = max(t1 - t0, 1)
+            frac = min(win_reqs / max(per_seg, 1), 1.0)
+            win_start_t = t1 - frac * dt
+            seg_ts = step_ts[in_seg]
+            mask = seg_ts >= win_start_t
+            window = in_seg[mask]
+        else:
+            n = len(in_seg)
+            frac = min(win_reqs / max(per_seg, 1), 1.0)
+            win = max(int(n * frac), 30)
+            window = in_seg[-win:]
+        if len(window) == 0:
+            window = in_seg[-max(30, len(in_seg) // 20):]
+        ends.append(float(acc_lens[window].mean()))
+    return np.array(ends)
+
+
 def find_backup_dir(arg=None):
     if arg:
         return Path(arg)
@@ -301,6 +391,14 @@ def find_backup_dir(arg=None):
 def main():
     bdir = find_backup_dir(sys.argv[1] if len(sys.argv) > 1 else None)
     print(f"Backup: {bdir}")
+
+    # Detect shuffled mode — segment names like 'round1/math' are positional
+    # only in shuffled runs (the jsonl content is uniform 5-domain mix per
+    # build_shuffled_segments.py). Domain-colored shading is misleading.
+    shuffled_mode = "shuffled" in bdir.name.lower() or "shuffle" in bdir.name.lower()
+    if shuffled_mode:
+        print(f"Shuffled-mode run detected — using neutral R1/R2 shading "
+              f"(no per-domain colors; segment names = positional labels only)")
 
     acc_lens, step_ts = parse_acc_len_tsv(bdir / "acc_len_per_step.tsv")
     if len(acc_lens) == 0:
@@ -340,14 +438,30 @@ def main():
     end_AL = end_of_segment_AL(
         acc_lens, seg_idx, segs, step_ts=step_ts if step_ts is not None else None
     )
+    # Marker/table uses last/first 1% of segment (= 240 reqs at PER_SEG=24K),
+    # which is the pct_1 binning used by §4.2 / §4.5 / §7.3 drop tables. This
+    # keeps figure-marker numbers byte-identical to the Outline tables.
+    pct1_reqs = max(int(per_seg * 0.01), 30)
+    end_AL_1k = end_of_segment_last_k(
+        acc_lens, seg_idx, segs,
+        step_ts=step_ts if step_ts is not None else None,
+        win_reqs=pct1_reqs, per_seg=per_seg,
+    )
+    start_AL = start_of_segment_AL(
+        acc_lens, seg_idx, segs,
+        step_ts=step_ts if step_ts is not None else None,
+        win_reqs=pct1_reqs, per_seg=per_seg,
+    )
 
     # Marker x-position: at the cum_req of the steady-state window's center
     # (so the marker visually lands inside its segment's shaded region).
     end_REQ = []
+    start_REQ = []
     for i in range(len(segs)):
         in_seg = np.where(seg_idx == i)[0]
         if len(in_seg) == 0:
             end_REQ.append((i + 1) * per_seg - int(per_seg * 0.05))
+            start_REQ.append(i * per_seg + int(per_seg * 0.02))
             continue
         if step_ts is not None:
             dt = max(segs[i][2] - segs[i][1], 1)
@@ -357,6 +471,14 @@ def main():
                 end_REQ.append(float(np.mean(cum_req[in_seg[steady_mask]])))
             else:
                 end_REQ.append(float(cum_req[in_seg[-1]]))
+            # First-1k window center
+            frac = min(1000 / max(per_seg, 1), 1.0)
+            win_end_t = segs[i][1] + frac * dt
+            start_mask = step_ts[in_seg] <= win_end_t
+            if start_mask.any():
+                start_REQ.append(float(np.mean(cum_req[in_seg[start_mask]])))
+            else:
+                start_REQ.append(float(cum_req[in_seg[0]]))
         else:
             n = len(in_seg)
             margin = max(int(n * 0.05), 30)
@@ -365,20 +487,41 @@ def main():
             start_pos = max(0, end_pos - win)
             mid = (start_pos + end_pos) // 2
             end_REQ.append(float(cum_req[in_seg[mid]]))
+            first_win = max(int(n * (1000 / max(per_seg, 1))), 30)
+            start_REQ.append(float(cum_req[in_seg[first_win // 2]]))
 
     setup_style()
-    fig, ax = plt.subplots(figsize=(15, 5.8))
+    # Sequential 10-seg runs get a right-side companion table listing per-
+    # domain (R1/X end, R2/X start, drop). Shuffled (also 10 seg) gets the
+    # plain single-axes layout because per-domain comparison is ill-posed
+    # there (uniform mix per segment - no domain identity).
+    is_sequential_with_table = (not shuffled_mode) and (len(segs) == 10)
+    if is_sequential_with_table:
+        fig = plt.figure(figsize=(18.5, 5.8))
+        gs = fig.add_gridspec(1, 2, width_ratios=[3.4, 1.0], wspace=0.04)
+        ax = fig.add_subplot(gs[0])
+        ax_table = fig.add_subplot(gs[1])
+    else:
+        fig, ax = plt.subplots(figsize=(15, 5.8))
+        ax_table = None
     cmap = plt.cm.tab20
 
+    n_segs = len(segs)
+    half = n_segs // 2 if n_segs % 2 == 0 else 5  # 10-seg sequential / shuffled
     # Shaded background: nominal segment regions on the cum_req axis. Both the
     # AL line and these regions are aligned by construction now (cum_req is
     # interpolated within each segment from i*PER_SEG to (i+1)*PER_SEG).
-    for i in range(len(segs)):
+    for i in range(n_segs):
         x0 = i * per_seg / 1000
         x1 = (i + 1) * per_seg / 1000
-        domain = SEGMENTS[i].split("/")[1]
-        # Same color for same domain across R1/R2; R2 slightly darker.
-        ax.axvspan(x0, x1, alpha=0.12 if i < 5 else 0.22, color=DOMAIN_COLORS[domain])
+        if shuffled_mode:
+            # Neutral gray; R2 darker. NO per-domain colors.
+            ax.axvspan(x0, x1, alpha=0.12 if i < half else 0.22, color="#9aa0a6")
+        else:
+            domain = SEGMENTS[i].split("/")[1]
+            # Same color for same domain across R1/R2; R2 slightly darker.
+            ax.axvspan(x0, x1, alpha=0.12 if i < half else 0.22,
+                       color=DOMAIN_COLORS[domain])
 
     x = cum_req / 1000  # in K
     # Plot only assigned steps to avoid stray points at x=0 from steps that
@@ -406,78 +549,128 @@ def main():
         label=f"smoothed (window={smooth_win})",
     )
 
-    for i, (er, ea) in enumerate(zip(end_REQ, end_AL)):
+    for i, (er, ea) in enumerate(zip(end_REQ, end_AL_1k)):
         if np.isnan(ea):
             continue
         ax.plot(
             er / 1000,
             ea,
-            "o",
+            "v",
             color="black",
-            markersize=8,
+            markersize=9,
             markerfacecolor="white",
             markeredgewidth=1.6,
             zorder=10,
         )
         ax.annotate(
-            f"{ea:.2f}",
+            f"end {ea:.2f}",
             (er / 1000, ea),
             textcoords="offset points",
             xytext=(0, 12),
             ha="center",
-            fontsize=9,
+            fontsize=8.5,
             fontweight="bold",
         )
 
+    # Start-of-segment markers (first 1k reqs of each segment) — these are the
+    # R2/X start values that pair with R1/X end in the per-domain drop table.
+    for i, (sr, sa) in enumerate(zip(start_REQ, start_AL)):
+        if np.isnan(sa):
+            continue
+        ax.plot(
+            sr / 1000,
+            sa,
+            "^",
+            color="#1a73e8",
+            markersize=9,
+            markerfacecolor="white",
+            markeredgecolor="#1a73e8",
+            markeredgewidth=1.6,
+            zorder=10,
+        )
+        ax.annotate(
+            f"start {sa:.2f}",
+            (sr / 1000, sa),
+            textcoords="offset points",
+            xytext=(0, -16),
+            ha="center",
+            fontsize=8.5,
+            color="#1a73e8",
+            fontweight="bold",
+        )
+
+    # For sequential 10-segment runs, build the per-domain drop table
+    # (rendered later as a right-side companion panel to this trajectory).
+    n_segs = len(segs)
+    drop_table_rows: list[tuple[str, float, float, float]] = []
+    if (not shuffled_mode) and n_segs == 10:
+        for d in range(5):
+            i1, i2 = d, d + 5
+            r1_end = float(end_AL_1k[i1])
+            r2_start = float(start_AL[i2])
+            if any(np.isnan(v) for v in [r1_end, r2_start]):
+                continue
+            domain = segs[i1][0].split("/")[-1]
+            drop_table_rows.append(
+                (domain, r1_end, r2_start, r2_start - r1_end)
+            )
+
     ymax = max(acc_lens.max() * 1.10, 4.2)
-    for i, seg in enumerate(SEGMENTS):
+    # Iterate only over the actual segments present (n_segs), not the
+    # hardcoded 10 in SEGMENTS — prevents stray labels at far right when
+    # a run has < 10 segs.
+    for i in range(n_segs):
         x_mid = (i + 0.5) * per_seg / 1000
+        if shuffled_mode:
+            label_text = f"seg{i}"
+        else:
+            label_text = SEGMENTS[i].split("/")[-1] if i < len(SEGMENTS) else f"seg{i}"
         ax.text(
             x_mid,
             ymax * 0.97,
-            seg.split("/")[-1],
+            label_text,
             ha="center",
             va="top",
             fontsize=9,
             alpha=0.85,
-            fontweight="bold" if i >= 5 else "normal",
-            color="#1a73e8" if i >= 5 else "#5f6368",
+            fontweight="bold" if i >= half else "normal",
+            color="#1a73e8" if i >= half else "#5f6368",
         )
 
-    r2_start = 5 * per_seg / 1000
+    r2_start = half * per_seg / 1000
     ax.axvline(r2_start, color="#1a73e8", linestyle="-", alpha=0.45, linewidth=1.8)
-    ax.text(
-        r2_start,
-        ymax * 0.06,
-        "  Round 2 begins\n  (revisit each domain)",
-        color="#1a73e8",
-        fontsize=11,
-        fontweight="bold",
-        va="bottom",
-    )
+    if shuffled_mode:
+        r2_label = "  Round 2 begins\n  (next slice of shuffled stream;\n   no prompt repeat)"
+    else:
+        r2_label = "  Round 2 begins\n  (revisit each domain)"
+    ax.text(r2_start, ymax * 0.06, r2_label,
+            color="#1a73e8", fontsize=10, fontweight="bold", va="bottom")
 
-    for i in range(1, 10):
+    for i in range(1, n_segs):
         ax.axvline(
             i * per_seg / 1000, color="black", linestyle=":", alpha=0.30, linewidth=0.7
         )
 
-    ax.axhline(
-        y=1.0,
-        color="#c0392b",
-        linestyle="--",
-        alpha=0.4,
-        linewidth=1,
-        label="random init baseline (acc_len=1.0)",
-    )
+    # NOTE: raw AL scale; random init AL ≈ 0 coincides with axis bottom,
+    # so a y=0 line would be redundant.
 
     ax.set_xlabel("Requests served by SGLang (K)")
     ax.set_ylabel("acc_len")
     total_K = len(segs) * per_seg / 1000
-    title = (
-        f"Aurora online training: acc_len trajectory across {int(total_K)}K requests\n"
-        f"(2 rounds × 5 domains × {per_seg // 1000 if per_seg >= 1000 else per_seg}"
-        f"{'K' if per_seg >= 1000 else ''} req per segment)"
+    per_seg_label = (
+        f"{per_seg // 1000}K" if per_seg >= 1000 else f"{per_seg}"
     )
+    if shuffled_mode:
+        title = (
+            f"Aurora online training (shuffled): acc_len trajectory across {int(total_K)}K requests\n"
+            f"({n_segs} positional segments × {per_seg_label} req each;  "
+            f"each segment = uniform 5-domain mix, R2 = next slice of shuffled stream)"
+        )
+    else:
+        title = (
+            f"Aurora online training: acc_len trajectory across {int(total_K)}K requests\n"
+            f"(2 rounds × 5 domains × {per_seg_label} req per segment)"
+        )
     if step_ts is None:
         title += "  [WARN: APPROXIMATE — TSV missing timestamps]"
     ax.set_title(title)
@@ -491,11 +684,51 @@ def main():
         [f"{t:g}" for t in np.arange(0, total_K + tick_step / 2, tick_step)]
     )
 
+    # Right-panel table: per-domain (R1/X end, R2/X start, drop). Sequential
+    # 10-seg only - shuffled does not have well-defined same-domain pairs.
+    if ax_table is not None:
+        ax_table.axis("off")
+        if drop_table_rows:
+            mean_drop = float(np.mean([r[3] for r in drop_table_rows]))
+            cell_text = [
+                [d, f"{e:.2f}", f"{s:.2f}", f"{dr:+.2f}"]
+                for (d, e, s, dr) in drop_table_rows
+            ]
+            cell_text.append(["mean", "", "", f"{mean_drop:+.2f}"])
+            tbl = ax_table.table(
+                cellText=cell_text,
+                colLabels=["domain", "R1/X end", "R2/X start", "drop"],
+                cellLoc="center",
+                loc="center",
+                colWidths=[0.30, 0.22, 0.24, 0.22],
+            )
+            tbl.auto_set_font_size(False)
+            tbl.set_fontsize(10)
+            tbl.scale(1.0, 1.5)
+            for (r, c), cell in tbl.get_celld().items():
+                if r == 0:
+                    cell.set_facecolor("#e9eef5")
+                    cell.set_text_props(fontweight="bold")
+                if r == len(cell_text) and c == 0:
+                    cell.set_text_props(fontweight="bold")
+                if c == 3 and 1 <= r <= len(cell_text):
+                    txt = cell.get_text().get_text()
+                    if txt.startswith("-"):
+                        cell.get_text().set_color("#c0392b")
+                        cell.get_text().set_fontweight("bold")
+                    elif txt.startswith("+"):
+                        cell.get_text().set_color("#2a7a2a")
+            ax_table.set_title(
+                "Per-domain re-entry drop  (last/first 1% of segment)\n"
+                "drop = R2/X start − R1/X end;  drop < 0 = forgot",
+                fontsize=10, pad=8,
+            )
+
     run_tag = bdir.name.split("_FINAL_")[0]
     fig_dir = Path("experiments/Aurora-demo1/figures") / run_tag
     fig_dir.mkdir(exist_ok=True, parents=True)
     out = fig_dir / "06_AL_vs_requests.png"
-    plt.savefig(out)
+    plt.savefig(out, bbox_inches="tight")
     plt.close()
     print(f"  -> {out}  (timing={timing_mode})")
 

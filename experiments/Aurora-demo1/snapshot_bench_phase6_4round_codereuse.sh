@@ -106,7 +106,13 @@ bench_one() {
     local n="${EVAL_N[$eval_d]}"
     [[ -n "$n" ]] || { echo "WARN: no EVAL_N for $eval_d" >&2; return 0; }
     echo "GPU=$gpu  run=$run_tag iter=$iter_name onlinesd:${n}:${eval_d} rep=$rep"
+    # Per-GPU port isolation (Phase 7 audit, see snapshot_bench_phase7_*.sh
+    # comments). Phase 6 didn't hit collisions (Qwen loads in ~10s, Llama
+    # ~30s; longer load = bigger collision window). Patched defensively for
+    # any re-run.
     CUDA_VISIBLE_DEVICES="$gpu" \
+    MASTER_PORT=$((40000 + gpu * 1000)) \
+    NCCL_PORT_OVERRIDE=$((50000 + gpu * 100)) \
     python benchmarks/bench_eagle3.py \
         --model-path Qwen/Qwen3-4B \
         --speculative-draft-model-path "$iter_dir" \

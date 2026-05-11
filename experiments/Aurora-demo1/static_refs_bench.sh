@@ -7,7 +7,7 @@
 #SBATCH --gres=gpu:8
 #SBATCH --cpus-per-task=72
 #SBATCH --mem=1200G
-#SBATCH --time=02:00:00
+#SBATCH --time=08:00:00
 #SBATCH --output=experiments/Aurora-demo1/logs/static_refs_%j.log
 #SBATCH --error=experiments/Aurora-demo1/logs/static_refs_%j.log
 #SBATCH --chdir=/data/home/chuyi2024/rw/speculative-decoding/SpecForge
