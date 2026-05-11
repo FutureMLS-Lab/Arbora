@@ -84,10 +84,14 @@ routing*，对 production pipeline 是非侵入式部署。
 ### 2.1 EAGLE3 + Aurora online training
 
 - **EAGLE3** (Li et al. 2024)：target 模型每步生成 K 个 draft token，由 tree
-  attention 一次性 verify，accept 长度 K′ ∈ [0, K]。**注**：本仓库 SGLang fork 的
-  `accept_length` 经实测（phase6_codetwice 同 draft：trainer 3.042 ≈ SGLang
-  3.075）跟 trainer 的 `simulated_acc_len` 同 scale，无需任何 floor 转换。
-  本文所有 AL 数字（live trainer + SGLang bench）统一报 raw scale。
+  attention 一次性 verify，accept 长度 K' ∈ [0, K=5]。**全文 AL = K'（接受的
+  draft tokens 数），不含 bonus token**——target verify 后还会给一个免费 token，
+  若把它算进来 AL ∈ [1, 6]；本文报的是 [0, 5] 区间的 K'（图中 cold-start AL
+  ≤ 1.0 即不含 bonus 的直接证据，含 bonus 不会低于 1.0）。SGLang fork 的
+  `accept_length` 与 trainer `simulated_acc_len` 两者都是 K' 不含 bonus，
+  且在本仓库实测同 scale（phase6_codetwice math steady-state：trainer 3.042 ≈
+  SGLang 3.075）。§7.2 throughput (tok/s) 是 production 端到端速率（含 bonus +
+  accepted draft + target overhead），跟 AL 是独立 metric。
 - **Aurora online training**：trainer 与 SGLang server 通过 HTTP callback 解耦——
   SGLang 把 accept/reject + logits 推回 trainer，trainer 用一阶梯度更新 draft，
   每 N 步 dump 一个 ckpt。SGLang 不重启，draft 通过共享 weight 持续生效。
@@ -118,10 +122,10 @@ deterministic shuffle 后切成 round1 / round2 各 5 × 24K。所有训练实�
 
 | Metric | 来源 | 范围 | 用途 |
 |---|---|---|---|
-| **Live AL** | trainer per-step log (`acc_len_per_step.tsv`) — raw `simulated_acc_len` | [0, 5] | 训练时实时观测；只在训练 prompts 上测；含 batch noise |
-| **Frozen-eval AL** | snapshot bench wave 在 5 个 unseen 200-400 prompt set 上跑 — raw SGLang `accept_length` | [0, 5+] | 真实 capability 测度；unseen prompts；论文主依赖 |
+| **Live AL** | trainer per-step log (`acc_len_per_step.tsv`) — raw `simulated_acc_len` | [0, K=5] | 训练时实时观测；只在训练 prompts 上测；含 batch noise |
+| **Frozen-eval AL** | snapshot bench wave 在 5 个 unseen 200-400 prompt set 上跑 — raw SGLang `accept_length` | [0, K=5] | 真实 capability 测度；unseen prompts；论文主依赖 |
 
-两者在本仓库实测同 scale（详 §1.4 / Appendix B），全文统一 raw 报数。
+两者都是 K' = **接受的 draft tokens 数，不含 bonus token**（若含 bonus 区间是 [1, 6]，但图中 cold-start 0.6-0.9 直接证明不含）。本仓库实测同 scale，全文统一 raw 报数。
 
 **测量窗口**：所有 "end-of-segment" / "start-of-segment" AL 数字都用每段
 **最后 / 最前 1% （pct_1 bin，约 240 reqs at PER_SEG=24K）** 取均值，与 §4.5 的 pct_1 binning
@@ -1126,19 +1130,29 @@ drop = next − prev（drop < 0 = forgot）。
 
 ## Appendix B: AL convention
 
-EAGLE3 把 K 个 draft tokens 一次性 verify，accept 长度 K′ ∈ [0, K=5]。
+EAGLE3 一次推 K=5 个 draft tokens，target verify 后 accept K' ∈ [0, K=5] 个
+draft tokens；同时 target 自带一个 verified-by-construction 的 bonus token
+（永远计入产出，不可控）。两种 AL convention 的关键区别：
 
-本仓库实测：trainer per-step log `simulated_acc_len` 与 SGLang event log /
-bench JSON 的 `accept_length` 在 *同一 draft model + 同 domain* 上 **数值一致**
-（phase6_codetwice math steady-state：trainer 3.042 ≈ SGLang 3.075）。两者
-在本 codebase 已是同 scale，**不需要 floor 转换**。
+| Convention | 范围 | 含义 |
+|---|---|---|
+| **K' = accepted draft tokens（不含 bonus）** | **[0, 5]** | **本文全文报这个** |
+| K' + 1 = 实际产出 tokens（含 bonus） | [1, 6] | 一些 SGLang 旧 fork 用这个 |
 
-本文所有 AL 数字（live trainer + SGLang bench + frozen-eval）统一报 raw
-`accept_length`。所有 analysis script (`frozen_eval_trajectory.py` /
-`forgetting_metrics.py` / `forgetting_metrics_4round.py` / `aggregate_mos_bench.py`)
-直接输出 raw scale，无 subtract。
+**本仓库 AL 一律不含 bonus token**，即 trainer 的 `simulated_acc_len` 和 SGLang
+fork 的 `accept_length` 都报 K' ∈ [0, 5]。直接证据：图中 cold-start AL 经常
+在 0.6-0.9（Qwen 4round R1 start = 0.94，Llama 4round R1 start = 0.68）——若
+含 bonus 这些值不可能 < 1.0。
 
-**Throughput**：§7.2 的 `tokens_per_sec` 是 SGLang 实测端到端生成速度，
-自动包含 target bonus + accepted draft，是 production-deployable 数字。
+两个 source 在本 codebase 数值一致（phase6_codetwice math steady-state：
+trainer 3.042 ≈ SGLang 3.075），所有 analysis script
+(`frozen_eval_trajectory.py` / `forgetting_metrics.py` /
+`forgetting_metrics_4round.py` / `aggregate_mos_bench.py`) 直接输出 raw scale，
+不做 ±1 平移。
+
+**Throughput (§7.2 的 `tokens_per_sec`)** 是 SGLang 实测端到端生成速度——
+自动包含 target bonus + accepted draft + target overhead，是 production-deployable
+真实速率。**这是跟 AL 完全独立的 metric**，不要混淆：AL 数字本身报的是 K'，
+不含 bonus；tok/s 数字反映完整流水线，含 bonus。
 
 ---

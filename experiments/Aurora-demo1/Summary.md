@@ -27,10 +27,14 @@ project-tracking metadata.
 
 | Metric | 来源 | 范围 | 用途 |
 |---|---|---|---|
-| **Live AL** | trainer per-step log (`acc_len_per_step.tsv`) — raw `simulated_acc_len` | [0, 5] | 训练时实时观测；只在训练 prompts 上；含 batch noise |
-| **Frozen-eval AL** | snapshot bench wave 在 5 unseen 200-400 prompt set 上跑 — raw SGLang `accept_length` | [0, 5+] | 真实 capability 测度；unseen prompts；论文主依赖 |
+| **Live AL** | trainer per-step log (`acc_len_per_step.tsv`) — raw `simulated_acc_len` | [0, K=5] | 训练时实时观测；只在训练 prompts 上；含 batch noise |
+| **Frozen-eval AL** | snapshot bench wave 在 5 unseen 200-400 prompt set 上跑 — raw SGLang `accept_length` | [0, K=5] | 真实 capability 测度；unseen prompts；论文主依赖 |
 
-两者本仓库实测同 scale（trainer 3.042 ≈ SGLang 3.075，phase6_codetwice math steady-state）。全文统一 raw 报数。
+**AL convention**：两者都是 **K' = 接受的 draft tokens 数，不含 bonus token**。target verify 后会自带一个 free bonus token，若把它算进来 AL ∈ [1, 6]；本文报 [0, 5] 区间的 K'。**图中 cold-start AL ≤ 1.0**（Qwen 4round R1 start = 0.94，Llama R1 start = 0.68）是不含 bonus 的直接证据（含 bonus 不会低于 1.0）。
+
+两个 source 在本仓库实测同 scale（phase6_codetwice math steady-state：trainer 3.042 ≈ SGLang 3.075）。
+
+**§7.2 throughput (tok/s)** 是 production 端到端速率，**含 bonus + accepted draft + target overhead**——是跟 AL **完全独立**的 metric，不要混淆。
 
 **测量窗口**：所有 "end-of-segment" / "start-of-segment" AL 用每段**最后 / 最前 1%（pct_1 bin，~240 reqs at PER_SEG=24K）**取均值。
 
