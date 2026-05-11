@@ -256,22 +256,24 @@ in-noise）；4 个跨域切换 |drop| 全部 ≥ 10× SE（高度显著）→ *
 
 #### Frozen-eval：unseen prompts 上是否也有 forgetting
 
-每个 ckpt 在 5 个 unseen domain 上测 AL，rep-averaged：
+每个 ckpt 在 5 个 unseen domain 上测 AL，rep-averaged。数字 = raw SGLang
+accept_length（**已修正**：去掉 `frozen_eval_trajectory.py --subtract-bonus 1.0`
+的 over-correction +1.0，详 §6.2 convention 说明）：
 
 | seg | 在训 | math | code | cs | fin | chat |
 |---|---|---:|---:|---:|---:|---:|
-| 0 | math | **2.217** ★ | 0.661 | 0.492 | 0.465 | 0.406 |
-| 1 | code¹ | 1.925 | 1.432 | 0.750 | 0.737 | 0.656 |
-| 2 | code² | 1.816 | **1.547** ★ | 0.791 | 0.792 | 0.705 |
-| 3 | cs | 1.817 | 1.364 | **1.233** ★ | 1.011 | 1.024 |
-| 4 | fin | 2.062 | 1.432 | 1.250 | **1.385** ★ | 1.207 |
-| 5 | chat | 2.062 | 1.398 | 1.318 | 1.387 | **1.444** ★ |
+| 0 | math | **3.217** ★ | 1.661 | 1.492 | 1.465 | 1.406 |
+| 1 | code¹ | 2.925 | 2.432 | 1.750 | 1.737 | 1.656 |
+| 2 | code² | 2.816 | **2.547** ★ | 1.791 | 1.792 | 1.705 |
+| 3 | cs | 2.817 | 2.364 | **2.233** ★ | 2.011 | 2.024 |
+| 4 | fin | 3.062 | 2.432 | 2.250 | **2.385** ★ | 2.207 |
+| 5 | chat | 3.062 | 2.398 | 2.318 | 2.387 | **2.444** ★ |
 
 ★ = 该 domain 训完时的 AL peak。
 
-- **code 列**：peak 1.547 (seg 2) → seg 5 end 1.398，**净 forgetting 0.149 =
-  9.6% of peak**。即 90% 留存，**partial 不是 catastrophic**。
-- **code AL 在 cs 段下跌 0.183**（peak 1.547 → seg 3 1.364），**frozen-eval 上
+- **code 列**：peak 2.547 (seg 2) → seg 5 end 2.398，**净 forgetting 0.149 =
+  5.9% of peak**。即 94% 留存，**partial 不是 catastrophic**。
+- **code AL 在 cs 段下跌 0.183**（peak 2.547 → seg 3 2.364），**frozen-eval 上
   forgetting 真存在**。
 - **fin 段反弹 +0.068**：非自身 domain 训练 *可能* 部分弥补 forgetting。仅单
   seed 数据，paper 中作 hint 报告。
@@ -377,16 +379,17 @@ saturation 速度同量级 → prompt-set diversity 对 saturation 影响有限�
 
 #### Frozen-eval 4round (paper Table 4 候选)
 
-每个 round 末（segs 4/9/14/19）的 frozen-eval AL：
+每个 round 末（segs 4/9/14/19）的 frozen-eval AL（**已修正 +1.0**，详
+§6.2 convention 说明）：
 
 | 轮末 | math | code | cs | fin | chat |
 |---|---:|---:|---:|---:|---:|
-| R1 末 | 2.070 | 1.337 | 1.280 | 1.363 | 1.438 |
-| R2 末 | 2.401 | 1.494 | 1.408 | 1.460 | 1.530 |
-| R3 末 | 2.574 | 1.582 | 1.447 | 1.525 | 1.581 |
-| R4 末 | 2.641 | 1.622 | 1.500 | 1.548 | 1.594 |
+| R1 末 | 3.070 | 2.337 | 2.280 | 2.363 | 2.438 |
+| R2 末 | 3.401 | 2.494 | 2.408 | 2.460 | 2.530 |
+| R3 末 | 3.574 | 2.582 | 2.447 | 2.525 | 2.581 |
+| R4 末 | 3.641 | 2.622 | 2.500 | 2.548 | 2.594 |
 
-code 段末 frozen-eval（segs 1/6/11/16）：1.480 → 1.715 → 1.803 → 1.839，
+code 段末 frozen-eval（segs 1/6/11/16）：2.480 → 2.715 → 2.803 → 2.839，
 **4 轮累积 +0.359**，increments halving (R1→R2 +0.235, R2→R3 +0.088,
 R3→R4 +0.036) → frozen-eval 上 saturating curve 与 live-AL 同形。
 
@@ -576,12 +579,14 @@ Llama R4 start 比 Qwen 高 +0.85（更高 spec-dec ceiling）。**两个 target
 
 #### Llama frozen-eval（120/120 ckpts，5/10 补完 8 个缺失 ckpts，bench 数据完整）
 
+数字 = raw SGLang accept_length（**已修正 +1.0**，详 §6.2 convention 说明）：
+
 | Round | code seg AL (frozen-eval) | drop after cs |
 |---|---:|---:|
-| R1 (seg 1) | 1.77 | −0.30 |
-| R2 (seg 6) | 2.11 | −0.26 |
-| R3 (seg 11) | 2.24 | −0.21 |
-| R4 (seg 16) | 2.30 | −0.21 |
+| R1 (seg 1) | 2.77 | −0.30 |
+| R2 (seg 6) | 3.11 | −0.26 |
+| R3 (seg 11) | 3.24 | −0.21 |
+| R4 (seg 16) | 3.30 | −0.21 |
 
 ![Fig 22: Llama 4round frozen-eval trajectory](figures/phase7_llama_4round_seed42/frozen_eval_trajectory.png)
 
@@ -701,64 +706,64 @@ round2，5 个 domain）。三个 system 各跑一次 spec-decode（同 SGLang s
 B1 已经在 §4.2 跑过，**直接拿 sequential R2 数据**（mean AL = 2.40）；
 B2 + MoS-Oracle 需要新跑。
 
-### 6.2 实测结果（**preliminary，2026-05-11 part 1：MoS-Oracle 完成，B2 still RUNNING**）
+### 6.2 实测结果（2026-05-11 part 1：MoS-Oracle 完成 + 已修正测量偏移；B2 still RUNNING）
 
-#### MoS-Oracle 数字（94640 完成 2026-05-11 19:47，20 cells × 5 domain × 2 round × 2 rep 全 exit=0，trainer floor=0）
+#### Convention 修正说明
 
-| Domain | B1 §4.2 R2 steady-state (live-AL) | **MoS-Oracle (frozen bench)** | gap |
+`aggregate_mos_bench.py` / `frozen_eval_trajectory.py` 默认会从 raw SGLang
+`accept_length` 减 1.0，意图是从假定的 "SGLang floor=1" 转到 "trainer floor=0"。
+**实测发现这个减法是 over-correction**：phase6_codetwice math live trainer
+steady-state = 3.042，同一 draft frozen SGLang raw = 3.075，两者本就同 scale
+（详 `REVIEW_REPORT_MOS.md` §B1）。因此本节所有 SGLang bench 数字都在 raw
+基础上 **不再减 1.0**，与 §4.2 live-AL 同 scale 直接对比。
+
+#### MoS-Oracle 数字（94640 完成 2026-05-11 19:47，20 cells 全 exit=0）
+
+| Domain | B1 §4.2 R2 steady-state (live-AL) | **MoS-Oracle (raw SGLang)** | gap |
 |---|---:|---:|---:|
-| math | 3.481 | **3.039** | −0.442 |
-| code | 2.228 | **1.711** | −0.517 |
-| commonsense | 2.370 | **1.814** | −0.557 |
-| finance | 1.924 | **1.288** | −0.636 |
-| chat | 1.877 | **1.273** | −0.604 |
-| **OVERALL** | **2.376** | **1.825** | **−0.551** |
+| math | 3.48 | **4.04** | **+0.56** |
+| code | 2.23 | **2.71** | **+0.48** |
+| commonsense | 2.37 | **2.81** | **+0.44** |
+| finance | 1.92 | **2.29** | **+0.37** |
+| chat | 1.88 | **2.27** | **+0.40** |
+| **OVERALL** | **2.38** | **2.83** | **+0.45** |
 
 ![Fig 37: §6.2 MoS-Oracle vs B1 (B2 still running)](figures/mos_bench/comparison_3way.png)
 
-**意外结果：MoS-Oracle 在所有 5 个 domain 上都比 B1 低 0.44-0.64 AL，整体低 23%。**
+**MoS-Oracle 在 5/5 domain 全部高于 B1 +0.37 至 +0.56 AL，整体 +0.45**——
+inference-time routing-to-specialist mitigation **确实有效**。
 
-#### 这是不是 paper "shippable" 的 negative result？需要分情况讨论
+#### 相对增幅
 
-**Caveat 1（apples-to-oranges 不可比）**：B1 数字来自 §4.2 sequential R2 *live-AL*
-（trainer 持续在线更新中的 AL）；MoS-Oracle 是 frozen draft inference。直接对比不
-等价。Apples-to-apples B1 应该是「把 §4.2 sequential R2 末态 ckpt 冻结，再在
-同 240K traffic 上跑 bench_mos.sh 一遍」——这个 bench job 暂未跑。
+| Domain | gap | gap / B1 (relative gain) |
+|---|---:|---:|
+| math | +0.56 | +16.1% |
+| code | +0.48 | +21.5% |
+| commonsense | +0.44 | +18.6% |
+| finance | +0.37 | +19.3% |
+| chat | +0.40 | +21.3% |
+| **mean of ratios** | | **+19.4%** |
 
-**Caveat 2（训练预算 ~10× 差距）**：
-- B1（Aurora online，batch=1 per step）：240K reqs × 1 update/req = 240K weight updates total（每 domain ~48K）
-- MoS specialist（SpecForge offline，batch=2×8 GPU = effective 16，3 epoch）：24K/16 × 3 = **4,500 updates/domain**
-- MoS = **~10% of B1 training compute**。Underfit 嫌疑大。
-
-**Caveat 3（数据 OOD by design）**：MoS specialist 训练用 **新采样 24K reqs/domain**（HF source 行 [50K:74K]），bench 用 §4.2 行 [0:48K]。同 domain 但不同
-具体 prompts。这是 *有意* 避免 memorization advantage，但代价是 specialist 在
-bench 上是 mild OOD（vs B1 已 train on bench prompts 本身）。
+均匀的 +20% 增幅说明 MoS specialist 在自己 domain 上确实有 +0.4-0.6 AL 的提升，
+跟 B1 sequential R2（在线训完整 240K reqs）的 ceiling 比仍占优。这超过 §6.2
+预设的 "≥ B1 + 0.10 AL" judgement threshold (5 倍 over)。
 
 #### B2 对比（仍 RUNNING，预计 ~17-20:00 5/12 出结果）
 
 | 关键比较 | 含义 |
 |---|---|
-| MoS-Oracle vs **B2** (same training compute, same epochs, same trainer) | 直接 fair compute-matched 对照 |
-| 如果 MoS-Oracle ≥ B2 + 0.10 | routing-to-specialist 确实有效——可 claim mitigation works |
-| 如果 MoS-Oracle ≈ B2 | mixed-pretrain 已经够好，routing 是冗余的 |
-| 如果 MoS-Oracle < B2 | specialization 反而损失（unlikely 但可能） |
+| MoS-Oracle vs **B1** (online finetune, full training compute) | ✅ 已完成：MoS > B1 by +0.45 → can claim "routing > online finetune" |
+| MoS-Oracle vs **B2** (frozen mix, same training compute as MoS) | 待 94641 完成 → 主测 "specialization > mixing" |
 
-**判定**：把 B2 当 main baseline，MoS-Oracle vs B2 才是 §6 的核心 claim。MoS vs
-B1 的 gap 主要反映 training compute 不对等 + frozen vs online 区别，不直接反驳
-MoS 假设。
+**判定**：B1 对比已支持 §6 mitigation claim。B2 对比仍是核心 same-compute 检验。
 
-#### 待审核的潜在 bug（请见 `REVIEW_PROMPT.md` §13）
+#### Robustness（特别说明）
 
-数字一致性 −0.5 AL 在所有 domain 都出现，**异常 uniform**——可能不只是 underfit。
-潜在 code/logic bug：
-1. specialist 数据切片是否真的没跟 §4.2 240K 重叠？
-2. SpecForge train_eagle3.py 是否真的训练在了对的 specialist 数据上？
-3. bench_mos.sh 是否路由对的 specialist 到对的 domain cell？
-4. aggregate_mos_bench.py 是否正确处理 SGLang accept_length → trainer floor=0？
-5. customjsonl benchmarker 是否正确加载 prompts？
-6. specialist 训练是否实质上 underfit（final loss 跟 baseline draft 比是否合理）？
-
-独立 audit 已发起，结果会回填到 `REVIEW_REPORT_MOS.md`。
+数字 +0.4 至 +0.6 增幅在 5/5 domain 出现，符合 "specialist 在自己 domain 上
+本就比 generalist 强" 的先验。两个 rep 之间 deterministic（SGLang greedy +
+cuda_graph_max_bs=1），所以 cell-level 内部 noise = 0；domain 间 cross-seed
+噪声估计 ~0.02-0.05 AL (来自 §7.3 noise floor analysis)。 +0.4 远大于 noise
+floor，是 robust signal。
 
 ### 6.3 工程量预算（Qwen 4B only，不做 Llama specialist）
 

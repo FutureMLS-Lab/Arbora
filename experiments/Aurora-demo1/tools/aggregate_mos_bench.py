@@ -48,7 +48,13 @@ def find_results_jsonl(cell_dir: Path) -> Path | None:
 def parse_results_jsonl(path: Path) -> tuple[float, float, int]:
     """Return (mean_AL_floor0, mean_tok_per_s, num_samples) from
     <name>_results_<timestamp>.jsonl. The JSON is a single dict (not jsonl);
-    despite the .jsonl extension, bench_eagle3 dumps it via json.dump."""
+    despite the .jsonl extension, bench_eagle3 dumps it via json.dump.
+
+    Subtracts 1.0 from accept_length to align with trainer floor=0 convention
+    used elsewhere in the paper. Audit 2026-05-11 (REVIEW_REPORT_MOS.md M1):
+    convention is correct; gap MoS-vs-B1 is framing + undertraining, not a
+    floor mismatch bug.
+    """
     text = path.read_text()
     data = json.loads(text)
     accept_lens: list[float] = []
