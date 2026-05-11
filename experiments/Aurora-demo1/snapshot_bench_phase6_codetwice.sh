@@ -6,11 +6,11 @@
 #SBATCH --gres=gpu:8
 #SBATCH --cpus-per-task=72
 #SBATCH --mem=1200G
-# 20h: 45 waves × ~17 min/wave ≈ 12.8h ETA + ~7h headroom. Per-cell timing
-# measured at 2.56s/it (SGLang EAGLE3 spec dec on Qwen3-4B); wave time
-# bounded by max cell, most waves contain a 400-prompt cs/math cell. See
-# README §7.8.7.b for the cell-timing table.
-#SBATCH --time=20:00:00
+# 36h: 45 waves × ~17 min/wave ≈ 12.8h ETA + 23h+ headroom for queue
+# stalls / slow waves. Per-cell timing 2.56s/it (SGLang EAGLE3 spec dec on
+# Qwen3-4B); wave time bounded by max cell, most waves contain a 400-prompt
+# cs/math cell. Bumped from 20h after MoS bench TIMEOUT lesson 2026-05-10.
+#SBATCH --time=36:00:00
 #SBATCH --output=experiments/Aurora-demo1/logs/snapshot_bench_phase6_codetwice_%j.log
 #SBATCH --error=experiments/Aurora-demo1/logs/snapshot_bench_phase6_codetwice_%j.log
 

@@ -13,20 +13,23 @@
 
 # §0 — Quick start （Claude / Codex / Cursor 必读）
 
-## §0.1 当前项目状态  *[PROJECT-SPECIFIC, 2026-05-07]*
+## §0.1 当前项目状态  *[PROJECT-SPECIFIC, 2026-05-09]*
 
 - **论文**：Domain-shift Forgetting in Online Speculative Decoding，**EMNLP submission**（deadline 2026-05-25）
 - **主实验目录**：`experiments/Aurora-demo1/`
 - **主图（headline）**：
   1. **Fig 15** `figures/phase6_anchor_isolation_comparison.png` — Qwen3-4B：codetwice (drop +0.022) vs 4round (+0.388) = **18× isolation drop ratio**（seed=43: 16.5×）
-  2. **Fig 15-Llama** `figures/phase7_anchor_isolation_comparison_llama.png` — Llama-3.1-8B：drop **0.824 vs Qwen 0.388 = 2.3× absolute**（cross-target reproduction，加强主结论）
-- **完成度**：
+  2. **Fig 15-Llama** `figures/phase7_anchor_isolation_comparison_llama.png` — Llama-3.1-8B：4round drop +0.893 vs codetwice -0.032，**abs Δ 0.925 = 2.5× Qwen 0.366**（cross-target reproduction，加强主结论）
+  3. **Fig 28** `figures/phase8_qwen_replay_mitigation/03_replay_mitigation_combined.png` — Replay mitigation：math drop −67.6%, code −22.1% under stratified replay (6K reqs = 2.5% overhead)
+- **完成度（实验全部就绪，进入 paper 写作阶段）**：
   - Phase 6 wrap-up ✅（Qwen seed=42 全套 + seed=43 cross-seed 4/4）
-  - **Phase 7 cross-target ✅**（Llama-3.1-8B sequential + codetwice + 4round 18/20 partial + 4 bench wave，跨 target reproduction 写入 Outline §5.6）
-- **当前 branch**：`claude/phase7-llama-replay`（Phase 7 wrap-up，sync 完后即结束）。即将 fork **`claude/phase8-replay-mitigation`** 跑 replay shape (RQ3 algorithmic mitigation)，新 session。
-- **Phase 7 lesson catalog**：9 个 bugs 全 fixed，所有 server / SLURM / bash arith / port collision / RESUME 教训 入 §0.5.5–§0.5.10
-- **Phase 8 启动入口**：新 session 进来读 `experiments/Aurora-demo1/README.md` **§11**（含 §11.0 启动 checklist、§11.1 实验设计、§11.2 执行步骤、§11.4 关键 metric、§11.5 风险防护）。**所有计划已写入 §11 本身，无需另外 plan 文件**。
-- **不要做**：动训练 pipeline 核心逻辑（`specforge/core/`、`scripts/train_eagle3.py`、`_run_aurora_core.sh`）——已冻结，cross-seed + cross-target reproducibility 都靠它们没改。**收尾期不接受"顺便重构"**。
+  - **Phase 7 cross-target ✅**（Llama sequential + codetwice + **4round full 20/20**, 90438 force_archive；live-AL 完整。Bench wave 在 86046 partial training 上跑过，90438 ckpts 重 bench 是 ~30h GPU not budgeted）
+  - **Phase 8 mitigation ✅**（Variant A stratified + B' reservoir，Outline §5.7）
+  - **Reviewer roadmap §5.8 ✅**：per-layer attn_k cross-seed (Qwen) + 4-run throughput + engineering ablation 3-way (A/B/C all done) + §3 CL theory + §1 stress-test framing
+  - **Final inventory** in `experiments/Aurora-demo1/README.md` §12
+- **当前 branch**：`claude/phase8-replay-mitigation`（HEAD 跟随最新 commit，避免在文档里手写 hash 而过期）
+- **Bug catalog**：10 个 bugs 全 fixed (原 9 + bug 10 RESUME ckpt-loss)，所有 server / SLURM / bash arith / port collision / RESUME 教训 入 §0.5.5–§0.5.10。**RESUME_FROM_TIMELINE 模式 DEPRECATED**：所有 partial run 必须 force_archive 重跑
+- **不要做**：动训练 pipeline 核心逻辑（`specforge/core/`、`scripts/train_eagle3.py`、`_run_aurora_core.sh`）——已冻结，cross-seed + cross-target reproducibility 都靠它们没改。**写作期不接受"顺便重构"**。
 
 > 本项目 "Aurora" 一词在仓库各处出现时一律指 `togethercomputer/aurora`（online speculator training framework，arXiv:2602.06932）——即本仓库 `experiments/Aurora-demo1/vendor/aurora/` 的 vendor。
 
@@ -218,6 +221,39 @@ Cursor 里跑 Claude CLI 时，**`Ctrl+V` 不会粘贴文本**——Claude 把 `
 是 `force_archive`。如修了过去几个月没在用的 bug 6 trainer-side fix（保留 step
 counter），可改回 `resume` 默认。
 
+#### 2026-05-08 update — bug 10 SEVERE：RESUME 不仅 step 对不齐，连 ckpt 权重也丢
+
+89912 Phase 7 RESUME (RESUME_FROM_TIMELINE=1) 试图补完 phase7_llama_4round_seed42
+seg 18-19 (R4 finance + chat)。RESUME wrapper 正确 skip 了 seg 0-17，但 trainer
+**没有加载 latest_checkpointed_iteration.txt 指向的 iter_56001 ckpt**，从
+random init 重新训练 12000 步。
+
+观察到的 trainer 行为（acc_len_per_step.tsv RESUME 部分）：
+- step 1: loss=10.472, acc=0.000, acc_len=0.00 ← 明显 random init
+- step 100: loss=5.77, acc=0.23
+- step 1000: loss=3.19, acc=0.43
+- step 6000 (seg 19 末): loss=1.62, acc=0.636, acc_len=1.76 ← 远低于 86046 seg 17 末的 ~2.5
+
+而且 trainer 把 iter_501 至 iter_6001 写到了 checkpoints/ 下 — **直接 overwrite
+原 86046 的 iter_501-6001（segs 0-2 早期训练 ckpt）**，造成不可恢复的破坏。
+
+**Bug 10 cleanup 协议**（如果 RESUME 已经误投）：
+1. `scancel <jobid>` 立即停掉
+2. **删除被 overwrite 的 iter dirs**（mtime 是 RESUME 启动后的）
+3. 把 `latest_checkpointed_iteration.txt` 改回 RESUME 之前最后一个安全 iter
+4. **截断 acc_len_per_step.tsv** 在 RESUME 第一次 "Training: 1step" 出现的行之前
+5. **删除 traffic_timeline.csv 里 RESUME 写的 exit=0 行**（保留原 86046 的 exit=1 历史行作为审计记录）
+6. 不要再用 RESUME_FROM_TIMELINE=1，改用 force_archive 全跑
+
+**根因（推测）**：aurora trainer `init_model()` 末尾的 `checkpoint.load(self)` 应该
+读 `latest_checkpointed_iteration.txt` 然后加载对应 iter dir 的 DCP shards。但
+某种条件（FSDP world_size 不匹配？optimizer state shape 不一致？）导致 silent fail
+退到 random init，没有报错日志。**未深入调查 — 直接禁用 RESUME 即可**。
+
+**Phase 8+ 强制约定**：除非你已经在测试环境验证 trainer 真的能从 ckpt 续训
+（acc_len_per_step.tsv 重启后 step 1 的 acc_len 应该 ≥ 末次 ckpt 的 acc_len），
+**永远不要用 RESUME_FROM_TIMELINE=1**。partial run 一律 force_archive 全跑。
+
 ### §0.5.6 长跑前必清 archived ckpt/results dirs  *[REUSABLE]*
 
 Phase 7 §10.5 bug 7 教训：bench script 的 ckpt glob `phase7_llama_codetwice_seed*`
@@ -288,6 +324,50 @@ python benchmarks/bench_eagle3.py ...
 
 `bench_eagle3.py` 已加 `NCCL_PORT_OVERRIDE` env 读取并转 `--nccl-port` 给 sglang
 （commit `4e4db4f`）。Phase 8+ 写新 bench script 直接 copy `snapshot_bench_phase7_*.sh` 模板。
+
+### §0.5.11 失败 run / 废弃数据定期清理协议  *[REUSABLE]*
+
+Phase 8 audit 发现：累积 .bak.* / .archive_ckpts / failed smoke / 超期
+_FINAL_ 等废弃数据消耗 ~700G disk space，且会被 bench glob 误匹配
+（§10.5 bug 7）+ trainer log accumulation contamination（§10.5 bug 8）。
+
+**安全删除清单**（确定可删，对 paper / current run 0 影响）：
+1. `experiments/Aurora-demo1/.archive_ckpts/`：手动 mv 隔离的 contaminated dir
+2. `checkpoints/<run_tag>.bak.<unix_ts>` / `results/<run_tag>.bak.<unix_ts>`：
+   _run_aurora_core.sh idempotence guard auto-archive 的失败 run（FORCE=1
+   或 incomplete 触发）。successful run 都已 supersede，无价值
+3. `checkpoints/<run_tag>_smoke_<seed>_<jobid>` / `results/<run_tag>_smoke_<seed>_<jobid>`：
+   smoke validation 通过后即废弃，full run ckpts 取代
+4. `phase7_llama_sequential_smoke_seed42_85081 + 85088` (FAILED smoke from
+   bug 1+2)：FAILED 状态的 smoke ckpts/results 完全废弃
+
+**严禁删除**：
+- main run 目录（无 `.bak`/`_smoke`/`.resume_partial` 后缀）
+- `_FINAL_<timestamp>` snapshots（Phase 3 era frozen baselines，compare_runs
+  可能引用）
+- 当前运行中 jobs 的 results + checkpoints（先 squeue 确认 jobid）
+- `acc_len_per_step.tsv.contaminated` 备份（小文件，bug 8 evidence）
+
+**清理流程**：
+```bash
+# 1. 列出候选 + size（dry-run）
+ssh gpupcy2 "cd .../SpecForge && du -sh experiments/Aurora-demo1/checkpoints/*.bak.* \
+    experiments/Aurora-demo1/checkpoints/*_smoke_* \
+    experiments/Aurora-demo1/.archive_ckpts/* 2>&1"
+
+# 2. squeue check 确认无 in-flight job 涉及候选目录
+ssh gpupcy2 "squeue -u chuyi2024"
+
+# 3. 单独 rm -rf 每个目录（不用 glob 防误删 main run）
+ssh gpupcy2 "rm -rf experiments/Aurora-demo1/.archive_ckpts && \
+    rm -rf experiments/Aurora-demo1/checkpoints/<exact_dir_1> && ..."
+
+# 4. df check (Lustre 有 delayed reclaim，立即 df 数字可能不准，
+#    几小时后再 check)
+```
+
+**Schedule**：每个 phase 完成 + figures committed 后立即清理本 phase 失败 run。
+不要等到 cross-phase audit。Phase 8 的失败 run（如有）在 Phase 8 wrap-up 时清。
 
 ### §0.5.10 SGLang cache-flush race recovery  *[REUSABLE]*
 

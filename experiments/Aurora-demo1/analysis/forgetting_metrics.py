@@ -78,6 +78,13 @@ def main() -> int:
     ap.add_argument("--out", type=Path, required=True, help="Markdown summary path")
     ap.add_argument("--bootstrap", type=int, default=1000)
     ap.add_argument(
+        "--subtract-bonus",
+        type=float,
+        default=0.0,
+        help="Subtract this from raw SGLang AL_mean. Default 0.0 (raw scale, "
+        "see Outline §1.4 / README §7). Available for legacy/manual subtract.",
+    )
+    ap.add_argument(
         "--domains",
         nargs="*",
         default=["math", "code", "commonsense", "finance", "chat"],
@@ -116,16 +123,17 @@ def main() -> int:
         dom = m.group(2)
         seg_window[(rnd, dom)] = (t0, t1)
 
-    # Group frozen-eval AL by (iter_name, eval_domain)
+    # Group frozen-eval AL by (iter_name, eval_domain). --subtract-bonus is a
+    # legacy/manual knob (default 0.0 → raw SGLang passthrough; see README §7).
     frozen_iter_eval: dict[tuple[str, str], list[float]] = defaultdict(list)
     for r in frozen:
         try:
-            al = float(r["AL_mean"])
+            al = float(r["AL_mean"]) - args.subtract_bonus
         except (TypeError, ValueError):
             continue
         frozen_iter_eval[(r["iter_name"], r["eval"])].append(al)
 
-    # Static baselines (2-tier)
+    # Static baselines (2-tier). Same subtract policy.
     baselines: dict[str, dict[str, float]] = {
         "baseline_round1": {},
         "baseline_round1_2": {},
@@ -135,7 +143,7 @@ def main() -> int:
             ckpt = r.get("ckpt", "")
             if ckpt in baselines:
                 try:
-                    baselines[ckpt][r["eval"]] = float(r["AL_mean"])
+                    baselines[ckpt][r["eval"]] = float(r["AL_mean"]) - args.subtract_bonus
                 except (KeyError, ValueError):
                     pass
 

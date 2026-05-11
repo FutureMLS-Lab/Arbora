@@ -6,24 +6,24 @@ Final 1000 steps mean acc_len: 1.877
 Peak smoothed acc_len: 3.514
 
 Per-segment END acc_len (mean of last 10% steps):
-  round1/math              : 3.088
-  round1/code              : 1.958
-  round1/commonsense       : 2.135
-  round1/finance           : 1.737
-  round1/chat              : 1.738
-  round2/math              : 3.505
-  round2/code              : 2.247
-  round2/commonsense       : 2.391
-  round2/finance           : 1.937
-  round2/chat              : 1.884
+  round1/math              : 3.132
+  round1/code              : 2.016
+  round1/commonsense       : 2.163
+  round1/finance           : 1.770
+  round1/chat              : 1.762
+  round2/math              : 3.504
+  round2/code              : 2.266
+  round2/commonsense       : 2.386
+  round2/finance           : 1.956
+  round2/chat              : 1.872
 
 Forgetting analysis (R2 - R1 same-domain end-of-segment AL):
-  math           : R1=3.088  R2=3.505  Δ=+0.417  [RETAINED+IMPROVED]
-  code           : R1=1.958  R2=2.247  Δ=+0.289  [RETAINED+IMPROVED]
-  commonsense    : R1=2.135  R2=2.391  Δ=+0.256  [RETAINED+IMPROVED]
-  finance        : R1=1.737  R2=1.937  Δ=+0.200  [RETAINED+IMPROVED]
-  chat           : R1=1.738  R2=1.884  Δ=+0.145  [RETAINED+IMPROVED]
+  math           : R1=3.132  R2=3.504  Δ=+0.372  [RETAINED+IMPROVED]
+  code           : R1=2.016  R2=2.266  Δ=+0.250  [RETAINED+IMPROVED]
+  commonsense    : R1=2.163  R2=2.386  Δ=+0.223  [RETAINED+IMPROVED]
+  finance        : R1=1.770  R2=1.956  Δ=+0.185  [RETAINED+IMPROVED]
+  chat           : R1=1.762  R2=1.872  Δ=+0.110  [RETAINED+IMPROVED]
 
-Mean R1 end AL: 2.131
-Mean R2 end AL: 2.393
-Mean R2-R1 delta: +0.262
+Mean R1 end AL: 2.169
+Mean R2 end AL: 2.397
+Mean R2-R1 delta: +0.228

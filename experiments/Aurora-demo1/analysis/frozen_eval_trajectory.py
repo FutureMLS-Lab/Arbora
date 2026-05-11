@@ -96,29 +96,24 @@ def main() -> int:
     ap.add_argument(
         "--subtract-bonus",
         type=float,
-        default=1.0,
-        help="Subtract this from raw AL_mean values to convert SGLang's "
-        "accept_length (floor=1, includes the always-accepted target "
-        "verify token = 'bonus token') to trainer-log convention "
-        "(floor=0, no bonus). Default 1.0 — matches the trainer-log AL "
-        "used by all other figures (al_segment_bins, live_al_round_drops, "
-        "anchor_isolation_comparison). Pass 0.0 to keep raw SGLang values.",
+        default=0.0,
+        help="Subtract this from raw AL_mean. Default 0.0 (raw SGLang scale, "
+        "see Outline §1.4 / README §7). Available for legacy/manual subtract.",
     )
     args = ap.parse_args()
 
     frozen = load_frozen(args.frozen_csv)
     segs = load_timeline(args.timeline_csv)
 
-    # Convention conversion: SGLang's accept_length includes the always-accepted
-    # bonus target token (floor=1), trainer's simulated_acc_len does not (floor=0).
-    # We standardise everything to trainer convention so all paper figures share
-    # the same axis. README §10.bis documents both conventions.
+    # Legacy/manual subtraction (off by default). Raw SGLang accept_length and
+    # trainer simulated_acc_len are empirically on the same scale in this
+    # codebase, so no conversion is needed. Kept as an opt-in knob only.
     if args.subtract_bonus != 0.0:
         for r in frozen:
             r["AL_mean"] = r["AL_mean"] - args.subtract_bonus
         print(
-            f"[frozen_eval_trajectory] Subtracted bonus={args.subtract_bonus} from "
-            f"raw SGLang AL → trainer-convention floor=0",
+            f"[frozen_eval_trajectory] Subtracted bonus={args.subtract_bonus} "
+            f"from raw SGLang AL (legacy/manual mode)",
             file=sys.stderr,
         )
 
@@ -365,7 +360,7 @@ def main() -> int:
         "trainer iter step  (~PER_SEGMENT/SAVE_INTERVAL ckpts per training segment)"
     )
     ax.set_ylabel(
-        "frozen-eval AL  (trainer convention, floor=0; mean over 2 reps; held-out 200-400 prompt set)"
+        "frozen-eval AL  (raw SGLang accept_length; mean over 2 reps; held-out 200-400 prompt set)"
     )
     title_run = args.frozen_csv.stem.replace("frozen_eval_trajectory_", "")
     ax.set_title(

@@ -117,7 +117,7 @@ def main() -> int:
             "code1_end": (b1_99, n1_99),
             "code2_start": (b2_0, n2_0),
             "code2_end": (b2_99, n2_99),
-            "drop_btw": b1_99 - b2_0,  # isolation drop = end1 − start2
+            "drop_btw": b2_0 - b1_99,  # isolation drop = next - prev (drop < 0 = forgot)
             "gain_within_seg2": b2_99 - b2_0,
         }
 
@@ -216,7 +216,7 @@ def main() -> int:
     cd = series[0]
     fr = series[1]
     ax.annotate(
-        f"codetwice isolation drop = +{cd['drop_btw']:.3f}\n(in measurement noise → no forget)",
+        f"codetwice isolation drop = {cd['drop_btw']:+.3f}\n(in measurement noise → no forget)",
         xy=(2.5, (cd["code1_end"][0] + cd["code2_start"][0]) / 2),
         xytext=(3.05, 2.55),
         ha="center",
@@ -229,7 +229,7 @@ def main() -> int:
         arrowprops=dict(arrowstyle="->", color=colors[0], lw=1.4),
     )
     ax.annotate(
-        f"4round isolation drop = +{fr['drop_btw']:.3f}\n(true forgetting after 4 non-code segs)",
+        f"4round isolation drop = {fr['drop_btw']:+.3f}\n(true forgetting after 4 non-code segs)",
         xy=(2.5, (fr["code1_end"][0] + fr["code2_start"][0]) / 2),
         xytext=(1.65, 1.05),
         ha="center",
@@ -281,7 +281,25 @@ def main() -> int:
     ax.legend(loc="lower right", fontsize=10.5, framealpha=0.95)
     ax.grid(True, linestyle=":", alpha=0.35)
     ax.set_xlim(0.5, 4.5)
-    ax.set_ylim(0.5, 2.95)
+    # Auto-fit y-axis to actual data range (Phase 7 Llama Fig 15: code² end
+    # values 3.122/3.183 exceed hardcoded 2.95 → labels rendered above plot
+    # area). Use data max + headroom so labels always fit.
+    # cd = codetwice series (defined above), fr = 4round series; values are
+    # (mean_AL, n_reqs) tuples — index [0] is the AL.
+    all_vals = [
+        cd["code1_start"][0],
+        cd["code1_end"][0],
+        cd["code2_start"][0],
+        cd["code2_end"][0],
+        fr["code1_start"][0],
+        fr["code1_end"][0],
+        fr["code2_start"][0],
+        fr["code2_end"][0],
+    ]
+    y_max_data = max(all_vals)
+    y_min_data = min(all_vals)
+    # 0.30 headroom for annotation labels above/below data points
+    ax.set_ylim(max(0.0, y_min_data - 0.10), y_max_data + 0.30)
 
     plt.tight_layout()
     args.out.parent.mkdir(parents=True, exist_ok=True)

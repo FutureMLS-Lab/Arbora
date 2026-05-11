@@ -3,7 +3,7 @@
 
 Focus: catastrophic forgetting at domain shifts.
 
-Key metric: end-of-segment acc_len (mean of last 10% trainer steps in each segment).
+Key metric: end-of-segment acc_len (mean of last 1000 reqs of each segment).
 This is more meaningful than per-segment mean: it captures "what the model knows
 AFTER training on this domain", not "what the model knew on average during it".
 
@@ -190,11 +190,18 @@ def parse_segment_step_ranges_ts(step_ts, segs):
     return ranges, segs[-1][2] - segs[0][1]
 
 
-def end_of_segment_metrics(acc_lens, seg_ranges, frac=0.10, step_ts=None, segs=None):
-    """Mean acc_len in the last 15% of segment time (skipping last 5% as
-    transition margin). When step_ts and segs are given, windowing is by time
-    inside [start_unix, end_unix]; otherwise by step index inside seg_ranges.
-    """
+def end_of_segment_metrics(acc_lens, seg_ranges, tail_reqs=1000,
+                           per_segment_reqs=24000, step_ts=None, segs=None):
+    """Mean acc_len in the LAST `tail_reqs` requests of each segment. Default
+    1000 reqs matches the W=1000 reqs window used in `live_al_round_progression_4round.py`
+    and `start_al_round_progression_4round.py` so all paper measurements share
+    a single end-of-segment tail definition.
+
+    `tail_reqs / per_segment_reqs` is converted to a fraction of segment-time
+    (when step_ts is available) or a fraction of segment-step-count (legacy
+    fallback). Both modes match because trainer step rate is approximately
+    constant within a segment (dispatch_batch_size fixed)."""
+    tail_frac = float(tail_reqs) / float(per_segment_reqs)
     ends = []
     for i, (s0, s1) in enumerate(seg_ranges):
         n = s1 - s0
@@ -204,17 +211,13 @@ def end_of_segment_metrics(acc_lens, seg_ranges, frac=0.10, step_ts=None, segs=N
         if step_ts is not None and segs is not None:
             t0, t1 = segs[i][1], segs[i][2]
             dt = max(t1 - t0, 1)
-            win_end_t = t1 - 0.05 * dt
-            win_start_t = win_end_t - 0.15 * dt
+            win_start_t = t1 - tail_frac * dt
             seg_ts = step_ts[s0:s1]
-            mask = (seg_ts >= win_start_t) & (seg_ts <= win_end_t)
+            mask = (seg_ts >= win_start_t) & (seg_ts <= t1)
             tail = acc_lens[s0:s1][mask]
         else:
-            margin = max(int(n * 0.05), 30)
-            win = max(int(n * 0.15), 100)
-            end = s1 - margin
-            start = max(s0, end - win)
-            tail = acc_lens[start:end]
+            win = max(int(n * tail_frac), 30)
+            tail = acc_lens[s1 - win:s1]
         if len(tail) == 0:
             tail = acc_lens[s0:s1]
         ends.append(float(tail.mean()))
@@ -230,12 +233,33 @@ def smooth(arr, window):
 # ================== FIGURES ==================
 
 
-def fig1_full_trajectory(steps, acc_lens, seg_ranges, fig_dir):
+def is_shuffled_run(backup_dir):
+    """Detect shuffled-mode run by directory name. In shuffled mode the
+    segment names (round1/math, etc.) are POSITIONAL labels — the actual
+    jsonl content at each segment is a uniform mix of all 5 domains
+    (built by tools/build_shuffled_segments.py). So domain shading is
+    misleading and must be replaced with neutral R1/R2 shading."""
+    name = backup_dir.name.lower()
+    return "shuffled" in name or "shuffle" in name
+
+
+def fig1_full_trajectory(steps, acc_lens, seg_ranges, fig_dir, shuffled=False):
     fig, ax = plt.subplots(figsize=(15, 5.5))
-    cmap = plt.cm.tab20
+    n_segs = len(seg_ranges)
+    half = n_segs // 2
     for i, (s0, s1) in enumerate(seg_ranges):
-        d = SEGMENTS[i].split("/")[1]
-        ax.axvspan(s0, s1, alpha=0.12 if i < 5 else 0.22, color=DOMAIN_COLORS[d])
+        if shuffled:
+            # Uniform neutral shading: light gray for R1, slightly darker
+            # for R2. NO per-domain colors (segments are positional only —
+            # each "round1/math" segment file actually contains uniform
+            # 5-domain mix; see build_shuffled_segments.py).
+            ax.axvspan(s0, s1,
+                       alpha=0.12 if i < half else 0.22,
+                       color="#9aa0a6")
+        else:
+            d = SEGMENTS[i].split("/")[1]
+            ax.axvspan(s0, s1, alpha=0.12 if i < half else 0.22,
+                       color=DOMAIN_COLORS[d])
     ax.plot(
         steps,
         acc_lens,
@@ -255,36 +279,54 @@ def fig1_full_trajectory(steps, acc_lens, seg_ranges, fig_dir):
     # Segment labels at top
     ymax = max(acc_lens.max() * 1.10, 4.2)
     for i, (s0, s1) in enumerate(seg_ranges):
+        if shuffled:
+            # Don't print misleading domain names — show segment-index labels
+            # so user knows these are positional (e.g., "seg0", "seg1", ...).
+            label_text = f"seg{i}"
+            label_color = "#1a73e8" if i >= half else "#5f6368"
+        else:
+            label_text = SEGMENTS[i].split("/")[-1]
+            label_color = "#1a73e8" if i >= half else "#5f6368"
         ax.text(
             (s0 + s1) / 2,
             ymax * 0.98,
-            SEGMENTS[i].split("/")[-1],
+            label_text,
             ha="center",
             va="top",
             fontsize=9,
             alpha=0.85,
-            fontweight="bold" if i >= 5 else "normal",
-            color="#1a73e8" if i >= 5 else "#5f6368",
+            fontweight="bold" if i >= half else "normal",
+            color=label_color,
         )
         if i > 0:
             ax.axvline(s0, color="black", linestyle=":", alpha=0.30, linewidth=0.7)
-    # Round1 / Round2 dividers
-    r2_start = seg_ranges[5][0]
-    ax.axvline(r2_start, color="#1a73e8", linestyle="-", alpha=0.40, linewidth=1.5)
-    ax.text(
-        r2_start,
-        ymax * 0.05,
-        "  Round 2 begins",
-        color="#1a73e8",
-        fontsize=11,
-        fontweight="bold",
-        va="bottom",
-    )
+    # Round1 / Round2 divider — meaningful in BOTH modes (sequential = round1
+    # uses round1/* prompts then round2 uses round2/* prompts; shuffled = R1
+    # is first 120K of shuffled stream then R2 is next 120K, both same
+    # uniform mix but disjoint slices, no prompt repeat — see B1 audit).
+    if n_segs >= half + 1:
+        r2_start = seg_ranges[half][0]
+        ax.axvline(r2_start, color="#1a73e8", linestyle="-",
+                   alpha=0.40, linewidth=1.5)
+        if shuffled:
+            r2_label = "  Round 2 begins\n  (next 120K of shuffled stream)"
+        else:
+            r2_label = "  Round 2 begins\n  (revisit each domain)"
+        ax.text(r2_start, ymax * 0.05, r2_label,
+                color="#1a73e8", fontsize=10, fontweight="bold", va="bottom")
     ax.set_xlabel("Trainer step")
     ax.set_ylabel("acc_len")
-    ax.set_title(
-        "Phase 3: acc_len Trajectory Across 10 Sequential Segments (240K Requests)"
-    )
+    if shuffled:
+        ax.set_title(
+            f"acc_len Trajectory — shuffled mode  ({n_segs} positional segments × 24K reqs)\n"
+            f"Each 'segment' jsonl contains a uniform 5-domain mix; "
+            f"R1 = first 120K of shuffle, R2 = next 120K (disjoint, no prompt repeat)"
+        )
+    else:
+        ax.set_title(
+            f"acc_len Trajectory Across {n_segs} Sequential Segments "
+            f"({n_segs * 24}K Requests)"
+        )
     ax.legend(loc="lower right")
     ax.set_ylim(0, ymax)
     # Clip x-axis to the last actually-segmented step (TSV may have extra
@@ -295,10 +337,11 @@ def fig1_full_trajectory(steps, acc_lens, seg_ranges, fig_dir):
     plt.close()
 
 
-def fig2_per_segment_box(acc_lens, seg_ranges, fig_dir):
+def fig2_per_segment_box(acc_lens, seg_ranges, fig_dir, shuffled=False):
     seg_data = [acc_lens[s0:s1] for s0, s1 in seg_ranges]
+    n_segs = len(seg_ranges)
+    half = n_segs // 2
     fig, ax = plt.subplots(figsize=(13, 5.5))
-    cmap = plt.cm.tab20
     bp = ax.boxplot(
         seg_data,
         showfliers=False,
@@ -309,16 +352,24 @@ def fig2_per_segment_box(acc_lens, seg_ranges, fig_dir):
         whiskerprops=dict(linewidth=1),
         capprops=dict(linewidth=1),
     )
-    for patch, i in zip(bp["boxes"], range(10)):
-        d = SEGMENTS[i].split("/")[1]
-        patch.set_facecolor(DOMAIN_COLORS[d])
-        patch.set_alpha(0.45 if i < 5 else 0.75)
-    labels = [s.replace("/", "\n") for s in SEGMENTS]
+    for patch, i in zip(bp["boxes"], range(n_segs)):
+        if shuffled:
+            # Neutral gray boxes — segs are positional, not per-domain.
+            patch.set_facecolor("#9aa0a6")
+            patch.set_alpha(0.40 if i < half else 0.65)
+        else:
+            d = SEGMENTS[i].split("/")[1]
+            patch.set_facecolor(DOMAIN_COLORS[d])
+            patch.set_alpha(0.45 if i < half else 0.75)
+    if shuffled:
+        labels = [f"seg{i}\n(R{1 if i < half else 2})" for i in range(n_segs)]
+    else:
+        labels = [s.replace("/", "\n") for s in SEGMENTS[:n_segs]]
     ax.set_xticklabels(labels, fontsize=10)
     # Round dividers
-    ax.axvline(5.5, color="#1a73e8", linestyle="-", alpha=0.40, linewidth=1.5)
+    ax.axvline(half + 0.5, color="#1a73e8", linestyle="-", alpha=0.40, linewidth=1.5)
     ax.text(
-        5.5,
+        half + 0.5,
         ax.get_ylim()[1] * 0.95,
         "  ← Round 1 | Round 2 →",
         color="#1a73e8",
@@ -326,14 +377,8 @@ def fig2_per_segment_box(acc_lens, seg_ranges, fig_dir):
         fontweight="bold",
         ha="center",
     )
-    ax.axhline(
-        y=1.0,
-        color="#c0392b",
-        linestyle="--",
-        alpha=0.6,
-        linewidth=1,
-        label="random init baseline (acc_len=1.0)",
-    )
+    # NOTE: raw AL scale; random init AL ≈ 0 collapses onto axis bottom,
+    # no separate baseline line drawn.
     ax.set_ylabel("acc_len")
     ax.set_title("Per-Segment acc_len Distribution: Domain Shifts Cause High Variance")
     ax.legend(loc="upper left")
@@ -383,9 +428,25 @@ def fig3_forgetting_comparison(end_al, fig_dir):
             fontweight="bold",
         )
     ax_bar.set_xticks(x)
-    ax_bar.set_xticklabels(DOMAINS, fontsize=11)
-    ax_bar.set_ylabel("End-of-segment acc_len (last 10% of steps)")
-    ax_bar.set_title("Catastrophic Forgetting: End-of-Segment acc_len, R1 vs R2")
+    # SEGMENTS at index i is "round1/X" / "round2/X". For shuffled mode the
+    # X is just a positional name (uniform mix per file), so don't claim
+    # per-domain meaning.
+    seg_names = [SEGMENTS[i].split("/")[-1] for i in range(5)]
+    looks_shuffled = (
+        Path(fig_dir).name.lower().find("shuffled") >= 0
+        or Path(fig_dir).name.lower().find("shuffle") >= 0
+    )
+    if looks_shuffled:
+        ax_bar.set_xticklabels([f"seg{i}\nseg{i+5}" for i in range(5)], fontsize=10)
+        ax_bar.set_xlabel("paired segment indices (R1 seg vs R2 seg at same position)")
+    else:
+        ax_bar.set_xticklabels(seg_names, fontsize=11)
+    ax_bar.set_ylabel("End-of-segment acc_len (last 1000 reqs)")
+    if looks_shuffled:
+        ax_bar.set_title("Same-position segment R1 vs R2  (shuffled mode: no domain meaning;\n"
+                         "per-segment R2 should ≥ R1 because same uniform mix + more training)")
+    else:
+        ax_bar.set_title("Catastrophic Forgetting: End-of-Segment acc_len, R1 vs R2")
     ax_bar.legend(loc="upper right")
     ax_bar.set_ylim(0, max(r1.max(), r2.max()) * 1.20)
     # Right: delta bars
@@ -534,7 +595,7 @@ def write_summary(steps, acc_lens, seg_ranges, end_al, total_seconds, fig_dir):
         f.write(f"Wall time: {total_seconds/3600:.2f}h\n")
         f.write(f"Final 1000 steps mean acc_len: {acc_lens[-1000:].mean():.3f}\n")
         f.write(f"Peak smoothed acc_len: {smooth(acc_lens, 500).max():.3f}\n\n")
-        f.write("Per-segment END acc_len (mean of last 10% steps):\n")
+        f.write("Per-segment END acc_len (mean of last 1000 reqs):\n")
         for seg, e in zip(SEGMENTS, end_al):
             f.write(f"  {seg:25s}: {e:.3f}\n")
         f.write("\nForgetting analysis (R2 - R1 same-domain end-of-segment AL):\n")
@@ -561,12 +622,31 @@ def main():
     fig_dir = Path("experiments/Aurora-demo1/figures") / run_tag
     fig_dir.mkdir(exist_ok=True)
 
+    shuffled_mode = is_shuffled_run(backup_dir)
+    if shuffled_mode:
+        print(f"Detected shuffled-mode run — segment names are positional only "
+              f"(actual jsonl content is uniform 5-domain mix per "
+              f"build_shuffled_segments.py)")
+
     steps, accs, acc_lens, step_ts = parse_acc_len(backup_dir / "acc_len_per_step.tsv")
     segs = load_segments(backup_dir / "traffic_timeline.csv")
+    # PER_SEGMENT from run_meta drives "last 1000 reqs" window — must match
+    # build_traffic_segments default (24K) unless run overrode PER_SEGMENT.
+    per_seg = 24000
+    meta_p = backup_dir / "run_meta.json"
+    if meta_p.exists():
+        try:
+            import json as _json
+            with open(meta_p) as f:
+                _m = _json.load(f)
+            per_seg = int(_m.get("per_segment", per_seg))
+        except Exception:
+            pass
     if step_ts is not None:
         seg_ranges, total_seconds = parse_segment_step_ranges_ts(step_ts, segs)
         end_al = end_of_segment_metrics(
-            acc_lens, seg_ranges, step_ts=step_ts, segs=segs
+            acc_lens, seg_ranges, tail_reqs=1000, per_segment_reqs=per_seg,
+            step_ts=step_ts, segs=segs
         )
         print(f"Timing: per-step timestamps from TSV (exact mapping)")
     else:
@@ -576,21 +656,27 @@ def main():
             file=sys.stderr,
         )
         seg_ranges, total_seconds = parse_segment_step_ranges_legacy(segs, steps[-1])
-        end_al = end_of_segment_metrics(acc_lens, seg_ranges)
+        end_al = end_of_segment_metrics(acc_lens, seg_ranges,
+                                        tail_reqs=1000, per_segment_reqs=per_seg)
     print(f"Total: {steps[-1]} steps, {total_seconds}s. Segment step ranges:")
     for seg, (s0, s1), e in zip(SEGMENTS, seg_ranges, end_al):
         print(f"  {seg:25s}: steps [{s0:>6d}, {s1:>6d})  end_AL={e:.3f}")
 
-    fig1_full_trajectory(steps, acc_lens, seg_ranges, fig_dir)
+    fig1_full_trajectory(steps, acc_lens, seg_ranges, fig_dir, shuffled=shuffled_mode)
     print(f"  -> 01_acc_len_full_trajectory.png")
-    fig2_per_segment_box(acc_lens, seg_ranges, fig_dir)
+    fig2_per_segment_box(acc_lens, seg_ranges, fig_dir, shuffled=shuffled_mode)
     print(f"  -> 02_per_segment_distribution.png")
     fig3_forgetting_comparison(end_al, fig_dir)
     print(f"  -> 03_forgetting_R1_vs_R2.png  ← KEY FIGURE")
     fig4_segment_durations(backup_dir / "traffic_timeline.csv", fig_dir)
     print(f"  -> 04_segment_durations.png")
-    fig5_recovery_dynamics(steps, acc_lens, seg_ranges, fig_dir)
-    print(f"  -> 05_round2_recovery_dynamics.png")
+    if shuffled_mode:
+        # fig5 depicts per-domain re-entry recovery dynamics — meaningless
+        # in shuffled mode (no domain re-entry, just continued shuffled stream).
+        print(f"  -> 05_round2_recovery_dynamics.png  [SKIPPED for shuffled mode]")
+    else:
+        fig5_recovery_dynamics(steps, acc_lens, seg_ranges, fig_dir)
+        print(f"  -> 05_round2_recovery_dynamics.png")
 
     write_summary(steps, acc_lens, seg_ranges, end_al, total_seconds, fig_dir)
 

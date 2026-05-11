@@ -1,0 +1,7 @@
+domain,B1_seq_R2,B2_frozen_mix,MoS_Oracle,MoS_minus_B1,MoS_minus_B2
+math,3.4810,,4.0394,+0.5584,
+code,2.2283,,2.7113,+0.4830,
+commonsense,2.3705,,2.8136,+0.4431,
+finance,1.9240,,2.2879,+0.3639,
+chat,1.8773,,2.2732,+0.3959,
+OVERALL,2.3762,nan,2.8251,+0.4489,+nan
