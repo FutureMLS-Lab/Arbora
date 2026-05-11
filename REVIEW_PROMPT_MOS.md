@@ -133,7 +133,7 @@ specifically grep Outline + README for hardcoded values 1.547 / 2.217 / 1.825
 ssh gpupcy2 'cd /data/home/chuyi2024/rw/speculative-decoding/SpecForge && conda run -n specforge python -c "
 import csv, json
 # Inspect first 3 rows of each
-for f in [\"experiments/Aurora-demo1/results/static_refs.csv\",
+for f in [\"experiments/Aurora-demo1/results/static_refs/static_refs.csv\",
           \"experiments/Aurora-demo1/results/frozen_eval_trajectory_phase6_codetwice.csv\"]:
     print(f, \"head:\")
     for r in list(csv.DictReader(open(f)))[:3]:

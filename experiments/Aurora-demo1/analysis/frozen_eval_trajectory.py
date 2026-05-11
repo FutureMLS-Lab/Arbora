@@ -96,13 +96,13 @@ def main() -> int:
     ap.add_argument(
         "--subtract-bonus",
         type=float,
-        default=1.0,
-        help="Subtract this from raw AL_mean values to convert SGLang's "
-        "accept_length (floor=1, includes the always-accepted target "
-        "verify token = 'bonus token') to trainer-log convention "
-        "(floor=0, no bonus). Default 1.0 — matches the trainer-log AL "
-        "used by all other figures (al_segment_bins, live_al_round_drops, "
-        "anchor_isolation_comparison). Pass 0.0 to keep raw SGLang values.",
+        default=0.0,  # was 1.0 — see audit note below
+        help="Subtract this from raw AL_mean. Default 0.0 (audit 2026-05-11, "
+        "REVIEW_REPORT_MOS.md B1 + REVIEW_REPORT_MOS_V2.md): empirical "
+        "cross-check on phase6_codetwice math shows raw SGLang "
+        "accept_length (3.075) ≈ trainer simulated_acc_len (3.042) in this "
+        "codebase, so subtracting 1.0 over-corrects by ~1.0. Old default "
+        "1.0 deprecated; raw SGLang AL goes through as-is.",
     )
     args = ap.parse_args()
 

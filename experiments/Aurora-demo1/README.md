@@ -41,7 +41,7 @@ submission（投稿目标 2026-05-02 确认）。
 | **Phase 8 MoS specialist data 重采样** | ✅ 5/10 | `tools/build_specialist_data.py`：HF source seed=42 shuffle [50K:74K] 切片，与 §4.2 240K bench 不重叠。chat 23997 / code 24000 / cs 24000 / **finance 18712** (HF source 上限) / math 24000 = total 114709 reqs |
 | Phase 8 MoS response generation (specialists + b2_mix) | 🏃 RUNNING | jobs **94123** (specialists, 5×24K，gpuh2002，5/10 03:36 启动) + **94125** (b2_mix 115K，PENDING) |
 | Phase 8 MoS specialist + B2 training (SpecForge offline) | ✅ 5/11 | 5 specialist (~25min/each) + b2_mix (78min) 全 epoch_2_step_*/{config,safetensors} 落盘，verify_specialist_training.py 6/6 OK |
-| Phase 8 MoS-Oracle bench (94640) | ✅ 5/11 19:47 | 20 cells, **preliminary OVERALL mean AL = 1.825** (math 3.04 / code 1.71 / cs 1.81 / fin 1.29 / chat 1.27)。VS B1 §4.2 R2 live-AL 2.38 低 0.55——**uniform −0.5 gap 在所有 5 domain 都出现，触发独立 audit**（详见 REVIEW_PROMPT_MOS.md） |
+| Phase 8 MoS-Oracle bench (94640) | ✅ 5/11 19:47 | 20 cells, **OVERALL mean AL = 2.83** (math 4.04 / code 2.71 / cs 2.81 / fin 2.29 / chat 2.27, **raw SGLang scale**)。VS B1 §4.2 R2 live-AL 2.38 高 **+0.45 on 5/5 domains** (+0.37 to +0.56 each)。Independent audit + V2 audit 确认这是真实 mitigation 信号，aggregate.csv 里的低值是 `-1.0` over-correction（已在 plot + Outline 修正，详 `REVIEW_REPORT_MOS.md` + `REVIEW_REPORT_MOS_V2.md`） |
 | Phase 8 B2 frozen-pretrained-on-all bench (94641) | 🏃 RUNNING | 20 cells × 3 wave，ETA ~17-20:00 5/12 |
 | Phase 8 finalize (94781) | ⏸ Dependency afterany:94640:94641 | 自动 aggregate + plot 当 b2 完成 |
 
@@ -483,29 +483,42 @@ phase4/5 figures 已存档不再继续。
 
 ---
 
-## 7. AL 两种定义的差一（必读）
+## 7. AL Convention（post-audit 2026-05-11 已修正）
 
-trainer log 里的 `acc_len`（Aurora 源码 `simulated_acc_len`）和 SGLang 推理报的
-`accept_length` 是**两个不同的 metric**：
+> 历史背景：曾按 EAGLE-3 论文的理论关系 `SGLang_AL = trainer_AL + 1`（bonus
+> token formula）默认在 `frozen_eval_trajectory.py` / `forgetting_metrics*.py`
+> / `aggregate_mos_bench.py` 中减 1.0 把 SGLang 转回 "trainer floor=0"。
+> 2026-05-11 audit 经实测发现：本项目的 SGLang fork 里两者 *已* 同 scale，
+> `−1.0` 是 over-correction by ~1.0。
 
-| 来源 | 公式 | 范围 | floor |
-|---|---|---|---|
-| **trainer log** (`results/<run>/acc_len_per_step.tsv`) | `Σ_{k=1..K} Π_{i=0..k-1} avg_acces[i]`，**不含 +1 bonus** | [0, K] | **0** |
-| **SGLang 推理** (`spec_accept_length` in sglang.log) | 每步实际 cumprod 连续命中数 + 1 bonus token | [1, K+1] | **1** |
+### 实测证据（phase6_codetwice math，同 draft）
 
-K=5 → trainer [0, 5]，SGLang [1, 6]。
+| 来源 | 数值 |
+|---|---:|
+| Live trainer `simulated_acc_len`（`al_segment_bins.csv` math seg0 last 50% bins） | **3.042** |
+| 同 draft frozen SGLang `accept_length` raw（math iter_17501 eval rep1 JSON） | **3.075** |
 
-**实际影响**：
-- trainer-log AL 在 domain 切换刚发生时**会跌到 < 1**（甚至 < 0.5）—— 不是 bug，是
-  draft 用旧 domain 风格预测、新 domain pos 0 命中率很低、cumprod 在 pos 0 接近
-  0、整个 sum 也就 ~0.x。**和 +1 bonus 无关，trainer log 没这个 +1**
-- `plot_AL_vs_requests.py:391-392` 的 `axhline(y=1.0)` 是硬编码常数，trainer 视角下
-  位置画错（应当 y=0）。当前选 1.0 是想跟 SGLang inference floor 对齐
-- **trainer-log acc_len + 1 ≈ SGLang inference acc_len**（独立性假设下）。所以
-  trainer 报 3.07 对应 SGLang 推理 ~4.07，跟 EAGLE-3 paper 报 ~4.0 一致
+→ 两者 essentially equal (diff 0.033)。`−1.0` 会把 SGLang 压低 ~1.0 → over-correction。
 
-frozen-eval `analysis/frozen_eval_trajectory.py` 默认 `--subtract-bonus 1.0` 自动转成
-trainer 约定。**所有 paper figures 统一 trainer 约定 floor=0**。
+### 当前 convention（已修复）
+
+| 来源 | Where to read | Convention |
+|---|---|---|
+| Aurora trainer log (`acc_len_per_step.tsv`) → `al_segment_bins.csv` | live-AL 表 §4.2-§4.5 / §4.6 / §7.3 | **raw**，已是 paper "floor=0" scale |
+| SGLang bench JSON `accept_length` | `*_results_*.jsonl` 原始 | **raw**，跟 trainer log 同 scale（empirically verified） |
+| `ingest_event_log.py` → `frozen_eval_trajectory_*.csv` `AL_mean` 列 | frozen-eval 表 §4.4 / §4.5 / §5.2 / §5.3 | **raw**，无减法 |
+| `aggregate_static_refs.py` → `static_refs/static_refs.csv` `AL_mean` 列 | static refs Phase 1 | **raw**，无减法 |
+| `aggregate_mos_bench.py` → `mos_bench_*/aggregate.csv` `mean_AL` 列 | MoS-Oracle §6.2 | **raw − 1.0**（脚本 unchanged for 确定性 reruns；下游 +1.0 还原） |
+| `plot_mos_comparison.py:read_aggregate` | comparison_3way.png + §6.2 表 | 读 aggregate.csv 后 **+1.0** 还原 → raw scale |
+| `frozen_eval_trajectory.py` (script default) | 出图 + 衍生 csv | `--subtract-bonus` default **0.0**（was 1.0；audit 2026-05-11 改） |
+| `forgetting_metrics.py` / `forgetting_metrics_4round.py` | metric 报告 | default **0.0**（was 1.0；audit 同时改） |
+
+**所有 paper figures + Outline / README 表都按 raw SGLang ≈ trainer floor=0 同 scale 报数**。
+
+### Note on `plot_AL_vs_requests.py:391-392` `axhline(y=1.0)`
+
+历史 hardcoded baseline 红线；表示意义是 "random init 之上的 chance accept_length"。
+跟 floor convention 无关，**保留不变**。
 
 ---
 
@@ -659,15 +672,17 @@ Qwen replay 246K reqs ≈ Phase 6 sequential 9.58h × 1.025 = **~10h on Qwen**�
 #### §10.4.2 Codetwice — frozen-eval AL (cleanly recovered from §10.5 bug 6)
 
 > Source: `figures/phase7_llama_codetwice_seed42/frozen_eval_trajectory.csv` (86424 clean re-run)
+>
+> 数字 = raw SGLang accept_length（**已 +1.0 修正**，详 §12.4 audit note）：
 
 | seg | domain | Qwen Phase 6 code AL | Llama Phase 7 code AL | Δ Llama-Qwen |
 |---|---|---:|---:|---:|
-| 0 | round1/math | 0.66 | 0.37 | -0.30 |
-| 1 | round1/code (1st) | 1.43 | **1.79** | +0.36 |
-| 2 | round1/code (2nd) | 1.55 | **2.01** | +0.46 |
-| 3 | round1/cs | 1.36 | 1.63 | +0.27 |
-| 4 | round1/finance | 1.43 | 1.85 | +0.42 |
-| 5 | round1/chat | 1.40 | 1.75 | +0.35 |
+| 0 | round1/math | 1.66 | 1.37 | -0.30 |
+| 1 | round1/code (1st) | 2.43 | **2.79** | +0.36 |
+| 2 | round1/code (2nd) | 2.55 | **3.01** | +0.46 |
+| 3 | round1/cs | 2.36 | 2.63 | +0.27 |
+| 4 | round1/finance | 2.43 | 2.85 | +0.42 |
+| 5 | round1/chat | 2.40 | 2.75 | +0.35 |
 
 - Llama code anchor peak +0.46，段间衰减 (seg 2→3) Llama drop 0.38 vs Qwen 0.19 = 2×
 

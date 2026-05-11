@@ -85,9 +85,11 @@ routing*，对 production pipeline 是非侵入式部署。
 ### 2.1 EAGLE3 + Aurora online training
 
 - **EAGLE3** (Li et al. 2024)：target 模型每步生成 K 个 draft token，由 tree
-  attention 一次性 verify，accept 长度 K′ ∈ [0, K]。trainer 端报 floor=0（不含
-  bonus），SGLang 端报 floor=1（含 always-accepted target token）。本文统一
-  用 floor=0。
+  attention 一次性 verify，accept 长度 K′ ∈ [0, K]。**注**：本仓库 SGLang fork 的
+  `accept_length` 经实测（phase6_codetwice 同 draft：trainer 3.042 ≈ SGLang
+  3.075）跟 trainer 的 `simulated_acc_len` 同 scale，无需 `−1.0` 转换。
+  详 `REVIEW_REPORT_MOS.md` B1 / `REVIEW_REPORT_MOS_V2.md`。本文统一报 raw
+  scale。
 - **Aurora online training**：trainer 与 SGLang server 通过 HTTP callback 解耦——
   SGLang 把 accept/reject + logits 推回 trainer，trainer 用一阶梯度更新 draft，
   每 N 步 dump 一个 ckpt。SGLang 不重启，draft 通过共享 weight 持续生效。
@@ -119,7 +121,7 @@ deterministic shuffle 后切成 round1 / round2 各 5 × 24K。所有训练实�
 | Metric | 来源 | 范围 | 用途 |
 |---|---|---|---|
 | **Live AL** | trainer per-step log (`acc_len_per_step.tsv`)，floor=0 | [0, 5] | 训练时实时观测；只在训练 prompts 上测；含 batch noise |
-| **Frozen-eval AL** | snapshot bench wave 在 5 个 unseen 200-400 prompt set 上跑，SGLang floor=1 减 bonus 后 = floor=0 | [0, 5] | 真实 capability 测度；unseen prompts；论文主依赖 |
+| **Frozen-eval AL** | snapshot bench wave 在 5 个 unseen 200-400 prompt set 上跑，**raw SGLang accept_length（已 verified 跟 trainer log 同 scale）** | [0, 5+] | 真实 capability 测度；unseen prompts；论文主依赖 |
 
 **测量窗口**：所有 "end-of-segment" / "start-of-segment" AL 数字都用每段
 **最后 / 最前 1% （pct_1 bin，约 240 reqs at PER_SEG=24K）** 取均值，与 §4.5 的 pct_1 binning
@@ -497,16 +499,19 @@ acceptance 能力的比例"——这才是跨 target 真正可比的指标。
 
 ### 5.2 Codetwice (frozen-eval)
 
+数字 = raw SGLang accept_length（**已修正 +1.0**，详 §6.2 convention 说明；
+delta 列不变因 +1.0 在两端抵消）：
+
 | seg | 在训 | Qwen code AL | Llama code AL | Δ |
 |---|---|---:|---:|---:|
-| 0 | math | 0.66 | 0.37 | −0.30 |
-| 1 | code¹ | 1.43 | **1.79** | +0.36 |
-| 2 | code² | 1.55 | **2.01** | +0.46 |
-| 3 | cs | 1.36 | 1.63 | +0.27 |
-| 4 | finance | 1.43 | 1.85 | +0.42 |
-| 5 | chat | 1.40 | 1.75 | +0.35 |
+| 0 | math | 1.66 | 1.37 | −0.30 |
+| 1 | code¹ | 2.43 | **2.79** | +0.36 |
+| 2 | code² | 2.55 | **3.01** | +0.46 |
+| 3 | cs | 2.36 | 2.63 | +0.27 |
+| 4 | finance | 2.43 | 2.85 | +0.42 |
+| 5 | chat | 2.40 | 2.75 | +0.35 |
 
-- Llama code anchor peak (seg 2) 2.01 vs Qwen 1.55 (+0.46)。
+- Llama code anchor peak (seg 2) 3.01 vs Qwen 2.55 (+0.46)。
 - 段间衰减幅度 Llama 大 2× Qwen：seg 2→3 Llama drop 0.38 vs Qwen 0.19。
 - *"大模型记得多但忘得也多"* 在两个 target 上 reproduce。
 
@@ -987,10 +992,10 @@ Fig 36 把这三个 variant 的小 drop（左 panel，y 轴 0–0.04）和 4roun
 **RQ1 (existence)** — domain-shift forgetting 真实存在。
 - Live-AL 跨域切换跌幅 0.4-2.5；同域 back-to-back 跌幅 −0.02（in noise）；**量级
   差 ≥ 20×**（§4.4 + §4.6）。
-- Frozen-eval 上 cs/fin/chat 训练期间 code AL 从 1.547 跌到 1.364（drop 0.18）
+- Frozen-eval 上 cs/fin/chat 训练期间 code AL 从 2.547 跌到 2.364（drop 0.18）
   → unseen prompt 上 forgetting 真存在（§4.4）。
-- Forgetting 是 **partial 不是 catastrophic**：codetwice code retain 90%、math
-  retain 93%（§4.4）。
+- Forgetting 是 **partial 不是 catastrophic**：codetwice code retain 94%、math
+  retain 95%（§4.4，按 raw scale 重算 retention 比例）。
 
 **RQ2 (quantification)** — 三个 metric × 四种 traffic shape：
 - **Live-AL re-entry drop**（pct_1 binning，drop = next − prev）：codetwice
@@ -999,7 +1004,7 @@ Fig 36 把这三个 variant 的小 drop（左 panel，y 轴 0–0.04）和 4roun
 - **Saturating start-AL curve**（4round code anchor，W=1000）：0.94 → 1.73 →
   2.01 → 2.19，increments halving，预测 plateau ~2.4。
 - **Frozen-eval cross-domain matrix**：5×5 矩阵 + 时间维度 ckpt × eval；code 段
-  末 1.480 → 1.715 → 1.803 → 1.839，4 轮累积 +0.359。
+  末 2.480 → 2.715 → 2.803 → 2.839，4 轮累积 +0.359。
 
 **RQ3 (mitigation)** — **Mix of Speculators (MoS)**：N 个 frozen specialist
 drafts + 一个轻量 router，在 inference time 解决 forgetting，不修改 traffic
@@ -1034,8 +1039,9 @@ drop = next − prev（drop < 0 = forgot）。
 
 ## Appendix A: Figure Index
 
-按论文章节顺序。AL 数值统一 trainer 约定 floor=0；frozen-eval SGLang 原始
-floor=1 已在 `analysis/frozen_eval_trajectory.py` 自动 −1.0 转 floor=0。
+按论文章节顺序。AL 数值统一 **raw SGLang accept_length scale**（empirically ≈
+trainer log floor=0；详 §1.4 / `REVIEW_REPORT_MOS.md`）。`frozen_eval_trajectory.py`
+default `--subtract-bonus` 现为 **0.0**（was 1.0；2026-05-11 audit fix）。
 
 | Fig | 章节 | 路径 | 内容 |
 |---|---|---|---|
@@ -1074,6 +1080,7 @@ floor=1 已在 `analysis/frozen_eval_trajectory.py` 自动 −1.0 转 floor=0。
 | **35a** | **§7.2** | **`figures/throughput_analysis/tok_s_trajectory_phase6_codetwice_seed42.png`** | **codetwice 解码吞吐 trajectory** |
 | **35b** | **§7.2** | **`figures/throughput_analysis/tok_s_trajectory_phase6_4round_codereuse_seed42.png`** | **4round 解码吞吐 trajectory** |
 | **36** | **§7.3** | **`figures/engineering_ablation/3way_drop_comparison.png`** | **3-way 工程消融 (A control / B accumulate=8 / C wd=0.01)** |
+| **37** | **§6.2** | **`figures/mos_bench/comparison_3way.png`** | **MoS-Oracle vs B1 / B2 on §4.2 240K (preliminary; B2 pending)** |
 
 **Tables (paper 必入)**：
 

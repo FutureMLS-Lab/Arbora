@@ -80,9 +80,11 @@ def main() -> int:
     ap.add_argument(
         "--subtract-bonus",
         type=float,
-        default=1.0,
-        help="Subtract this from raw SGLang AL_mean to convert floor=1 → "
-        "trainer-convention floor=0 (default 1.0; pass 0 for already-converted CSVs)",
+        default=0.0,  # was 1.0 — see audit note
+        help="Subtract this from raw SGLang AL_mean. Default 0.0 (audit "
+        "2026-05-11): empirical cross-check shows raw SGLang accept_length ≈ "
+        "trainer simulated_acc_len in this codebase, so no subtraction needed. "
+        "Pass 1.0 to restore old (incorrect) behavior.",
     )
     ap.add_argument(
         "--domains",
