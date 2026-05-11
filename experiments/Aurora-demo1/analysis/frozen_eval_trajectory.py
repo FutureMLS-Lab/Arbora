@@ -96,13 +96,9 @@ def main() -> int:
     ap.add_argument(
         "--subtract-bonus",
         type=float,
-        default=0.0,  # was 1.0 — see audit note below
-        help="Subtract this from raw AL_mean. Default 0.0 (audit 2026-05-11, "
-        "REVIEW_REPORT_MOS.md B1 + REVIEW_REPORT_MOS_V2.md): empirical "
-        "cross-check on phase6_codetwice math shows raw SGLang "
-        "accept_length (3.075) ≈ trainer simulated_acc_len (3.042) in this "
-        "codebase, so subtracting 1.0 over-corrects by ~1.0. Old default "
-        "1.0 deprecated; raw SGLang AL goes through as-is.",
+        default=0.0,
+        help="Subtract this from raw AL_mean. Default 0.0 (raw SGLang scale, "
+        "see Outline §1.4 / README §7). Available for legacy/manual subtract.",
     )
     args = ap.parse_args()
 

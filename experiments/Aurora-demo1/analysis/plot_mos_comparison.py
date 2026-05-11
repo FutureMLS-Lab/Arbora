@@ -30,15 +30,8 @@ DOMAINS = ("math", "code", "commonsense", "finance", "chat")
 def read_aggregate(path: Path) -> dict[str, float]:
     """Return per-domain mean AL averaged across round x rep cells.
 
-    KNOWN OFFSET (audit 2026-05-11, REVIEW_REPORT_MOS.md B1):
-    aggregate_mos_bench.py over-subtracts 1.0 from raw SGLang accept_length
-    under the assumption "SGLang floor=1 → trainer floor=0". Empirical check
-    on phase6_codetwice (live trainer 3.042 ≈ same draft SGLang raw 3.075)
-    shows the codebase's SGLang AL is already on the same scale as the
-    trainer's simulated_acc_len, so the −1.0 in aggregate.csv is a
-    ~1.0 over-correction. Restore the correct scale here by **+1.0**.
-    The on-disk aggregator stays untouched (so reruns of finalize_mos_bench.sh
-    behave deterministically), this analysis layer re-aligns the metric.
+    aggregate_mos_bench.py writes raw SGLang accept_length (same scale as
+    trainer simulated_acc_len in this codebase; see Outline §1.4).
     """
     if not path.exists():
         return {}
@@ -51,7 +44,7 @@ def read_aggregate(path: Path) -> dict[str, float]:
             continue
         if al != al:  # NaN
             continue
-        by_domain.setdefault(r["domain"], []).append(al + 1.0)  # restore raw SGLang scale
+        by_domain.setdefault(r["domain"], []).append(al)
     return {d: mean(by_domain[d]) for d in DOMAINS if d in by_domain}
 
 

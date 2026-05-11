@@ -16,10 +16,9 @@ Schema (top level dict, with bench_name as the metrics key):
       ]
     }
 
-Subtracts 1.0 from accept_length to align with trainer floor=0 convention
-used elsewhere in the paper.
-
-Output: <results-root>/aggregate.csv  (one row per cell)
+Output: <results-root>/aggregate.csv  (one row per cell, raw SGLang
+        accept_length — same scale as trainer simulated_acc_len in this
+        codebase; see Outline §1.4 / README §7 for empirical cross-check).
         + console summary (per-domain mean AL + 240K weighted overall mean).
 """
 
@@ -46,14 +45,12 @@ def find_results_jsonl(cell_dir: Path) -> Path | None:
 
 
 def parse_results_jsonl(path: Path) -> tuple[float, float, int]:
-    """Return (mean_AL_floor0, mean_tok_per_s, num_samples) from
+    """Return (mean_AL, mean_tok_per_s, num_samples) from
     <name>_results_<timestamp>.jsonl. The JSON is a single dict (not jsonl);
     despite the .jsonl extension, bench_eagle3 dumps it via json.dump.
 
-    Subtracts 1.0 from accept_length to align with trainer floor=0 convention
-    used elsewhere in the paper. Audit 2026-05-11 (REVIEW_REPORT_MOS.md M1):
-    convention is correct; gap MoS-vs-B1 is framing + undertraining, not a
-    floor mismatch bug.
+    Returns raw SGLang accept_length (same scale as trainer simulated_acc_len
+    in this codebase; see Outline §1.4 / README §7).
     """
     text = path.read_text()
     data = json.loads(text)
@@ -76,8 +73,8 @@ def parse_results_jsonl(path: Path) -> tuple[float, float, int]:
                     tps.append(float(t))
     if not accept_lens:
         return float("nan"), float("nan"), num_samples
-    al0 = mean(accept_lens) - 1.0  # SGLang floor=1 → trainer floor=0
-    return al0, (mean(tps) if tps else float("nan")), num_samples
+    al = mean(accept_lens)  # raw SGLang accept_length — see Outline §1.4 / README §7
+    return al, (mean(tps) if tps else float("nan")), num_samples
 
 
 def main() -> int:

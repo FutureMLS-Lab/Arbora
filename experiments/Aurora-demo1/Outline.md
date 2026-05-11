@@ -87,9 +87,8 @@ routing*，对 production pipeline 是非侵入式部署。
 - **EAGLE3** (Li et al. 2024)：target 模型每步生成 K 个 draft token，由 tree
   attention 一次性 verify，accept 长度 K′ ∈ [0, K]。**注**：本仓库 SGLang fork 的
   `accept_length` 经实测（phase6_codetwice 同 draft：trainer 3.042 ≈ SGLang
-  3.075）跟 trainer 的 `simulated_acc_len` 同 scale，无需 `−1.0` 转换。
-  详 `REVIEW_REPORT_MOS.md` B1 / `REVIEW_REPORT_MOS_V2.md`。本文统一报 raw
-  scale。
+  3.075）跟 trainer 的 `simulated_acc_len` 同 scale，无需任何 floor 转换。
+  本文所有 AL 数字（live trainer + SGLang bench）统一报 raw scale。
 - **Aurora online training**：trainer 与 SGLang server 通过 HTTP callback 解耦——
   SGLang 把 accept/reject + logits 推回 trainer，trainer 用一阶梯度更新 draft，
   每 N 步 dump 一个 ckpt。SGLang 不重启，draft 通过共享 weight 持续生效。
@@ -259,8 +258,7 @@ in-noise）；4 个跨域切换 |drop| 全部 ≥ 10× SE（高度显著）→ *
 #### Frozen-eval：unseen prompts 上是否也有 forgetting
 
 每个 ckpt 在 5 个 unseen domain 上测 AL，rep-averaged。数字 = raw SGLang
-accept_length（**已修正**：去掉 `frozen_eval_trajectory.py --subtract-bonus 1.0`
-的 over-correction +1.0，详 §6.2 convention 说明）：
+`accept_length`（与 §4.2 live-AL 同 scale，详 §1.4 / Appendix B）：
 
 | seg | 在训 | math | code | cs | fin | chat |
 |---|---|---:|---:|---:|---:|---:|
@@ -381,8 +379,7 @@ saturation 速度同量级 → prompt-set diversity 对 saturation 影响有限�
 
 #### Frozen-eval 4round (paper Table 4 候选)
 
-每个 round 末（segs 4/9/14/19）的 frozen-eval AL（**已修正 +1.0**，详
-§6.2 convention 说明）：
+每个 round 末（segs 4/9/14/19）的 frozen-eval AL（raw SGLang scale）：
 
 | 轮末 | math | code | cs | fin | chat |
 |---|---:|---:|---:|---:|---:|
@@ -499,8 +496,7 @@ acceptance 能力的比例"——这才是跨 target 真正可比的指标。
 
 ### 5.2 Codetwice (frozen-eval)
 
-数字 = raw SGLang accept_length（**已修正 +1.0**，详 §6.2 convention 说明；
-delta 列不变因 +1.0 在两端抵消）：
+数字 = raw SGLang `accept_length`（详 §1.4 / Appendix B）：
 
 | seg | 在训 | Qwen code AL | Llama code AL | Δ |
 |---|---|---:|---:|---:|
@@ -584,7 +580,7 @@ Llama R4 start 比 Qwen 高 +0.85（更高 spec-dec ceiling）。**两个 target
 
 #### Llama frozen-eval（120/120 ckpts，5/10 补完 8 个缺失 ckpts，bench 数据完整）
 
-数字 = raw SGLang accept_length（**已修正 +1.0**，详 §6.2 convention 说明）：
+数字 = raw SGLang `accept_length`（详 §1.4 / Appendix B）：
 
 | Round | code seg AL (frozen-eval) | drop after cs |
 |---|---:|---:|
@@ -711,16 +707,10 @@ round2，5 个 domain）。三个 system 各跑一次 spec-decode（同 SGLang s
 B1 已经在 §4.2 跑过，**直接拿 sequential R2 数据**（mean AL = 2.40）；
 B2 + MoS-Oracle 需要新跑。
 
-### 6.2 实测结果（2026-05-11 part 1：MoS-Oracle 完成 + 已修正测量偏移；B2 still RUNNING）
+### 6.2 实测结果（2026-05-11 part 1：MoS-Oracle 完成；B2 still RUNNING）
 
-#### Convention 修正说明
-
-`aggregate_mos_bench.py` / `frozen_eval_trajectory.py` 默认会从 raw SGLang
-`accept_length` 减 1.0，意图是从假定的 "SGLang floor=1" 转到 "trainer floor=0"。
-**实测发现这个减法是 over-correction**：phase6_codetwice math live trainer
-steady-state = 3.042，同一 draft frozen SGLang raw = 3.075，两者本就同 scale
-（详 `REVIEW_REPORT_MOS.md` §B1）。因此本节所有 SGLang bench 数字都在 raw
-基础上 **不再减 1.0**，与 §4.2 live-AL 同 scale 直接对比。
+所有 AL 数字 = raw SGLang `accept_length`（与 §4.2 live trainer
+`simulated_acc_len` 同 scale，详 §1.4 / Appendix B convention 说明）。
 
 #### MoS-Oracle 数字（94640 完成 2026-05-11 19:47，20 cells 全 exit=0）
 
@@ -1039,9 +1029,8 @@ drop = next − prev（drop < 0 = forgot）。
 
 ## Appendix A: Figure Index
 
-按论文章节顺序。AL 数值统一 **raw SGLang accept_length scale**（empirically ≈
-trainer log floor=0；详 §1.4 / `REVIEW_REPORT_MOS.md`）。`frozen_eval_trajectory.py`
-default `--subtract-bonus` 现为 **0.0**（was 1.0；2026-05-11 audit fix）。
+按论文章节顺序。AL 数值统一 **raw SGLang accept_length scale**（与 trainer log
+`simulated_acc_len` 实测同 scale，详 §1.4 / Appendix B）。
 
 | Fig | 章节 | 路径 | 内容 |
 |---|---|---|---|
@@ -1093,28 +1082,21 @@ default `--subtract-bonus` 现为 **0.0**（was 1.0；2026-05-11 audit fix）。
 
 ---
 
-## Appendix B: AL convention (floor=0 vs floor=1)
+## Appendix B: AL convention
 
-EAGLE3 把 K 个 draft tokens 一次性 verify，accept 长度 K′ ∈ [0, K=5]。两种
-convention：
+EAGLE3 把 K 个 draft tokens 一次性 verify，accept 长度 K′ ∈ [0, K=5]。
 
-| Source | Floor | 含义 |
-|---|---|---|
-| trainer per-step log (`acc_len_per_step.tsv`) | **0** | 不含 SGLang always-accepted 的 target bonus token |
-| SGLang event log (`accept_length` field) | **1** | 含 target bonus token |
+本仓库实测：trainer per-step log `simulated_acc_len` 与 SGLang event log /
+bench JSON 的 `accept_length` 在 *同一 draft model + 同 domain* 上 **数值一致**
+（phase6_codetwice math steady-state：trainer 3.042 ≈ SGLang 3.075）。两者
+在本 codebase 已是同 scale，**不需要 floor 转换**。
 
-本文所有 AL 数字统一 trainer 约定 floor=0。SGLang 原始 frozen-eval 数值在
-`analysis/frozen_eval_trajectory.py` 默认 `--subtract-bonus 1.0` 自动减 1
-转换。`forgetting_metrics.py` / `forgetting_metrics_4round.py` 同样支持
-`--subtract-bonus` flag（默认 1.0）。
+本文所有 AL 数字（live trainer + SGLang bench + frozen-eval）统一报 raw
+`accept_length`。所有 analysis script (`frozen_eval_trajectory.py` /
+`forgetting_metrics.py` / `forgetting_metrics_4round.py` / `aggregate_mos_bench.py`)
+直接输出 raw scale，无 subtract。
 
-**Throughput convention 例外**：§7.2 的 `tokens_per_sec` 是 SGLang 实测的端到
-端生成速度，**自动包含所有生成 token（target bonus + accepted draft）**，本身
-就是 production-deployable 数字，不需要做 subtract。`production_cost_per_run_domain.csv`
-里的 `peak_AL` / `trough_AL` 列是 raw floor=1（与 trajectory 图 X 轴一致），
-但 paper 主表只引用 `cost%` (= (peak − trough) / peak × 100)，不直接引用 AL
-数字。
-
-详见 README §7。
+**Throughput**：§7.2 的 `tokens_per_sec` 是 SGLang 实测端到端生成速度，
+自动包含 target bonus + accepted draft，是 production-deployable 数字。
 
 ---
