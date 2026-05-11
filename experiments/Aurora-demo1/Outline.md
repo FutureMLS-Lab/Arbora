@@ -2,14 +2,12 @@
 
 > **状态（2026-05-12 05:10）**
 >
-> ### Phase 4-5 + 7（已完成、不再变动）
-> - **§4-§5 + §7（Phase 6 / 7）实验完成**：Qwen 4B / Llama 8B 全套 traffic shape
->   + cross-seed + per-layer Frobenius + throughput cost + engineering ablation。
->   sign 约定统一为 drop = next − prev（drop < 0 = forgot），Outline + 全部 figure 已校齐。
->
 > ### Phase 8 MoS（§6）—— **进行中，5/12 02:31 事故后重训**
 > - **94640 MoS-Oracle bench 5/11 19:47 完成**：OVERALL AL 2.83 vs B1 §4.2 R2 2.38 = **+0.45 AL on 5/5 domain（+19.4% relative gain）**。
->   数据在 `figures/mos_bench/comparison_summary.OLD_94640_94641_*.csv`（archived）。
+>   数据在 `figures/mos_bench/comparison_summary.OLD_94640_94641_*.csv`（archived）。可视化：
+>
+>   ![94640 interim — MoS-Oracle vs B1 sequential R2 (5 domain + OVERALL bars)](figures/mos_bench/mos_oracle_vs_b1_interim_94640.png)
+
 > - **94641 B2 bench 5/12 02:31 FAILED**：wave-1 math+code 8 cells ✓；02:15-02:31 区间所有 6 个 specialist_train_*/epoch_*_step_* ckpt 目录被外部机制清除（codebase audit 已排除内部代码原因，详 `README.md` §11.6 / V4 audit）→ wave-2/3 cs/fin/chat 12 cells 因 ckpt 路径不存在 OSError 全 fail。partial 数据保留在 `figures/mos_bench/comparison_summary.OLD_94640_94641_*.csv`。
 > - **重训 chain 97230-97233 已 PENDING（5/12 05:05）**：见下方 "尚待完成" 表。
 >
