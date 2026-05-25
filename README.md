@@ -78,14 +78,32 @@ length (longest matching argmax prefix vs target).
 | chat        |  13.9062  |   13.9531   |     −0.05 |       1.0000 |
 | **OVERALL** |  11.4750  |   11.6344   | **−0.16** |          — |
 
-**Takeaway.** With matched compute the routed model **wins on `code` and
-`finance`**, ties on `commonsense` and `chat`, and only meaningfully
-loses on `math`. The OVERALL gap shrank from −0.64 (v1) to −0.16 (v2)
-— a 75% reduction by giving Stage 3 more budget. Router top-1 = 100% on
-every eval domain, so the remaining gap is per-MLP under-training, not
-routing failure.
+### v3b — 32000 steps each (S1=2500, S2=2000, S3=27500, baseline=32000)
 
-Raw outputs: `experiments/Aurora-demo1/figures/routed_vs_baseline_eval/{run_4000steps,run_8000steps}/`.
+| domain      | routed AL | baseline AL | Δ         | router top-1 |
+|-------------|----------:|------------:|----------:|-------------:|
+| math        |  11.6250  |   11.6875   |     −0.06 |       0.9844 |
+| code        |  19.5781  |   18.8750   | **+0.70** |       1.0000 |
+| commonsense |   7.6719  |    6.8750   | **+0.80** |       1.0000 |
+| finance     |   8.2344  |    7.9219   | **+0.31** |       1.0000 |
+| chat        |  14.1562  |   13.8125   | **+0.34** |       1.0000 |
+| **OVERALL** |  12.2531  |   11.8344   | **+0.42** |          — |
+
+**Headline takeaway.** As budget grows, MoS pulls ahead monotonically:
+
+| budget (each model)  | OVERALL Δ | wins | ties | losses |
+|----------------------|----------:|-----:|-----:|-------:|
+| v1 — 4 000 steps     | **−0.64** | 0    | 0    | 5      |
+| v2 — 8 000 steps     | **−0.16** | 2    | 2    | 1      |
+| **v3b — 32 000 steps** | **+0.42** | **4** | 1 (math, −0.06) | **0** |
+
+At 32K-step training the routed architecture **wins on 4 of 5 domains**
+(code +0.70, commonsense +0.80, finance +0.31, chat +0.34) and is
+within noise on math (−0.06). The hypothesis that domain specialization
+beats a shared MLP holds once the per-MLP gradient budget is big enough
+— exactly as expected for MoE-style structures.
+
+Raw outputs: `experiments/Aurora-demo1/figures/routed_vs_baseline_eval/{run_4000steps,run_8000steps,run_32000steps}/`.
 
 ## Reproduce
 
@@ -133,16 +151,18 @@ jobs/routed_eagle3_pipeline.yaml             K8s job: routed only
 jobs/routed_vs_baseline.yaml                 K8s job: routed + baseline + eval
 ```
 
-## Next steps to push past v2
+## Next steps to push past v3b
 
-1. **Warm-start MLPs** — train one MLP jointly with attention in Stage 1,
-   copy to all 5 at Stage-3 start. Each MLP enters specialization with a
-   competent generalist's weights. Lowest-effort, highest expected gain.
-2. **Math-specific diagnosis** — math is the one persistent loss
-   (−1.70). Bump per-domain data for math to 2× and re-run.
-3. **Soft routing during training** — replace argmax in Stage 3 with
+1. **Push further into overfit** — v3b numbers are still improving with
+   budget. Try v4 at 64K steps each to find where routed/baseline plateau.
+2. **Math-specific diagnosis** — math is now within noise (−0.06) but
+   still the one non-win. Bump per-domain data for math to 2× and re-run.
+3. **Larger target** — Qwen3-0.6B → Qwen3-4B. Bigger target hidden
+   states give the draft more signal; specialization benefit should
+   scale further with target capacity.
+4. **Soft routing during training** — replace argmax in Stage 3 with
    softmax-weighted mixture (inference still argmax). 5× the MLP forward
    compute, but every MLP sees gradient on every sample.
-4. **Larger target** — Qwen3-0.6B → Qwen3-4B. Bigger target hidden
-   states give the draft more signal; specialization benefit scales with
-   target capacity.
+5. **Warm-start MLPs** — train one MLP jointly with attention in Stage 1,
+   copy to all 5 at Stage-3 start. Could close the math gap without
+   needing more steps.

@@ -1,17 +1,17 @@
 Routed vs Baseline EAGLE3 — frozen 5×5 cross-domain eval
 target:        /shared/huggingface/hub/models--Qwen--Qwen3-0.6B/snapshots/c1899de289a04d12100db370d81485cdf75e47ca
-routed_ckpt:   /home/charlie/domain-shift-forgetting/.RUD/train-attentionmlp/work/domain-shift-forgetting/experiments/Aurora-demo1/checkpoints/routed_eagle3_stage3/epoch_0_step_5000/training_state.pt
-baseline_ckpt: /home/charlie/domain-shift-forgetting/.RUD/train-attentionmlp/work/domain-shift-forgetting/experiments/Aurora-demo1/checkpoints/baseline_eagle3/epoch_0_step_8000/training_state.pt
+routed_ckpt:   /home/charlie/domain-shift-forgetting/.RUD/train-attentionmlp/work/domain-shift-forgetting/experiments/Aurora-demo1/checkpoints/routed_eagle3_stage3/epoch_0_step_27500/training_state.pt
+baseline_ckpt: /home/charlie/domain-shift-forgetting/.RUD/train-attentionmlp/work/domain-shift-forgetting/experiments/Aurora-demo1/checkpoints/baseline_eagle3/epoch_0_step_32000/training_state.pt
 eval_dir:      /home/charlie/domain-shift-forgetting/.RUD/train-attentionmlp/work/domain-shift-forgetting/experiments/Aurora-demo1/cache/routed_eagle3_real/aurora_segments_eval
 max_len:       512    samples/domain: 64
 
 domain          n   routed_AL  baseline_AL     delta  router_top1
-  math           64      9.3594      11.0625   -1.7031       1.0000
-  code           64     18.8594      18.4219   +0.4375       1.0000
-  commonsense    64      7.2500       7.3906   -0.1406       1.0000
-  finance        64      8.0000       7.3438   +0.6562       1.0000
-  chat           64     13.9062      13.9531   -0.0469       1.0000
+  math           64     11.6250      11.6875   -0.0625       0.9844
+  code           64     19.5781      18.8750   +0.7031       1.0000
+  commonsense    64      7.6719       6.8750   +0.7969       1.0000
+  finance        64      8.2344       7.9219   +0.3125       1.0000
+  chat           64     14.1562      13.8125   +0.3438       1.0000
 
-  OVERALL               11.4750      11.6344   -0.1594
+  OVERALL               12.2531      11.8344   +0.4188
 
-=> Routed AL averages 11.475 vs baseline 11.634 (-0.159); baseline wins or tied.
+=> Routed AL averages 12.253 vs baseline 11.834 (+0.419); routed wins.

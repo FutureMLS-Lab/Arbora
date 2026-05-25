@@ -36,6 +36,12 @@ WANDB_PROJECT="${WANDB_PROJECT:-domain-shift-forgetting}"
 
 BASELINE_STEPS="${BASELINE_STEPS:-$((STAGE1_STEPS + STAGE2_STEPS + STAGE3_STEPS))}"
 
+# Epoch counts must be large enough that the inner step counter (max_num_steps)
+# is the binding constraint, not the outer epoch loop. Default to a generous
+# fallback derived from steps. 5000 rows / bs=2 = 2500 batches per epoch; round up.
+EPOCHS_ROUTED="${EPOCHS_ROUTED:-$(( (STAGE3_STEPS + 2499) / 2500 + 1 ))}"
+EPOCHS_BASELINE="${EPOCHS_BASELINE:-$(( (BASELINE_STEPS + 2499) / 2500 + 1 ))}"
+
 # Pick python: explicit $PY env wins, else specforge conda env, else default.
 PY="${PY:-}"
 if [[ -z "$PY" ]] && [[ -x /home/charlie/miniconda3/envs/specforge/bin/python ]]; then
@@ -63,7 +69,7 @@ echo "==== STAGE 1 (routed) ===="
     --training-stage 1 \
     --train-data-path "$TRAIN_DATA" \
     --output-dir "$ROUTED_S1_DIR" \
-    --num-epochs 4 --batch-size "$BATCH_SIZE" --max-length "$MAX_LEN" \
+    --num-epochs "$EPOCHS_ROUTED" --batch-size "$BATCH_SIZE" --max-length "$MAX_LEN" \
     --max-num-steps "$STAGE1_STEPS" --learning-rate 1e-4 \
     --log-interval 50 \
     --wandb-project "$WANDB_PROJECT" --wandb-run-name "routed_eagle3_stage1"
@@ -79,7 +85,7 @@ echo "==== STAGE 2 (routed) ===="
     --domains-root "$DOMAINS_ROOT" \
     --init-from-ckpt "$S1_CKPT" \
     --output-dir "$ROUTED_S2_DIR" \
-    --num-epochs 4 --batch-size "$BATCH_SIZE" --max-length "$MAX_LEN" \
+    --num-epochs "$EPOCHS_ROUTED" --batch-size "$BATCH_SIZE" --max-length "$MAX_LEN" \
     --max-num-steps "$STAGE2_STEPS" --learning-rate 5e-4 \
     --log-interval 50 \
     --wandb-project "$WANDB_PROJECT" --wandb-run-name "routed_eagle3_stage2"
@@ -95,7 +101,7 @@ echo "==== STAGE 3 (routed) ===="
     --domains-root "$DOMAINS_ROOT" \
     --init-from-ckpt "$S2_CKPT" \
     --output-dir "$ROUTED_S3_DIR" \
-    --num-epochs 4 --batch-size "$BATCH_SIZE" --max-length "$MAX_LEN" \
+    --num-epochs "$EPOCHS_ROUTED" --batch-size "$BATCH_SIZE" --max-length "$MAX_LEN" \
     --max-num-steps "$STAGE3_STEPS" --learning-rate 1e-4 \
     --log-interval 50 \
     --wandb-project "$WANDB_PROJECT" --wandb-run-name "routed_eagle3_stage3"
@@ -109,7 +115,7 @@ echo "==== BASELINE ===="
     --draft-model-config "$BASELINE_CFG" \
     --train-data-path "$TRAIN_DATA" \
     --output-dir "$BASELINE_DIR" \
-    --num-epochs 8 --batch-size "$BATCH_SIZE" --max-length "$MAX_LEN" \
+    --num-epochs "$EPOCHS_BASELINE" --batch-size "$BATCH_SIZE" --max-length "$MAX_LEN" \
     --max-num-steps "$BASELINE_STEPS" --learning-rate 1e-4 \
     --log-interval 50 \
     --wandb-project "$WANDB_PROJECT" --wandb-run-name "baseline_eagle3"
