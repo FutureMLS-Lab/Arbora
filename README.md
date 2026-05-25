@@ -1,122 +1,148 @@
-# Domain-shift Forgetting in Online Speculative Decoding
+# Routed-MLP EAGLE3 Draft (MoS branch)
 
-**Repository for the EMNLP submission "Domain-shift Forgetting in Online Speculative Decoding"** — a systematic study of capability forgetting that emerges when EAGLE3 draft models are trained online (Aurora / `togethercomputer/aurora`) against non-stationary, domain-mixed inference traffic. The headline result: under byte-identical re-exposure of the *same* code prompts, the live accept-length drop scales with the number of intervening non-code segments by a factor of **18×** (seed=42) / **16.5×** (seed=43) — direct, cross-seed-stable evidence that domain-shift forgetting is real, isolation-driven, and that shortening the gap between same-domain segments is an effective mitigation.
+A `LlamaForCausalLMEagle3` variant whose single MLP is replaced by 5
+domain-specific MLPs gated by a linear router head — a thin MoE-style
+specialization on top of the standard EAGLE3 draft model.
 
-## Status
+## Design
 
-| | |
-|---|---|
-| Venue | EMNLP submission (deadline 2026-05-26) — paper near final; §6 MoS mitigation B2 baseline still benchmarking |
-| Working branch | `claude/phase8-replay-mitigation` (GitHub `ryanw0608/SpecForge-1`); CI lint passing through commit `aabfea5`. |
-| Cross-seed replicate | seed=42 complete; seed=43 **4/4 runs done** (codetwice / 4round / sequential / shuffled). Headline 18× / 16.5× isolation ratio (Fig 15) is cross-seed verified. |
-| Cross-target replicate | Llama-3.1-8B sequential / codetwice / 4round all complete; isolation effect **2.5× absolute** vs Qwen 4B (Fig 20 / Fig 15-Llama). |
-| §6 MoS mitigation | MoS-Oracle bench complete: OVERALL AL 2.83 vs B1 sequential R2 2.38 = **+0.45 on 5/5 domains** (preliminary). Same-compute B2 baseline RUNNING. |
-| Frozen training pipeline | `specforge/core/`, `scripts/train_eagle3.py`, `experiments/Aurora-demo1/_run_aurora_core.sh` are frozen for cross-seed reproducibility. |
-
-## Headline figures
-
-All paths are relative to the repository root. AL = raw SGLang `accept_length` (same scale as trainer `simulated_acc_len` in this codebase; see `experiments/Aurora-demo1/README.md` §7).
-
-| Fig | Path | Caption |
-|---|---|---|
-| **15** | `experiments/Aurora-demo1/figures/phase6_anchor_isolation_comparison.png` | **The headline.** Same byte-identical code prompts, two isolation regimes: back-to-back (codetwice, drop = −0.022) vs four non-code segments interleaved (4round, drop = −0.388) → **18× \|drop\| ratio** (seed=42; drop = next − prev, negative = forgot). seed=43 sibling at `phase6_anchor_isolation_comparison_seed43.png` reproduces a 16.5× ratio. |
-| 1 | `experiments/draft-demo2/figures_v2/matrix.png` | 7×5 offline cross-domain accept-length matrix establishing the §5.1 prerequisite that AL degradation is a *capability* phenomenon, not a vocab-coverage one. |
-| 11 | `experiments/Aurora-demo1/figures/phase6_4round_codereuse_seed42/al_segment_bins_pct.png` | Live-AL trajectory across 20 segments (4 rounds × 5 domains) with code anchor reused round-to-round; visualizes saturating cross-round dynamics underlying RQ2. |
-
-The full figure index (Figs 1–37 — covering Phase 6 codetwice / 4round, Phase 7 Llama cross-target, Phase 8 MoS mitigation, plus seed=43 cross-seed siblings and per-experiment supplements) lives in `experiments/Aurora-demo1/Outline.md` Appendix A.
-
-## Repository structure
+Same trunk as `LlamaForCausalLMEagle3` (embed → fc → shared attention →
+norm → lm_head). The midlayer's single `LlamaMLP` is swapped for:
 
 ```
-.
-├── specforge/                   # SpecForge training package (frozen for cross-seed runs)
-│   ├── core/                    # EAGLE3 trainer, loss, online-callback hooks
-│   ├── modeling/                # draft architecture (LlamaForCausalLMEagle3)
-│   ├── data/, layers/, ...
-├── scripts/                     # train_eagle3.py, bench_*, prepare_data, viz
-├── benchmarks/                  # bench_eagle3.py and bench harnesses
-├── configs/                     # qwen3-4b-eagle3.json (Qwen3-4B + 1-layer EAGLE3 draft)
-├── experiments/
-│   ├── Aurora-demo1/            # MAIN experiments (Phase 3 sequential/shuffled, Phase 6 codetwice/4round/Fig 15)
-│   │   ├── Outline.md           # paper outline + figure index — truth source
-│   │   ├── README.md            # phase log + command history (~520 lines)
-│   │   ├── figures/             # tracked PNGs + summary.txt per run
-│   │   ├── analysis/            # forgetting metrics, frozen-eval, per-token α_k
-│   │   ├── setup_aurora.sh      # one-shot Aurora env + vendor pin
-│   │   └── vendor/aurora/       # gitignored; populated by setup_aurora.sh
-│   ├── draft-demo2/             # 7×5 cross-domain capability matrix + vocab-coverage ablation (§5.1 prereq)
-│   ├── draft-demo1/             # SpecForge pipeline-validation run (Phase 3, pre-Aurora)
-│   ├── flash-v2/                # SpecForge attention-backend ablation (Phase 2)
-│   └── flex-v2/                 # idem, FlexAttention arm
-├── jobs/                        # cluster utility sbatch scripts (flash-attn build, etc.)
-├── AGENTS.md                    # operational manual (cluster, env, agent rules)
-├── requirements.txt             # SpecForge env pin
-└── pyproject.toml               # SpecForge package
+                      attn_out
+                         │
+                  mean(seq)   ───►  router_head: Linear(H, 5)
+                         │                       │
+                         │                    argmax
+                         │                       │
+                         ▼                       ▼
+          post_attn_layernorm           domain_mlps[0..4]
+                         │              (math/code/commonsense/
+                         └─────►────────  finance/chat — 1 active)
+                                                 │
+                                              residual + out
 ```
 
-## Quickstart for reproduction
+- `shared_attn` — one attention block, same as baseline (~4.2M params)
+- `router_head` — `Linear(1024, 5, bias=False)` (5K params)
+- `domain_mlps` — `nn.ModuleList([LlamaMLP(config) for _ in range(5)])`
+  (~9.4M × 5 = 47M params)
 
-The full reproduction recipe (sbatch headers, segment configurations, seed sweeps) lives in `experiments/Aurora-demo1/README.md`. The short version:
+Total parameter count: routed **249M** vs baseline **211M** (+38M = 4 extra MLPs).
+
+Inference routes each sample through the MLP whose router-logit is
+argmax. Routing is hard (non-differentiable), so the router doesn't
+receive gradient during Stage 3.
+
+## Three-stage training
+
+| stage | what's trained                                      | forward path        | loss                                |
+|------:|-----------------------------------------------------|---------------------|-------------------------------------|
+|     1 | `shared_attn` + embed/fc/norms/lm_head              | bypass MLPs         | EAGLE3 draft (CE on target argmax)  |
+|     2 | `router_head` only                                  | bypass MLPs         | CE(`router_logits`, `domain_id`)    |
+|     3 | `shared_attn` + 5 `domain_mlps` (router frozen)     | argmax-routed MLPs  | EAGLE3 draft                        |
+
+Implementation: `specforge/modeling/draft/llama3_eagle.py` —
+`RoutedLlamaForCausalLMEagle3.set_training_stage(n)` flips
+`requires_grad`; `_routed_midlayer` picks the bypass-vs-route branch from
+`self.training_stage`.
+
+## Result
+
+Both models trained on the **same 5K real conversations** (1K per domain
+from `math_problems`, `deep_coder`, `sciq`, `mmlu-econ`, `paul_graham_essays`),
+**same target** (Qwen3-0.6B), **same total step budget** per model. Frozen
+5-domain eval on 64 held-out samples per domain. Metric = mean accept
+length (longest matching argmax prefix vs target).
+
+### v1 — 4000 steps each (S1=1200, S2=1500, S3=1300)
+
+| domain      | routed AL | baseline AL | Δ      | router top-1 |
+|-------------|----------:|------------:|-------:|-------------:|
+| math        |   8.5625  |    9.4531   |  −0.89 |       1.0000 |
+| code        |  17.8594  |   18.2656   |  −0.41 |       1.0000 |
+| commonsense |   6.7344  |    7.2188   |  −0.48 |       1.0000 |
+| finance     |   6.7812  |    6.8906   |  −0.11 |       1.0000 |
+| chat        |  12.1250  |   13.4219   |  −1.30 |       1.0000 |
+| **OVERALL** |  10.4125  |   11.0500   | **−0.64** |          — |
+
+### v2 — 8000 steps each (S1=1500, S2=1500, S3=5000, baseline=8000)
+
+| domain      | routed AL | baseline AL | Δ         | router top-1 |
+|-------------|----------:|------------:|----------:|-------------:|
+| math        |   9.3594  |   11.0625   |     −1.70 |       1.0000 |
+| code        |  18.8594  |   18.4219   | **+0.44** |       1.0000 |
+| commonsense |   7.2500  |    7.3906   |     −0.14 |       1.0000 |
+| finance     |   8.0000  |    7.3438   | **+0.66** |       1.0000 |
+| chat        |  13.9062  |   13.9531   |     −0.05 |       1.0000 |
+| **OVERALL** |  11.4750  |   11.6344   | **−0.16** |          — |
+
+**Takeaway.** With matched compute the routed model **wins on `code` and
+`finance`**, ties on `commonsense` and `chat`, and only meaningfully
+loses on `math`. The OVERALL gap shrank from −0.64 (v1) to −0.16 (v2)
+— a 75% reduction by giving Stage 3 more budget. Router top-1 = 100% on
+every eval domain, so the remaining gap is per-MLP under-training, not
+routing failure.
+
+Raw outputs: `experiments/Aurora-demo1/figures/routed_vs_baseline_eval/{run_4000steps,run_8000steps}/`.
+
+## Reproduce
 
 ```bash
-# 1. Clone this repository and switch to the working branch
-git clone https://github.com/ryanw0608/domain-shift-forgetting.git domain-shift-forgetting
-cd domain-shift-forgetting
-git checkout claude/phase8-replay-mitigation
+# 0. one-time data build (~30s; reads from /shared/huggingface)
+python scripts/build_real_dataset.py \
+    --output-dir experiments/Aurora-demo1/cache/routed_eagle3_real \
+    --per-domain-train 1000 --per-domain-eval 64
 
-# 2. SpecForge env (host machine with internet; see AGENTS.md §0.7.1)
-conda create -n specforge python=3.11 -y && conda activate specforge
-pip install torch==2.9.1 torchvision==0.24.1 torchaudio==2.9.1 \
-    --index-url https://download.pytorch.org/whl/cu128
-pip install -r requirements.txt
-pip install -v . --no-deps
-python scripts/check_deps.py
+# 1. full v2 pipeline (Stages 1→2→3 + baseline + eval; ~8 min on 1 H100)
+STAGE1_STEPS=1500 STAGE2_STEPS=1500 STAGE3_STEPS=5000 \
+BATCH_SIZE=2 MAX_LEN=512 \
+bash experiments/Aurora-demo1/run_routed_vs_baseline.sh
 
-# 3. Aurora env + vendor pin (login node; see AGENTS.md §0.7.2)
-bash experiments/Aurora-demo1/setup_aurora.sh
-# clones togethercomputer/aurora at AURORA_COMMIT, builds aurora conda env,
-# wires the vendored sglang fork, reuses the specforge HF cache.
-
-# 4. Smoke test (preflight + small segment to validate the wiring end-to-end)
-sbatch experiments/Aurora-demo1/run_aurora_sequential.sh smoke 42
-
-# 5. Full Phase-6 reproductions (codetwice 6 segments / 4round 20 segments /
-#    sequential 10 segments / shuffled 10 segments) — see Aurora-demo1 README
-#    for AURORA_SEGMENTS_DIR and RUN_NAME parameters per shape.
-sbatch experiments/Aurora-demo1/run_aurora_sequential.sh full 42
+# or run on Kubernetes (research-common-h100)
+kubectl apply -f jobs/routed_vs_baseline.yaml
 ```
 
-Outline.md §5 enumerates which figures map to which run tags; the `experiments/Aurora-demo1/analysis/` scripts ingest each run's `results/<run_tag>/` and emit the figures + summary.txt under `figures/<run_tag>/`.
+Env requirements: HF cache pinned to `/shared/huggingface`; HF token in
+`HF_TOKEN`; `PYTHONNOUSERSITE=1` to avoid user-site shadowing the
+project's `transformers==4.57.1` pin. See `jobs/routed_vs_baseline.yaml`
+for the canonical env.
 
-## Background: SpecForge prerequisites
+## Files added on this branch
 
-Two upstream-style result lines feed into the paper's central claim but are not themselves contributions:
+```
+specforge/modeling/draft/llama3_eagle.py     +RoutedLlamaForCausalLMEagle3
+specforge/modeling/draft/__init__.py         +export
 
-1. **Cross-domain capability matrix (§5.1, `experiments/draft-demo2/`).** Six (and with `mix_no_math`, seven) specialist drafts evaluated across five eval domains form a 7×5 accept-length matrix (Fig 1). A companion vocab-coverage matrix (Fig 2) shows that every training set's top-32K vocabulary covers ≥99.4% of every eval domain's tokens — even `mix_no_math`'s top-32K covers 99.51% of math tokens. The `mix_no_math` ablation isolates that 95% of `mixed`'s lead on math comes from 10K math samples, not from "multi-domain mixing" itself. **Implication that the paper rests on: forgetting cannot be a vocab-pruning artifact; it must be a capability-transfer / capability-loss phenomenon.** See `experiments/draft-demo2/README.md` for the full setup and v1 / v2 / `mix_no_math` traceability.
+configs/qwen3-0.6b-routed-eagle3.json        routed draft config (num_domains=5)
+configs/qwen3-0.6b-baseline-eagle3.json      baseline draft config
 
-2. **Attention-backend equivalence (`experiments/flash-v2/`, `experiments/flex-v2/`) and pipeline validation (`experiments/draft-demo1/`).** Earlier SpecForge ablations confirm flash-attn vs FlexAttention differ by ≤0.3% in training time and ≤0.2% in benchmark AL on Qwen3-4B (i.e., backend choice is not a confound), and that the SpecForge offline pipeline reproduces expected accept-length / accuracy curves before being repurposed for Aurora online runs. The paper does not cite these directly; they justify holding draft architecture and backend constant across all online experiments.
+scripts/train_routed.py                      3-stage trainer for routed
+scripts/train_baseline.py                    fair-compute baseline trainer
+scripts/compare_routed_vs_baseline.py        side-by-side AL eval
+scripts/build_real_dataset.py                5-domain real-data builder
+scripts/build_smoke_dataset.py               synthetic smoke-test data
+scripts/bench_routed.py                      single-model 5-domain eval
 
-## Hardware / cluster notes
+experiments/Aurora-demo1/run_routed_stage{1,2,3}.sh
+experiments/Aurora-demo1/run_routed_eval.sh
+experiments/Aurora-demo1/run_routed_vs_baseline.sh
 
-All experiments ran on the `hmt03` SLURM cluster (login node `login002`, reachable via the SSH alias `gpupcy2`; GPU nodes `gpuh2001`/`gpuh2002`, 8× NVIDIA H200 141GB HBM3e, partition `h200`). GPU nodes have **no external network**; all model/dataset downloads happen on the login node, and sbatch scripts set `HF_HUB_OFFLINE=1` / `HF_DATASETS_OFFLINE=1` / `TRANSFORMERS_OFFLINE=1`. See `AGENTS.md` Part A (§1–§3) for the SLURM headers, NCCL settings, and offline-mode protocol used in every run.
-
-Open-source reviewers reproducing on a different cluster will need to replace the sbatch headers (`#SBATCH --account=hmt03`, partition, node, GPU layout) and the offline-cache priming step. The underlying training pipeline — SpecForge package + `togethercomputer/aurora` online speculator + the vendored SGLang fork pinned by `setup_aurora.sh` — has no `hmt03`-specific dependency and runs on any 8×80GB+ GPU node.
-
-## Citation
-
-```bibtex
-@inproceedings{domain_shift_forgetting_2026,
-  title     = {Domain-shift Forgetting in Online Speculative Decoding},
-  author    = {TBD},
-  booktitle = {Proceedings of the 2026 Conference on Empirical Methods in Natural Language Processing (EMNLP)},
-  year      = {2026},
-  note      = {Under review}
-}
+jobs/routed_eagle3_pipeline.yaml             K8s job: routed only
+jobs/routed_vs_baseline.yaml                 K8s job: routed + baseline + eval
 ```
 
-## Pointers
+## Next steps to push past v2
 
-- Paper outline + figure index (truth source for claims and numbers): `experiments/Aurora-demo1/Outline.md`
-- Operational manual (cluster, env, double-git workflow, agent rules): `AGENTS.md`
-- Aurora-demo1 phase log + command history (per-run sbatch + analysis recipes): `experiments/Aurora-demo1/README.md`
-- §5.1 prerequisite matrix + vocab-coverage write-up: `experiments/draft-demo2/README.md`
+1. **Warm-start MLPs** — train one MLP jointly with attention in Stage 1,
+   copy to all 5 at Stage-3 start. Each MLP enters specialization with a
+   competent generalist's weights. Lowest-effort, highest expected gain.
+2. **Math-specific diagnosis** — math is the one persistent loss
+   (−1.70). Bump per-domain data for math to 2× and re-run.
+3. **Soft routing during training** — replace argmax in Stage 3 with
+   softmax-weighted mixture (inference still argmax). 5× the MLP forward
+   compute, but every MLP sees gradient on every sample.
+4. **Larger target** — Qwen3-0.6B → Qwen3-4B. Bigger target hidden
+   states give the draft more signal; specialization benefit scales with
+   target capacity.
