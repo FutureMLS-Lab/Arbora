@@ -1434,3 +1434,258 @@ class LlamaForCausalLMEagle3(Eagle3DraftModel):
             output_attentions=False,
             use_cache=False,
         )
+
+
+class RoutedLlamaForCausalLMEagle3(Eagle3DraftModel):
+    """
+    Routed-MLP EAGLE3 draft model: one shared self-attention block, a linear
+    router head, and `num_domains` per-domain LlamaMLP blocks. Trained in three
+    sequential stages selected via `set_training_stage(n)`:
+
+      Stage 1 — train `shared_attn` (+ embed_tokens / fc / norms / lm_head).
+                The per-domain MLPs are frozen and bypassed in the forward path,
+                so the model behaves like a 1-attention-block draft model and
+                the EAGLE3 draft loss can train attention end-to-end.
+      Stage 2 — only `router_head` is trainable. CE loss on
+                (router_logits, domain_id). MLPs and attention are frozen and
+                the MLP path is bypassed.
+      Stage 3 — `shared_attn` + `domain_mlps` trainable; `router_head` frozen.
+                Each sample is routed through `domain_mlps[router_logits.argmax()]`
+                using hard-argmax routing; EAGLE3 draft loss.
+
+    Everything outside the midlayer (`embed_tokens`, `fc`, `norm`, `lm_head`,
+    vocab buffers, `Eagle3DraftModel` API) mirrors `LlamaForCausalLMEagle3`.
+    """
+
+    config_class = LlamaConfig
+
+    def __init__(
+        self, config, quant_config=None, attention_backend: str = "sdpa"
+    ) -> None:
+        super().__init__(config)
+        self.config = config
+        self.quant_config = quant_config
+        self.attention_backend = attention_backend
+        self.num_domains = getattr(config, "num_domains", 5)
+        # Default to Stage 3 so an inference-only load uses the full routed path.
+        self.training_stage = 3
+
+        self.vocab_size = config.vocab_size
+        self.draft_vocab_size = config.draft_vocab_size
+        self.embed_tokens = nn.Embedding(
+            config.vocab_size, config.hidden_size, config.pad_token_id
+        )
+
+        # Routed midlayer components (replace LlamaDecoderLayer).
+        if attention_backend == "sdpa":
+            self.shared_attn = LlamaAttention(config=config)
+        elif attention_backend == "flex_attention":
+            print_with_rank("Using flex attention on draft model training!")
+            self.shared_attn = LlamaFlexAttention(config=config)
+        elif attention_backend == "fa":
+            self.shared_attn = LlamaFlashAttention(config=config)
+        elif attention_backend == "usp":
+            self.shared_attn = LlamaUSPFlashAttention(config=config)
+        else:
+            raise ValueError(f"Unknown attention backend {attention_backend}")
+
+        self.hidden_norm = LlamaRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self.input_layernorm = LlamaRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self.post_attention_layernorm = LlamaRMSNorm(
+            config.hidden_size, eps=config.rms_norm_eps
+        )
+        self.router_head = nn.Linear(
+            config.hidden_size, self.num_domains, bias=False
+        )
+        self.domain_mlps = nn.ModuleList(
+            [LlamaMLP(config) for _ in range(self.num_domains)]
+        )
+
+        if hasattr(config, "target_hidden_size"):
+            self.fc = torch.nn.Linear(
+                config.target_hidden_size * 3, config.hidden_size, bias=False
+            )
+        else:
+            self.fc = torch.nn.Linear(
+                config.hidden_size * 3, config.hidden_size, bias=False
+            )
+
+        self.norm = LlamaRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self.lm_head = nn.Linear(
+            config.hidden_size, config.draft_vocab_size, bias=False
+        )
+
+        t2d = torch.ones(self.vocab_size, dtype=torch.bool)
+        d2t = torch.zeros(self.draft_vocab_size, dtype=torch.int64)
+        self.register_buffer("t2d", t2d)
+        self.register_buffer("d2t", d2t)
+
+    def set_training_stage(self, stage: int) -> None:
+        if stage not in (1, 2, 3):
+            raise ValueError(f"training_stage must be 1, 2, or 3 (got {stage})")
+        self.training_stage = stage
+
+        for p in self.parameters():
+            p.requires_grad = False
+
+        shared_modules = (
+            self.embed_tokens,
+            self.fc,
+            self.shared_attn,
+            self.hidden_norm,
+            self.input_layernorm,
+            self.post_attention_layernorm,
+            self.norm,
+            self.lm_head,
+        )
+
+        if stage == 1:
+            for m in shared_modules:
+                for p in m.parameters():
+                    p.requires_grad = True
+        elif stage == 2:
+            for p in self.router_head.parameters():
+                p.requires_grad = True
+        elif stage == 3:
+            for m in shared_modules:
+                for p in m.parameters():
+                    p.requires_grad = True
+            for p in self.domain_mlps.parameters():
+                p.requires_grad = True
+
+    def _routed_midlayer(
+        self,
+        input_emb: torch.Tensor,
+        hidden_states: torch.Tensor,
+        cache_hidden: Optional[List[torch.Tensor]] = None,
+        attention_mask: Optional[torch.Tensor] = None,
+        position_ids: Optional[torch.LongTensor] = None,
+        past_key_values: Optional[Cache] = None,
+        use_cache: bool = False,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        residual = hidden_states
+        hidden_states = self.hidden_norm(hidden_states)
+        input_emb_normed = self.input_layernorm(input_emb)
+        hidden_states = torch.cat((input_emb_normed, hidden_states), dim=-1)
+
+        hidden_states = self.shared_attn(
+            cache_hidden=cache_hidden,
+            hidden_states=hidden_states,
+            attention_mask=attention_mask,
+            position_ids=position_ids,
+            past_key_values=past_key_values,
+            output_attentions=False,
+            use_cache=use_cache,
+        )
+        hidden_states = residual + hidden_states  # (B, S, H)
+
+        # Router: mean-pool the attention residual across the sequence dim.
+        pooled = hidden_states.mean(dim=1)
+        router_logits = self.router_head(pooled)
+
+        if self.training_stage != 3:
+            # Stage 1 trains attention only; Stage 2 trains the router only —
+            # both bypass the per-domain MLPs entirely.
+            return hidden_states, router_logits
+
+        # Stage 3: per-sample hard routing through domain_mlps[argmax].
+        domain_labels = router_logits.argmax(dim=-1)
+        residual2 = hidden_states
+        normed = self.post_attention_layernorm(hidden_states)
+        mlp_outs = []
+        for b in range(hidden_states.shape[0]):
+            mlp_b = self.domain_mlps[int(domain_labels[b].item())]
+            mlp_outs.append(mlp_b(normed[b : b + 1]))
+        hidden_states = residual2 + torch.cat(mlp_outs, dim=0)
+        return hidden_states, router_logits
+
+    def forward(
+        self,
+        input_ids: torch.Tensor,
+        hidden_states: torch.Tensor,
+        domain_ids: Optional[torch.Tensor] = None,
+        attention_mask: Optional[torch.Tensor] = None,
+        ttt_length: int = 1,
+    ):
+        """
+        Args:
+            input_ids: (B, S) token ids.
+            hidden_states: (B, S, hidden_size * 3) — aux from target model.
+            domain_ids: (B,) — Stage 2 supervision label. Accepted for API symmetry;
+                internal routing always uses `router_logits.argmax`. The caller
+                computes the CE loss against `domain_ids` externally.
+            attention_mask: (B, S) padding mask (1 = real token, 0 = pad).
+            ttt_length: TTT unroll length (forward here is a single step).
+        Returns:
+            {"logits": (B, S, draft_vocab_size), "router_logits": (B, num_domains)}
+        """
+        _ = domain_ids  # see docstring — supervision label is consumed by caller
+
+        if ttt_length == 1:
+            cache_hidden = None
+        else:
+            cache_hidden = [[], []]
+
+        batch_size, seq_length = input_ids.shape
+        device = input_ids.device
+
+        position_ids = torch.arange(0, seq_length, dtype=torch.long, device=device)
+        position_ids = position_ids.unsqueeze(0).view(-1, seq_length)
+
+        if attention_mask is None:
+            attention_mask = torch.ones(
+                (batch_size, seq_length), dtype=torch.bool, device=device
+            )
+        attention_mask = prepare_decoder_attention_mask(
+            attention_mask, (batch_size, seq_length), hidden_states, 0
+        )
+
+        inputs_embeds = self.embed_tokens(input_ids)
+        hidden_states_proj = self.fc(hidden_states)
+
+        out_hidden, router_logits = self._routed_midlayer(
+            input_emb=inputs_embeds,
+            hidden_states=hidden_states_proj,
+            cache_hidden=cache_hidden,
+            attention_mask=attention_mask,
+            position_ids=position_ids,
+            past_key_values=None,
+            use_cache=False,
+        )
+
+        norm_hidden = self.norm(out_hidden)
+        logits = self.lm_head(norm_hidden)
+
+        return {"logits": logits, "router_logits": router_logits}
+
+    def embed_input_ids(self, input_ids: torch.Tensor) -> torch.Tensor:
+        return self.embed_tokens(input_ids)
+
+    def project_hidden_states(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        assert hidden_states.size(-1) == self.config.hidden_size * 3
+        return self.fc(hidden_states)
+
+    def compute_logits(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        norm_hidden_states = self.norm(hidden_states)
+        return self.lm_head(norm_hidden_states)
+
+    def backbone(
+        self,
+        input_embeds: torch.Tensor,
+        hidden_states: torch.Tensor,
+        cache_hidden: torch.Tensor,
+        attention_mask: torch.Tensor,
+        position_ids: torch.Tensor,
+        past_key_values: Optional[Cache] = None,
+        use_cache: bool = True,
+    ) -> torch.Tensor:
+        out_hidden, _ = self._routed_midlayer(
+            input_emb=input_embeds,
+            hidden_states=hidden_states,
+            cache_hidden=cache_hidden,
+            attention_mask=attention_mask,
+            position_ids=position_ids,
+            past_key_values=past_key_values,
+            use_cache=use_cache,
+        )
+        return out_hidden

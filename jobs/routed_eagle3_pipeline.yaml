@@ -1,0 +1,166 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: zhongzhu-routed-eagle3
+  namespace: charlie
+  labels:
+    app: zhongzhu-routed-eagle3
+    user: zhongzhu
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app: zhongzhu-routed-eagle3
+        user: zhongzhu
+    spec:
+      restartPolicy: Never
+      runtimeClassName: nvidia
+      hostNetwork: true
+      hostIPC: true
+      dnsPolicy: ClusterFirstWithHostNet
+      priorityClassName: normal
+      # Stay off NCCL-reserved and gpu-error nodes. Implicit by `affinity`
+      # below — no need to tolerate any taints.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: nvidia.com/gpu-error
+                    operator: DoesNotExist
+                  - key: nvidia.com/ib-error
+                    operator: DoesNotExist
+                  - key: node-group
+                    operator: NotIn
+                    values: ["nccl"]
+      containers:
+        - name: trainer
+          image: nvcr.io/nvidia/pytorch:25.04-py3
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            privileged: true
+          workingDir: /home/charlie/domain-shift-forgetting/.RUD/train-attentionmlp/work/domain-shift-forgetting
+          env:
+            - name: HOME
+              value: /home/charlie
+            # HF cache — mandatory: /shared/huggingface, NOT ~/.cache/huggingface
+            - name: HF_HOME
+              value: /shared/huggingface
+            - name: TRANSFORMERS_CACHE
+              value: /shared/huggingface
+            - name: HF_DATASETS_CACHE
+              value: /shared/huggingface
+            - name: HF_HUB_CACHE
+              value: /shared/huggingface/hub
+            - name: HF_TOKEN
+              value: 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
+            # Pipeline knobs (smoke defaults; override in CI/CD)
+            - name: MAX_STEPS_STAGE1
+              value: "150"
+            - name: MAX_STEPS_STAGE2
+              value: "300"
+            - name: MAX_STEPS_STAGE3
+              value: "300"
+            - name: MAX_LEN
+              value: "256"
+            - name: WANDB_PROJECT
+              value: domain-shift-forgetting
+            # Stable, writable triton cache (the NGC image's default is read-only).
+            - name: TRITON_CACHE_DIR
+              value: /home/charlie/.cache/triton_zhongzhu_routed
+            - name: TORCHINDUCTOR_CACHE_DIR
+              value: /home/charlie/.cache/inductor_zhongzhu_routed
+            - name: PYTHONUNBUFFERED
+              value: "1"
+            - name: PYTHONNOUSERSITE
+              value: "1"
+          resources:
+            limits:
+              nvidia.com/gpu: "1"
+            requests:
+              nvidia.com/gpu: "1"
+          volumeMounts:
+            - name: shared
+              mountPath: /shared
+            - name: home-charlie
+              mountPath: /home/charlie
+          command:
+            - /bin/bash
+            - -lc
+            - |
+              set -euo pipefail
+
+              cd /home/charlie/domain-shift-forgetting/.RUD/train-attentionmlp/work/domain-shift-forgetting
+              REPO_ROOT="$(pwd)"
+              export REPO_ROOT
+
+              mkdir -p "$TRITON_CACHE_DIR" "$TORCHINDUCTOR_CACHE_DIR"
+
+              # Use the specforge conda env if available; otherwise pip-install
+              # the small set of deps the routed driver needs into the image's
+              # python. Both code paths set PYTHONNOUSERSITE=1.
+              if [[ -x /home/charlie/miniconda3/envs/specforge/bin/python ]]; then
+                  PY=/home/charlie/miniconda3/envs/specforge/bin/python
+              else
+                  PY=$(command -v python)
+                  $PY -m pip install --quiet \
+                      'torch==2.9.1' 'torchvision==0.24.1' \
+                      --index-url https://download.pytorch.org/whl/cu128
+                  $PY -m pip install --quiet \
+                      'transformers==4.57.1' yunchang accelerate datasets \
+                      pydantic qwen-vl-utils openai-harmony sglang==0.5.9 wandb
+              fi
+              echo "[env] python: $PY"
+              $PY -c 'import torch, transformers, sys; print("torch", torch.__version__, "cuda", torch.cuda.is_available(), "transformers", transformers.__version__)'
+
+              # --- 0. Build smoke dataset if real data not present -----
+              REAL_DATA="$REPO_ROOT/cache/dataset/aurora_baseline_round1_shuffled.jsonl"
+              SMOKE_OUT="$REPO_ROOT/experiments/Aurora-demo1/cache/routed_eagle3"
+              if [[ -f "$REAL_DATA" ]]; then
+                  echo "[data] real Aurora data found — using it"
+                  export TRAIN_DATA="$REAL_DATA"
+                  export DOMAINS_ROOT="$REPO_ROOT/cache/dataset/aurora_segments/round1"
+                  export EVAL_DIR="$REPO_ROOT/cache/dataset/aurora_segments/round2"
+              else
+                  echo "[data] real Aurora data not found — building smoke dataset"
+                  $PY scripts/build_smoke_dataset.py --output-dir "$SMOKE_OUT" --per-domain-train 200 --per-domain-eval 32
+                  export TRAIN_DATA="$SMOKE_OUT/aurora_baseline_round1_shuffled.jsonl"
+                  export DOMAINS_ROOT="$SMOKE_OUT/aurora_segments_train"
+                  export EVAL_DIR="$SMOKE_OUT/aurora_segments_eval"
+              fi
+
+              # --- 1. Stage 1 -----------------------------------------
+              echo "==================== STAGE 1 ===================="
+              MAX_STEPS="$MAX_STEPS_STAGE1" MAX_LEN="$MAX_LEN" \
+                TRAIN_DATA="$TRAIN_DATA" WANDB_PROJECT="$WANDB_PROJECT" \
+                bash experiments/Aurora-demo1/run_routed_stage1.sh
+              ls experiments/Aurora-demo1/checkpoints/routed_eagle3_stage1/
+
+              # --- 2. Stage 2 -----------------------------------------
+              echo "==================== STAGE 2 ===================="
+              MAX_STEPS="$MAX_STEPS_STAGE2" MAX_LEN="$MAX_LEN" \
+                DOMAINS_ROOT="$DOMAINS_ROOT" WANDB_PROJECT="$WANDB_PROJECT" \
+                bash experiments/Aurora-demo1/run_routed_stage2.sh
+              ls experiments/Aurora-demo1/checkpoints/routed_eagle3_stage2/
+
+              # --- 3. Stage 3 -----------------------------------------
+              echo "==================== STAGE 3 ===================="
+              MAX_STEPS="$MAX_STEPS_STAGE3" MAX_LEN="$MAX_LEN" \
+                DOMAINS_ROOT="$DOMAINS_ROOT" WANDB_PROJECT="$WANDB_PROJECT" \
+                bash experiments/Aurora-demo1/run_routed_stage3.sh
+              ls experiments/Aurora-demo1/checkpoints/routed_eagle3_stage3/
+
+              # --- 4. Frozen 5x5 eval --------------------------------
+              echo "==================== EVAL ======================="
+              MAX_LEN="$MAX_LEN" EVAL_DIR="$EVAL_DIR" \
+                bash experiments/Aurora-demo1/run_routed_eval.sh
+              cat experiments/Aurora-demo1/figures/routed_eagle3_eval/summary.txt
+      volumes:
+        - name: shared
+          persistentVolumeClaim:
+            claimName: shared-data
+        - name: home-charlie
+          persistentVolumeClaim:
+            claimName: home-charlie-rwx

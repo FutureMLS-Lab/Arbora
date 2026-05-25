@@ -1,0 +1,17 @@
+Routed vs Baseline EAGLE3 — frozen 5×5 cross-domain eval
+target:        /shared/huggingface/hub/models--Qwen--Qwen3-0.6B/snapshots/c1899de289a04d12100db370d81485cdf75e47ca
+routed_ckpt:   /home/charlie/domain-shift-forgetting/.RUD/train-attentionmlp/work/domain-shift-forgetting/experiments/Aurora-demo1/checkpoints/routed_eagle3_stage3/epoch_0_step_1300/training_state.pt
+baseline_ckpt: /home/charlie/domain-shift-forgetting/.RUD/train-attentionmlp/work/domain-shift-forgetting/experiments/Aurora-demo1/checkpoints/baseline_eagle3/epoch_0_step_4000/training_state.pt
+eval_dir:      /home/charlie/domain-shift-forgetting/.RUD/train-attentionmlp/work/domain-shift-forgetting/experiments/Aurora-demo1/cache/routed_eagle3_real/aurora_segments_eval
+max_len:       512    samples/domain: 64
+
+domain          n   routed_AL  baseline_AL     delta  router_top1
+  math           64      8.5625       9.4531   -0.8906       1.0000
+  code           64     17.8594      18.2656   -0.4062       1.0000
+  commonsense    64      6.7344       7.2188   -0.4844       1.0000
+  finance        64      6.7812       6.8906   -0.1094       1.0000
+  chat           64     12.1250      13.4219   -1.2969       1.0000
+
+  OVERALL               10.4125      11.0500   -0.6375
+
+=> Routed AL averages 10.412 vs baseline 11.050 (-0.638); baseline wins or tied.

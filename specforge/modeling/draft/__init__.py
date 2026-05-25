@@ -5,12 +5,13 @@ from .dflash import (
     extract_context_feature,
     sample,
 )
-from .llama3_eagle import LlamaForCausalLMEagle3
+from .llama3_eagle import LlamaForCausalLMEagle3, RoutedLlamaForCausalLMEagle3
 
 __all__ = [
     "Eagle3DraftModel",
     "DFlashDraftModel",
     "LlamaForCausalLMEagle3",
+    "RoutedLlamaForCausalLMEagle3",
     "build_target_layer_ids",
     "extract_context_feature",
     "sample",

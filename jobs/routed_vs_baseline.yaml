@@ -1,0 +1,141 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: zhongzhu-routed-vs-baseline
+  namespace: charlie
+  labels:
+    app: zhongzhu-routed-vs-baseline
+    user: zhongzhu
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app: zhongzhu-routed-vs-baseline
+        user: zhongzhu
+    spec:
+      restartPolicy: Never
+      runtimeClassName: nvidia
+      hostNetwork: true
+      hostIPC: true
+      dnsPolicy: ClusterFirstWithHostNet
+      priorityClassName: normal
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: nvidia.com/gpu-error
+                    operator: DoesNotExist
+                  - key: nvidia.com/ib-error
+                    operator: DoesNotExist
+                  - key: node-group
+                    operator: NotIn
+                    values: ["nccl"]
+      containers:
+        - name: trainer
+          image: nvcr.io/nvidia/pytorch:25.04-py3
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            runAsUser: 1001
+            runAsGroup: 1001
+          workingDir: /home/charlie/domain-shift-forgetting/.RUD/train-attentionmlp/work/domain-shift-forgetting
+          env:
+            - name: HOME
+              value: /home/charlie
+            - name: HF_HOME
+              value: /shared/huggingface
+            - name: TRANSFORMERS_CACHE
+              value: /shared/huggingface
+            - name: HF_DATASETS_CACHE
+              value: /shared/huggingface
+            - name: HF_HUB_CACHE
+              value: /shared/huggingface/hub
+            - name: HF_TOKEN
+              value: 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
+            # Budgets: routed = STAGE1+2+3 = 5000 steps; baseline matches.
+            - name: STAGE1_STEPS
+              value: "1500"
+            - name: STAGE2_STEPS
+              value: "2000"
+            - name: STAGE3_STEPS
+              value: "1500"
+            - name: BATCH_SIZE
+              value: "2"
+            - name: MAX_LEN
+              value: "512"
+            - name: WANDB_PROJECT
+              value: domain-shift-forgetting
+            - name: TRITON_CACHE_DIR
+              value: /home/charlie/.cache/triton_zhongzhu_compare
+            - name: TORCHINDUCTOR_CACHE_DIR
+              value: /home/charlie/.cache/inductor_zhongzhu_compare
+            - name: PYTHONUNBUFFERED
+              value: "1"
+            - name: PYTHONNOUSERSITE
+              value: "1"
+          resources:
+            limits:
+              nvidia.com/gpu: "1"
+            requests:
+              nvidia.com/gpu: "1"
+          volumeMounts:
+            - name: shared
+              mountPath: /shared
+            - name: home-charlie
+              mountPath: /home/charlie
+          command:
+            - /bin/bash
+            - -lc
+            - |
+              set -euo pipefail
+              cd /home/charlie/domain-shift-forgetting/.RUD/train-attentionmlp/work/domain-shift-forgetting
+              REPO_ROOT="$(pwd)"
+              export REPO_ROOT
+
+              mkdir -p "$TRITON_CACHE_DIR" "$TORCHINDUCTOR_CACHE_DIR"
+
+              # Use the specforge conda env on home-charlie PVC
+              if [[ -x /home/charlie/miniconda3/envs/specforge/bin/python ]]; then
+                  PY=/home/charlie/miniconda3/envs/specforge/bin/python
+              else
+                  echo "FATAL: specforge env not found on the home-charlie PVC" >&2
+                  exit 1
+              fi
+              export PY
+              echo "[env] python: $PY"
+              $PY -c 'import torch, transformers, sys; print("torch", torch.__version__, "cuda", torch.cuda.is_available(), "transformers", transformers.__version__)'
+
+              # Build the real-data dataset if not present
+              DATA_ROOT="$REPO_ROOT/experiments/Aurora-demo1/cache/routed_eagle3_real"
+              if [[ ! -f "$DATA_ROOT/aurora_baseline_round1_shuffled.jsonl" ]]; then
+                  echo "[data] building real-data dataset"
+                  $PY scripts/build_real_dataset.py --output-dir "$DATA_ROOT" \
+                      --per-domain-train 1000 --per-domain-eval 64 --max-chars 4096
+              else
+                  echo "[data] real-data dataset already present at $DATA_ROOT"
+              fi
+
+              # Kick off the full pipeline (Stages 1→2→3 routed + baseline + eval)
+              TARGET_MODEL="$HF_HUB_CACHE/models--Qwen--Qwen3-0.6B/snapshots/c1899de289a04d12100db370d81485cdf75e47ca"
+              if [[ ! -d "$TARGET_MODEL" ]]; then
+                  echo "FATAL: Qwen3-0.6B snapshot not found at $TARGET_MODEL" >&2
+                  exit 1
+              fi
+              export TARGET_MODEL
+
+              # The shell driver picks up all env-overridable knobs
+              bash experiments/Aurora-demo1/run_routed_vs_baseline.sh
+
+              echo "==== comparison.csv ===="
+              cat experiments/Aurora-demo1/figures/routed_vs_baseline_eval/comparison.csv
+              echo "==== summary.txt ===="
+              cat experiments/Aurora-demo1/figures/routed_vs_baseline_eval/summary.txt
+      volumes:
+        - name: shared
+          persistentVolumeClaim:
+            claimName: shared-data
+        - name: home-charlie
+          persistentVolumeClaim:
+            claimName: home-charlie-rwx
