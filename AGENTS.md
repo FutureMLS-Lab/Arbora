@@ -4,7 +4,7 @@
 **新 session 进来必读 §0**；其它各部分按需查。
 
 - **§0**（**Quick start**）：项目边界、双向 git 工作流、Claude 权限分级、SSH 操作手册、当前项目状态、关键文档索引。新 session 起步只看这一节就够开始干活。`§0.1 / §0.2` 是 project-specific（每次接入新项目要更新）；`§0.3–§0.7` 是 cross-project 通用模板（新项目直接复用）。
-- **Part A（§1–§3）**：hmt03 集群基础设施模板（SLURM 头部、conda、CUDA、NCCL、目录约定）。**完全跨项目通用**，新项目直接复用。
+- **Part A（§1–§3）**：集群与硬件（§1 含 hmt03 SLURM + Together k8s）以及 hmt03 的 SLURM 头部、conda、CUDA、NCCL 模板（§2–§3）。§2–§3 **跨项目通用**；§1 的 Together 段按当前算力维护。
 - **Part B（§4–§12）**：以 **SpecForge / Aurora-demo1** 为已落地实例的训练 / bench / 评估 / α_k 命令、事故表、文件速查。**项目特有**——接入新项目时这部分要重写，但目录组织、wave 分发、preflight+smoke 等**模式**可以照搬。Aurora-demo1 自身的 phase 表 + 命令在 `experiments/Aurora-demo1/README.md`，本文件 Part B 主要落 SpecForge draft-demo1/demo2 的命令模板。
 - **Part C（§13）**：AI Agent 操作纪律（长内容走工具参数、子代理收口、retry 换策略等）。**完全跨项目通用，一字不改**。
 - **Part D（§14）**：新项目接入流程模板。
@@ -30,6 +30,7 @@
 - **当前 branch**：`claude/phase8-replay-mitigation`（HEAD 跟随最新 commit，避免在文档里手写 hash 而过期）
 - **Bug catalog**：10 个 bugs 全 fixed (原 9 + bug 10 RESUME ckpt-loss)，所有 server / SLURM / bash arith / port collision / RESUME 教训 入 §0.5.5–§0.5.10。**RESUME_FROM_TIMELINE 模式 DEPRECATED**：所有 partial run 必须 force_archive 重跑
 - **不要做**：动训练 pipeline 核心逻辑（`specforge/core/`、`scripts/train_eagle3.py`、`_run_aurora_core.sh`）——已冻结，cross-seed + cross-target reproducibility 都靠它们没改。**写作期不接受"顺便重构"**。
+- **当前算力**：hmt03（SLURM）仍是历史模板；现在日常跑在 Together 两台 k8s 上（`research-common` student + CA West admin H200）。硬件与磁盘见 §1，**不要把 kubeconfig / token 写进仓库**。
 
 > 本项目 "Aurora" 一词在仓库各处出现时一律指 `togethercomputer/aurora`（online speculator training framework，arXiv:2602.06932）——即本仓库 `experiments/Aurora-demo1/vendor/aurora/` 的 vendor。
 
@@ -518,9 +519,13 @@ ssh gpupcy2 "tail -40 /tmp/precommit_init.log"
 
 # Part A — 集群基础设施（通用，跨项目复用）
 
-> 以下 §1–§3 是 hmt03 集群本身的属性，与具体项目无关。新项目接入时直接抄用，**只需要把 `cd <project_root>` 与 `conda activate <env>` 两处替换为新项目自己的值**。
+> §1 记录**当前在用的全部集群**（hmt03 SLURM + Together k8s）。§2–§3 仍是 hmt03 / SLURM 脚本模板，与具体项目无关；新项目抄用时**只需要把 `cd <project_root>` 与 `conda activate <env>` 两处换成新项目自己的值**。Together 段的密钥 / kubeconfig **不进仓库**。
 
 ## 1. 集群与硬件
+
+现在三套算力。日常 MoS / Aurora 作业主要在 Together k8s；hmt03 仍是本文件 SLURM 模板的来源。
+
+### 1.1 hmt03（SLURM）
 
 | 项 | 值 |
 |---|---|
@@ -535,6 +540,47 @@ ssh gpupcy2 "tail -40 /tmp/precommit_init.log"
 | 项目根目录约定 | `/data/home/<user>/rw/<sub>/<project>`（本项目: `.../speculative-decoding/SpecForge`）|
 
 > **关键差异**：**所有 GPU 节点（`gpuh2001` / `gpuh2002`）都无出网**，访问不到 `hf-mirror.com` 或任何外部 HF 资源；compute 节点上的脚本**必须**全部强制 HF 离线。只有登录节点能联网；模型 / 数据集 / pip 依赖必须先在登录节点上预热好（HF cache / conda env），GPU 节点才能命中。
+
+### 1.2 Together research-common（k8s, student）
+
+共享 research 集群。账号只覆盖自己的 namespace。
+
+| 项 | 值 |
+|---|---|
+| Cluster | `research-common` |
+| API | `https://research-common-h100-hn1.cloud.together.ai:6443` |
+| Context | `charlie-student` |
+| Namespace | `charlie-student` |
+| User | `student-access`（namespaced service account） |
+| 权限 | 本 namespace 的 pods / jobs / configmaps / PVC / events / logs / exec。**不能** list 集群级 nodes / namespaces / deployments / services |
+| 典型作业 | `aurora-8pass-cross-eval*`、`aurora-router-p1*` |
+
+| PVC | 大小 | Access | StorageClass | 状态 |
+|---|---|---|---|---|
+| `shared-data` | 100Ti | RWX | `shared-weka` | Bound |
+| `student-workspace` | 2Ti | RWX | `weka-data` | Bound |
+
+### 1.3 Together CA West（k8s, admin H200）
+
+Together Cloud 独立集群，区域 `s2.ca-west-1a`。admin 上下文。
+
+| 项 | 值 |
+|---|---|
+| Cluster id | `t-36c1fb1e-17ec-417c-a2ca-ab684898c169` |
+| API | `https://kube-api.t-36c1fb1e-17ec-417c-a2ca-ab684898c169.s2.ca-west-1a.cloud.together.ai:6443` |
+| Context | `t-36c1fb1e-17ec-417c-a2ca-ab684898c169-admin@t-36c1fb1e-17ec-417c-a2ca-ab684898c169` |
+| 认证 | cluster admin（client cert，**证书不进仓库**） |
+| Kubernetes | v1.31.1 |
+| 节点 | 3 control-plane + 2 GPU worker，均 Ready（2026-08-18） |
+| GPU worker | `gpu-dp-gb7th-jwfxb`、`gpu-dp-gb7th-sl9vz`：各 8× NVIDIA H200（~141 GiB）、~155.4 CPU、~1.70 Ti RAM、8× `nvidia.com/rdma_ib`；MIG capable，当前 `all-disabled` |
+| control-plane | `cp-cxjhb`、`cp-k8w4w`、`cp-wtcph` |
+| 作业位置 | `default` namespace，Ryan 的 pod 多以 `charlie-` 为前缀 |
+
+| PVC（`default`） | 大小 | Access | StorageClass | 状态 |
+|---|---|---|---|---|
+| `kimi-models` | 40Ti | RWX | `shared-wekafs` | Bound |
+| `sglang-cache` | 2Ti | RWX | `shared-wekafs` | Bound |
+| `barrys-setup-workspace` | 100Gi | RWX | `shared-wekafs` | Bound |
 
 ---
 
