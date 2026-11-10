@@ -8,13 +8,8 @@ serving/patches/*.patch
   sglang 0.5.12.post1 and to the main-branch commits f5866545186f27a8a01c1a083e8c32809b5506f3 and
   03aba9e6479788470750b884333f20cc270e06f6. Files copied from SGLang keep their original copyright headers.
 
-  sglang-0.5.12.post1-qwen3-8b.patch and sglang-0.5.12.post1-train-target.patch also carry changes that come from the
-  Aurora framework's changes to SGLang, MIT License (text in training/aurora/LICENSE), in these files under sglang/srt/:
-  entrypoints/engine.py, entrypoints/http_server.py, layers/logits_processor.py, managers/detokenizer_manager.py,
-  managers/io_struct.py, managers/schedule_batch.py, managers/scheduler.py, managers/scheduler_output_processor_mixin.py,
-  managers/scheduler_update_weights_mixin.py, managers/tokenizer_manager.py, model_executor/forward_batch_info.py,
-  model_executor/model_runner.py, models/dflash.py, models/qwen3_5.py, models/qwen3_next.py, models/qwen3_next_mtp.py,
-  server_args.py, speculative/dflash_worker.py, speculative/spec_training_info.py, utils/hf_transformers/common.py.
+  sglang-0.5.12.post1-qwen3-8b.patch and sglang-0.5.12.post1-train-target.patch also contain changes from the Aurora
+  framework, MIT License (text in training/aurora/LICENSE).
 
 training/speculators/patches/*.patch
   Modifications of speculators (https://github.com/vllm-project/speculators) at commit

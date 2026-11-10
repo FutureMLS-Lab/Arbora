@@ -33,7 +33,7 @@ produced here. Tables, figures and appendices are given with their numbers and t
 | `calibrate_selector.py` | CPU | Qwen3.8-27B: three recalibrations of the path scores, cross-fitted on two halves of the prompts |
 | `tree_multidraft.py` | CPU | Qwen3.8-27B: path-scorer trees of the 8 Arbora experts merged into one tree |
 
-Environments (repository README, Setup):
+Environments ([`docs/setup.md`](../../docs/setup.md), "Setup"):
 
 - `cpu` (`envs/cpu/bin/python`, `requirements.txt`: numpy, scikit-learn): the CPU tools of this directory;
   `calibrate_selector.py` needs scikit-learn, which only this environment has. `selector_headroom.py --tokenizer`

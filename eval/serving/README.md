@@ -35,7 +35,7 @@ in the paper.
 - H100 80GB GPUs. Qwen3-8B runs on one GPU; Qwen3.8-27B and the other ~30B targets on two (tensor parallel 2);
   GLM-5.3-Flash and MiniMax-M3.1-Flash on eight (tensor parallel 8); the released Qwen3-8B drafter on one.
 - The patched SGLang stacks under `${ARBORA_BUILD:-build}/serving/<stack>/` and the Python environments under
-  `${ARBORA_ENVS:-envs}/` (see the repository README). `methods.sh` lists which stack and environment each row uses:
+  `${ARBORA_ENVS:-envs}/` (see [`docs/setup.md`](../../docs/setup.md)). `methods.sh` lists which stack and environment each row uses:
 
   | Stacks | Environment | Rows |
   |---|---|---|
@@ -46,8 +46,8 @@ in the paper.
   | `minimax`, `minimax-samp` | `sglang-glm` | MiniMax-M3.1-Flash, five rows |
   | `ngram` | `sglang-glm` | the n-gram reference, and the target alone and DFlash2 with the released drafter, on unpatched SGLang |
 
-- Models. Targets and released drafters are loaded by their Hugging Face ids (table of ids and revisions in the
-  repository README; to pin a revision, download it and pass the directory with `TARGET` and `RELEASED_DRAFTER`;
+- Models. Targets and released drafters are loaded by their Hugging Face ids (table of ids and revisions in
+  [`docs/models-and-data.md`](../../docs/models-and-data.md); to pin a revision, download it and pass the directory with `TARGET` and `RELEASED_DRAFTER`;
   `DRAFT` replaces the draft of every row of a run). Our trained checkpoints are referred to as `ANON_HF/<name>`: these
   are placeholders for checkpoints to be released, and every script takes local directories. Download or train them and
   place them under `${ARBORA_MODELS:-models}/` with the local names listed at the top of `methods.sh`, or give any path
@@ -84,7 +84,7 @@ in the paper.
   0.4.2.post2). `methods.sh`, `eval/online/serve_online.sh` and `training/scripts/train_8b_aurora.sh` set
   `SGLANG_SKIP_SGL_KERNEL_VERSION_CHECK=1`, which skips the check; a server started by hand on these stacks needs it too.
 - The rows with Arbora experts on Qwen3-8B and Qwen3.8-27B compile CUDA kernels when the server starts and need a CUDA
-  toolkit on the host (repository README, "Setup").
+  toolkit on the host ([`docs/setup.md`](../../docs/setup.md), "Setup").
 
 Our Qwen3.8-27B checkpoints are in the speculators layout; convert them and add the path scorer (the scorer file is
 the `model.safetensors` of `ANON_HF/arbora-qwen3.8-27b-path-scorer`):
@@ -100,7 +100,7 @@ $PY $P/build_scorer_export.py $M/qwen3.8-27b-experts <path scorer>/model.safeten
 
 Two released drafters need a conversion first (only `config.json` of the target is read). The converted Qwen3-8B
 drafter also serves the DFlash2 row that the n-gram reference is compared with, on unpatched SGLang. The revisions are
-those of the repository README:
+those of [`docs/models-and-data.md`](../../docs/models-and-data.md):
 
 ```bash
 M=${ARBORA_MODELS:-models}
@@ -152,7 +152,7 @@ released drafter with the trained path scorer. The released Qwen3.8-27B and Qwen
 Drafters) use their released path selectors on every row.
 
 Checkpoint and config keys such as `specialist_*`, `token_moe*`, `exd`, `router_*` are historical names, kept so that
-saved weights load (repository README). Server switch names such as `ARBORA_DFLASH_ROUTER_*`, `ARBORA_DFLASH_FUSED_SHARED`
+saved weights load ([`docs/setup.md`](../../docs/setup.md), "Repository layout"). Server switch names such as `ARBORA_DFLASH_ROUTER_*`, `ARBORA_DFLASH_FUSED_SHARED`
 and `SGLANG_DFLASH_BENCH_ROUTE_TRACE` are historical too: with the switches of `methods.sh`, every draft pass of the rows
 with Arbora experts runs the frozen drafter with one Arbora expert at weight 1, and no router chooses an expert.
 
@@ -221,7 +221,7 @@ blocks of 8 positions; they draft 16 here, like every other row (Appendix B.1, P
 
 Set `EVAL=<evaluation prompt file>`, `PUB=data/public/built` and `S=eval/serving`.
 The Python tools below need only the standard library (`python3`), except `summarize_rounds.py --tokenizer`, which needs
-transformers (`envs/aurora/bin/python`), and the figure script, which needs matplotlib (repository README).
+transformers (`envs/aurora/bin/python`), and the figure script, which needs matplotlib ([`docs/reproducing.md`](../../docs/reproducing.md)).
 All result directories below are examples. The paper's Qwen3-8B and Qwen3.8-27B throughput commands ran with
 `BENCH_CPUS=<CPUs of the GPU's NUMA node>` in front of them: the two Table 1 blocks export it; set it the same way for the other
 sections on these targets. GLM-5.3-Flash and MiniMax-M3.1-Flash ran without it. It does not change AL.

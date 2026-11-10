@@ -1,4 +1,4 @@
-"""CPU check of the root README and the eval READMEs (DOCS): every command in their shell blocks names scripts that exist,
+"""CPU check of the root README, docs/ and the eval READMEs (DOCS): every command in their shell blocks names scripts that exist,
 options that those scripts accept, and (model, method) pairs that eval/serving/methods.sh resolves; every repository path
 in backticks exists. Needs bash and the standard library.
 
@@ -11,7 +11,7 @@ import shlex
 import subprocess
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-DOCS = ["README.md", "eval/serving/README.md", "eval/offline/README.md", "eval/online/README.md"]
+DOCS = ["README.md", "docs/setup.md", "docs/models-and-data.md", "docs/reproducing.md", "eval/serving/README.md", "eval/offline/README.md", "eval/online/README.md"]
 SCRIPT = re.compile(r"^[\w./-]+\.(sh|py)$")
 PATH = re.compile(r"`((?:serving|training|eval|data|tests|requirements)/[\w./-]+)`")
 # wrappers whose extra options are forwarded to another script

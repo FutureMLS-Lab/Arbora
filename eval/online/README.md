@@ -58,7 +58,7 @@ Build the stream and the held-out sets, then run the groups with `training/onlin
 versions stay under `SYNC_ROOT` (default `/dev/shm/online-sync`, a RAM disk that a restart clears): `eval_groups.sh`
 serves `v0` from there and copies the last version to `snap/`, and the lossless check also reads `v0` there, so run them
 before the machine restarts. `online_curves.py` and `ablation_table.py` need only the standard library; `fig_online.py`
-needs matplotlib (repository README).
+needs matplotlib ([`docs/reproducing.md`](../../docs/reproducing.md)).
 
 ```bash
 export ONLINE_DIR=runs/online TAG=live HELD=<online dir>/eval EVAL=<evaluation prompt file>
