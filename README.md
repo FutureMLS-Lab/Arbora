@@ -85,13 +85,13 @@ At T = 0, Arbora runs 3.3× as fast as the target decoding alone on Qwen3-8B and
 
 ### Public benchmarks
 
-On public code, chat and math benchmarks, Arbora is the fastest method on every benchmark, with its largest gains on
-MT-Bench ([as a table](docs/public-benchmarks.md)).
+On public code, chat and math benchmarks, Arbora is the fastest method for all four targets on every benchmark, with its
+largest gains on MT-Bench ([as a table](docs/public-benchmarks.md)).
 
 <p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/table-dark.svg">
-  <img width="92%" alt="Public benchmarks, greedy decoding: Arbora's gain over DFlash2 in throughput and acceptance length, and the measured AL and tokens per second of DFlash2, DFlash2 + DDTree and Arbora on HumanEval, MBPP, MT-Bench turns 1 and 2, GSM8K and MATH-500, for Qwen3-8B and Qwen3.8-27B. The same numbers are in docs/public-benchmarks.md." src="docs/assets/table-light.svg">
+  <img width="92%" alt="Public benchmarks, greedy decoding: Arbora's gain over DFlash2 in throughput and acceptance length, and the measured AL and tokens per second of DFlash2, DFlash2 + DDTree and Arbora on HumanEval, MBPP, MT-Bench turns 1 and 2, GSM8K and MATH-500, for Qwen3-8B, Qwen3.8-27B, GLM-5.3-Flash and MiniMax-M3.1-Flash. The same numbers are in docs/public-benchmarks.md." src="docs/assets/table-light.svg">
 </picture>
 </p>
 
