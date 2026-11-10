@@ -1,0 +1,584 @@
+--- a/sglang/srt/layers/attention/flashattention_backend.py
++++ b/sglang/srt/layers/attention/flashattention_backend.py
+@@ -1179,6 +1179,89 @@
+ 
+         self.forward_metadata = metadata
+ 
++    def _arbora_tree_part_on(self):
++        on = self.__dict__.get("_arbora_tp_on")
++        if on is None:
++            env = __import__("os").environ
++            n = int(self.speculative_num_draft_tokens or 0)
++            on = self._arbora_tp_on = (
++                env.get("ARBORA_D2_TREE") == "1" and env.get("ARBORA_TREE_PART", "1") == "1" and self.topk > 1
++                and not self.is_draft_runner and n >= 16 and n & (n - 1) == 0
++            )
++        return on
++
++    def _arbora_ancm_rows(self, bs, n):
++        self._arbora_ancm_bs = None
++        if not self._arbora_tree_part_on():
++            return None
++        if n != self.speculative_num_draft_tokens:
++            raise RuntimeError(
++                f"tree verification: a tree of {n} nodes, the target backend is sized for "
++                f"{self.speculative_num_draft_tokens}"
++            )
++        buf = getattr(self, "_arbora_ancm_buf", None)
++        if buf is None or buf.shape[0] < bs:
++            buf = getattr(self, "_arbora_ancm_big", None)
++            if buf is None or buf.shape[0] < bs:
++                buf = self._arbora_ancm_big = torch.empty((max(bs, 8), n, n), dtype=torch.int8, device=self.device)
++        self._arbora_ancm_cur, self._arbora_ancm_bs = buf, bs
++        return buf[:bs]
++
++    def _arbora_tree_ancm(self, q_rows, k):
++        if k is None or not self._arbora_tree_part_on():
++            return None
++        n = int(self.speculative_num_draft_tokens)
++        if q_rows % n:
++            return None
++        bs = q_rows // n
++        buf = getattr(self, "_arbora_ancm_buf", None)
++        if buf is not None and buf.shape[0] >= bs:
++            return buf[:bs]
++        if torch.cuda.is_current_stream_capturing() or self.__dict__.get("_arbora_ancm_bs") != bs:
++            return None
++        return self._arbora_ancm_cur[:bs]
++
++    def _arbora_verify_attn(self, q, k, v, layer, forward_batch, metadata):
++        env = __import__("os").environ
++        n = int(self.speculative_num_draft_tokens or 0)
++        if (
++            k is None
++            or self.use_mla
++            or self.page_size != 1
++            or env.get("ARBORA_VERIFY_ATTN", "1") != "1"
++            or str(n) not in env.get("ARBORA_VERIFY_ATTN_NODES", "16").split(",")
++            or layer.head_dim != layer.v_head_dim
++            or layer.head_dim > 256
++        ):
++            return None
++        qv = q.contiguous().view(-1, layer.tp_q_head_num, layer.head_dim)
++        max_bs = int(env.get("ARBORA_VERIFY_ATTN_MAX_BS", "2"))
++        if qv.shape[0] > n * max_bs:
++            return None
++        from sglang.srt.speculative import arbora_verify_attn as VA
++
++        ws = self.__dict__.get("_arbora_va_ws")
++        if ws is None:
++            if torch.cuda.is_current_stream_capturing():
++                return None
++            ws = self._arbora_va_ws = VA.Workspace()
++            ws.get(n * 8 * max_bs * layer.tp_q_head_num, layer.head_dim, qv.device)
++        if ws.po.shape[0] < qv.shape[0] * 8 * layer.tp_q_head_num or ws.po.shape[1] != layer.head_dim:
++            return None
++        ancm = self._arbora_tree_ancm(qv.shape[0], k)
++        if ancm is None:
++            return None
++        key_cache, value_cache = self.get_paged_mha_kv_cache(layer)
++        if key_cache.dtype != qv.dtype or k.dtype != qv.dtype:
++            return None
++        out = getattr(forward_batch, "_attn_output", None)
++        out = out.view(-1, layer.tp_q_head_num, layer.v_head_dim) if out is not None else None
++        o = VA.verify_attn(
++            qv, k.view(-1, layer.tp_k_head_num, layer.head_dim), v.view(-1, layer.tp_v_head_num, layer.v_head_dim),
++            key_cache, value_cache, metadata.page_table, metadata.cache_seqlens_int32, ancm, layer.scaling, out=out,
++            ws=ws, num_splits=8, prefix_offset=0, block_n=64, nn=n)
++        return o.view(-1, layer.tp_q_head_num * layer.v_head_dim)
++
+     def get_paged_mha_kv_cache(
+         self,
+         layer: RadixAttention,
+@@ -1372,6 +1455,17 @@
+             and self.topk > 1
+             and not is_swa_layer
+         )
++        if (
++            use_cascade_attn
++            and not use_local_attn
++            and sinks is None
++            and score_mod is None
++            and rel_bias is None
++            and not layer.logit_cap
++        ):
++            _o = self._arbora_verify_attn(q, k, v, layer, forward_batch, metadata)
++            if _o is not None:
++                return _o
+ 
+         kwargs = {}
+         if sinks is not None:
+@@ -1573,6 +1667,30 @@
+ 
+             if use_cascade_attn:
+                 o, softmax_lse, *rest = result
++                _q_tp = q.contiguous().view(-1, layer.tp_q_head_num, layer.head_dim)
++                _ancm = (
++                    self._arbora_tree_ancm(_q_tp.shape[0], k)
++                    if (
++                        not kwargs
++                        and not layer.logit_cap
++                        and not use_local_attn
++                        and k is not None
++                        and k.dtype == _q_tp.dtype
++                        and key_cache.dtype == _q_tp.dtype
++                        and layer.head_dim == layer.v_head_dim
++                        and layer.head_dim & (layer.head_dim - 1) == 0
++                    )
++                    else None
++                )
++                if _ancm is not None:
++                    from sglang.srt.speculative import arbora_tree_part as TP
++
++                    o = TP.tree_part_merge(
++                        o, softmax_lse, _q_tp, k.view(-1, layer.tp_k_head_num, layer.head_dim),
++                        v.view(-1, layer.tp_v_head_num, layer.v_head_dim), _ancm, layer.scaling)
++                    return o.view(-1, layer.tp_q_head_num * layer.v_head_dim)
++                if torch.cuda.is_current_stream_capturing():
++                    self._arbora_tp_fallback = True
+                 o_expand, softmax_lse_expand, *rest_expand = flash_attn_with_kvcache(
+                     q=q.contiguous().view(-1, layer.tp_q_head_num, layer.head_dim),
+                     # Here metadata_expand.page_table is not divided with page_size.
+@@ -2382,6 +2500,12 @@
+                     device=self.device,
+                 )
+ 
++        if self._arbora_tree_part_on():
++            _n = int(self.speculative_num_draft_tokens)
++            self._arbora_ancm_buf = (
++                torch.eye(_n, dtype=torch.int8, device=self.device).expand(max_bs, _n, _n).contiguous()
++            )
++            self._arbora_tp_fallback = False
+         if self.topk > 1:
+             self.target_verify_metadata_topk_normal = {
+                 "cache_seqlens": torch.zeros(
+@@ -2994,65 +3118,68 @@
+ 
+                 # 2. The second half of metadata for draft tokens (per_batch_num_tokens = topk)
+                 metadata_expand = self.target_verify_metadata_topk_expand[bs]
++                if not (
++                    self._arbora_tree_part_on()
++                    and getattr(self, "_arbora_ancm_buf", None) is not None
++                    and not getattr(self, "_arbora_tp_fallback", True)
++                    and not self.has_swa
++                ):
+ 
+-                # metadata_expand.max_seq_len_q = 1, already set in capture
+-                # metadata_expand.cu_seqlens_q already set in capture
+-                offsets = torch.arange(
+-                    self.speculative_num_draft_tokens, device=device
+-                ).unsqueeze(
+-                    0
+-                )  # shape: (1, self.speculative_num_draft_tokens)
+-
+-                cols = offsets.expand(seq_lens.numel(), -1) + seq_lens.unsqueeze(1)
+-                cum_len = torch.nn.functional.pad(
+-                    torch.cumsum(
+-                        (
+-                            seq_lens + self.speculative_num_draft_tokens
+-                        ).repeat_interleave(self.speculative_num_draft_tokens),
+-                        dim=0,
+-                    ),
+-                    (1, 0),
+-                )[:-1]
+-                mask_extraction_indices = (
+-                    cols.repeat_interleave(self.speculative_num_draft_tokens, dim=0)
+-                    + cum_len[:, None]
+-                ).view(1, -1)
+-                # avoid extracting padded seq indices which will be out of boundary
+-                mask_extraction_indices[
+-                    :,
+-                    spec_info.positions.numel() * self.speculative_num_draft_tokens :,
+-                ].fill_(0)
+-                mask = spec_info.custom_mask[mask_extraction_indices].view(
+-                    -1, self.speculative_num_draft_tokens
+-                )  # (bsz * draft_num, draft_num)
+-
+-                col_indices = offsets.expand(
+-                    mask.shape[0], self.speculative_num_draft_tokens
+-                )
+-                keys = torch.where(
+-                    mask,
+-                    col_indices,
+-                    col_indices + self.speculative_num_draft_tokens,
+-                )
+-                _, sort_order = torch.sort(keys, dim=1)
+-
+-                non_masked_page_table = (
+-                    self.req_to_token[req_pool_indices, :]
+-                    .gather(1, cols)
+-                    .repeat_interleave(self.speculative_num_draft_tokens, dim=0)
+-                )  # (bsz, draft_num)
+-
+-                metadata_expand.page_table.copy_(
+-                    non_masked_page_table.gather(1, sort_order)
+-                )
+-                metadata_expand.cache_seqlens_int32.copy_(mask.sum(dim=1))
+-                metadata_expand.cu_seqlens_k[1:].copy_(
+-                    torch.cumsum(
+-                        metadata_expand.cache_seqlens_int32,
+-                        dim=0,
+-                        dtype=torch.int32,
++                    offsets = torch.arange(
++                        self.speculative_num_draft_tokens, device=device
++                    ).unsqueeze(
++                        0
++                    )
++
++                    cols = offsets.expand(seq_lens.numel(), -1) + seq_lens.unsqueeze(1)
++                    cum_len = torch.nn.functional.pad(
++                        torch.cumsum(
++                            (
++                                seq_lens + self.speculative_num_draft_tokens
++                            ).repeat_interleave(self.speculative_num_draft_tokens),
++                            dim=0,
++                        ),
++                        (1, 0),
++                    )[:-1]
++                    mask_extraction_indices = (
++                        cols.repeat_interleave(self.speculative_num_draft_tokens, dim=0)
++                        + cum_len[:, None]
++                    ).view(1, -1)
++                    mask_extraction_indices[
++                        :,
++                        spec_info.positions.numel() * self.speculative_num_draft_tokens :,
++                    ].fill_(0)
++                    mask = spec_info.custom_mask[mask_extraction_indices].view(
++                        -1, self.speculative_num_draft_tokens
++                    )
++
++                    col_indices = offsets.expand(
++                        mask.shape[0], self.speculative_num_draft_tokens
++                    )
++                    keys = torch.where(
++                        mask,
++                        col_indices,
++                        col_indices + self.speculative_num_draft_tokens,
++                    )
++                    _, sort_order = torch.sort(keys, dim=1)
++
++                    non_masked_page_table = (
++                        self.req_to_token[req_pool_indices, :]
++                        .gather(1, cols)
++                        .repeat_interleave(self.speculative_num_draft_tokens, dim=0)
++                    )
++
++                    metadata_expand.page_table.copy_(
++                        non_masked_page_table.gather(1, sort_order)
++                    )
++                    metadata_expand.cache_seqlens_int32.copy_(mask.sum(dim=1))
++                    metadata_expand.cu_seqlens_k[1:].copy_(
++                        torch.cumsum(
++                            metadata_expand.cache_seqlens_int32,
++                            dim=0,
++                            dtype=torch.int32,
++                        )
+                     )
+-                )
+                 if self.has_swa:
+                     metadata_swa = self.target_verify_metadata_topk_swa[bs]
+                     self._init_sliding_window_attn_spec_metadata(
+--- a/sglang/srt/speculative/arbora_tree_kv_move.py
++++ b/sglang/srt/speculative/arbora_tree_kv_move.py
+@@ -0,0 +1,37 @@
++from __future__ import annotations
++
++import triton
++import triton.language as tl
++
++
++@triton.jit
++def _tree_kv_move_kernel(data_ptrs, strides, tgt_ptr, src_ptr, NN: tl.constexpr, BYTES: tl.constexpr):
++    bid = tl.program_id(0)
++    tid = tl.program_id(1)
++    b = tl.program_id(2).to(tl.int64)
++    stride = tl.load(strides + bid).to(tl.int64)
++    base = tl.cast(tl.load(data_ptrs + bid), tl.pointer_type(tl.uint8))
++    off = tid * BYTES + tl.arange(0, BYTES)
++    mb = off < stride
++    j = tl.arange(0, NN)
++    src = tl.load(src_ptr + b * NN + j).to(tl.int64)
++    tgt = tl.load(tgt_ptr + b * NN + j).to(tl.int64)
++    vals = tl.load(base + src[:, None] * stride + off[None, :], mask=mb[None, :])
++    tl.debug_barrier()
++    tl.store(base + tgt[:, None] * stride + off[None, :], vals, mask=mb[None, :])
++
++
++def pool_tables(pool):
++    if getattr(pool, "swa_kv_pool", None) is not None or "SWA" in type(pool).__name__:
++        return None
++    for p in (pool, getattr(pool, "full_kv_pool", None)):
++        if p is not None and getattr(p, "data_ptrs", None) is not None and getattr(p, "data_strides", None) is not None:
++            return p.data_ptrs, p.data_strides, int(p.data_strides.max())
++    return None
++
++
++def tree_kv_move(tables, tgt_2d, src_2d, bytes_per_tile=512):
++    data_ptrs, strides, row = tables
++    B, NN = tgt_2d.shape
++    _tree_kv_move_kernel[(data_ptrs.numel(), triton.cdiv(row, bytes_per_tile), B)](
++        data_ptrs, strides, tgt_2d, src_2d, NN=NN, BYTES=bytes_per_tile, num_warps=4)
+--- a/sglang/srt/speculative/arbora_tree_part.py
++++ b/sglang/srt/speculative/arbora_tree_part.py
+@@ -0,0 +1,53 @@
++from __future__ import annotations
++
++import torch
++import triton
++import triton.language as tl
++
++
++@triton.jit
++def _tree_part_merge_kernel(o_ptr, lse_ptr, q_ptr, k_ptr, v_ptr, m_ptr, scale,
++                            stride_ot, stride_oh, stride_lh, stride_lt, stride_qt, stride_qh,
++                            stride_kt, stride_kh, stride_vt, stride_vh,
++                            NN: tl.constexpr, D: tl.constexpr, GQA: tl.constexpr, USE_GDC: tl.constexpr = False):
++    if USE_GDC:
++        tl.extra.cuda.gdc_wait()
++        tl.extra.cuda.gdc_launch_dependents()
++    h = tl.program_id(0)
++    b = tl.program_id(1).to(tl.int64)
++    kh = h // GQA
++    t = tl.arange(0, NN)
++    d = tl.arange(0, D)
++    rows = b * NN + t
++    q = tl.load(q_ptr + rows[:, None] * stride_qt + h * stride_qh + d[None, :])
++    k = tl.load(k_ptr + rows[:, None] * stride_kt + kh * stride_kh + d[None, :])
++    s = tl.dot(q, tl.trans(k)) * scale
++    anc = tl.load(m_ptr + b * NN * NN + t[:, None] * NN + t[None, :]) != 0
++    s = tl.where(anc, s, float("-inf"))
++    m = tl.max(s, 1)
++    p = tl.exp(s - m[:, None])
++    l_t = tl.sum(p, 1)
++    v = tl.load(v_ptr + rows[:, None] * stride_vt + kh * stride_vh + d[None, :])
++    o_t = tl.dot(p.to(v.dtype), v) / l_t[:, None]
++    lse_t = m + tl.log(l_t)
++    lse_p = tl.load(lse_ptr + h * stride_lh + rows * stride_lt)
++    mx = tl.maximum(lse_p, lse_t)
++    w_p = tl.exp(lse_p - mx)
++    w_t = tl.exp(lse_t - mx)
++    inv = 1.0 / (w_p + w_t)
++    po = o_ptr + rows[:, None] * stride_ot + h * stride_oh + d[None, :]
++    o_p = tl.load(po).to(tl.float32)
++    out = o_p * (w_p * inv)[:, None] + o_t * (w_t * inv)[:, None]
++    tl.store(po, out.to(o_ptr.dtype.element_ty))
++
++
++def tree_part_merge(o, lse, q, k, v, ancm, scale, num_warps=None):
++    B, NN = ancm.shape[0], ancm.shape[1]
++    HQ, D = q.shape[1], q.shape[2]
++    HK = k.shape[1]
++    _tree_part_merge_kernel[(HQ, B)](
++        o, lse, q, k, v, ancm, scale,
++        o.stride(0), o.stride(1), lse.stride(0), lse.stride(1), q.stride(0), q.stride(1),
++        k.stride(0), k.stride(1), v.stride(0), v.stride(1),
++        NN=NN, D=D, GQA=HQ // HK, num_warps=num_warps or (4 if NN <= 16 else 8))
++    return o
+--- a/sglang/srt/speculative/arbora_verify_attn.py
++++ b/sglang/srt/speculative/arbora_verify_attn.py
+@@ -0,0 +1,138 @@
++from __future__ import annotations
++
++import torch
++import triton
++import triton.language as tl
++
++LOG2E = 1.4426950408889634
++
++
++@triton.jit
++def _va_split_kernel(q_ptr, kc_ptr, vc_ptr, pt_ptr, pre_ptr, po_ptr, pm_ptr, pl_ptr, scale2,
++                     stride_qt, stride_qh, stride_kcs, stride_kch, stride_vcs, stride_vch, stride_pt,
++                     S: tl.constexpr, NN: tl.constexpr, D: tl.constexpr, GQA: tl.constexpr, HQ: tl.constexpr,
++                     BLOCK_N: tl.constexpr, PRE_OFF: tl.constexpr):
++    h = tl.program_id(0)
++    s = tl.program_id(1)
++    b = tl.program_id(2).to(tl.int64)
++    kh = h // GQA
++    t = tl.arange(0, NN)
++    d = tl.arange(0, D)
++    P = tl.load(pre_ptr + b).to(tl.int32) - PRE_OFF
++    chunk = (P + S - 1) // S
++    lo = s * chunk
++    hi = tl.minimum(lo + chunk, P)
++    q = tl.load(q_ptr + (b * NN + t)[:, None] * stride_qt + h * stride_qh + d[None, :])
++    m_i = tl.full((NN,), float("-inf"), tl.float32)
++    l_i = tl.zeros((NN,), tl.float32)
++    acc = tl.zeros((NN, D), tl.float32)
++    for start in range(lo, hi, BLOCK_N):
++        n = start + tl.arange(0, BLOCK_N)
++        nm = n < hi
++        slot = tl.load(pt_ptr + b * stride_pt + n, mask=nm, other=0).to(tl.int64)
++        k = tl.load(kc_ptr + slot[:, None] * stride_kcs + kh * stride_kch + d[None, :], mask=nm[:, None], other=0.0)
++        sc = tl.dot(q, tl.trans(k)) * scale2
++        sc = tl.where(nm[None, :], sc, float("-inf"))
++        m_new = tl.maximum(m_i, tl.max(sc, 1))
++        alpha = tl.exp2(m_i - m_new)
++        p = tl.exp2(sc - m_new[:, None])
++        l_i = l_i * alpha + tl.sum(p, 1)
++        v = tl.load(vc_ptr + slot[:, None] * stride_vcs + kh * stride_vch + d[None, :], mask=nm[:, None], other=0.0)
++        acc = acc * alpha[:, None] + tl.dot(p.to(v.dtype), v)
++        m_i = m_new
++    base = (b * S + s) * NN + t
++    tl.store(po_ptr + (base * HQ + h)[:, None] * D + d[None, :], acc)
++    tl.store(pm_ptr + base * HQ + h, m_i)
++    tl.store(pl_ptr + base * HQ + h, l_i)
++
++
++@triton.jit
++def _va_combine_kernel(q_ptr, k_ptr, v_ptr, m_ptr, po_ptr, pm_ptr, pl_ptr, o_ptr, scale2,
++                       stride_qt, stride_qh, stride_kt, stride_kh, stride_vt, stride_vh, stride_ot, stride_oh,
++                       S: tl.constexpr, NN: tl.constexpr, D: tl.constexpr, DB: tl.constexpr, GQA: tl.constexpr,
++                       HQ: tl.constexpr, IS_TREE: tl.constexpr):
++    h = tl.program_id(0)
++    i_d = tl.program_id(1)
++    b = tl.program_id(2).to(tl.int64)
++    kh = h // GQA
++    t = tl.arange(0, NN)
++    d = tl.arange(0, D)
++    dd = i_d * DB + tl.arange(0, DB)
++    rows = b * NN + t
++    q = tl.load(q_ptr + rows[:, None] * stride_qt + h * stride_qh + d[None, :])
++    k = tl.load(k_ptr + rows[:, None] * stride_kt + kh * stride_kh + d[None, :])
++    sc = tl.dot(q, tl.trans(k)) * scale2
++    if IS_TREE:
++        keep = tl.load(m_ptr + b * NN * NN + t[:, None] * NN + t[None, :]) != 0
++    else:
++        keep = t[:, None] >= t[None, :]
++    sc = tl.where(keep, sc, float("-inf"))
++    m_t = tl.max(sc, 1)
++    p = tl.exp2(sc - m_t[:, None])
++    l_t = tl.sum(p, 1)
++    v = tl.load(v_ptr + rows[:, None] * stride_vt + kh * stride_vh + dd[None, :])
++    acc = tl.dot(p.to(v.dtype), v)
++    sidx = tl.arange(0, S)
++    prow = (b * S + sidx)[:, None] * NN + t[None, :]
++    pm = tl.load(pm_ptr + prow * HQ + h)
++    pl = tl.load(pl_ptr + prow * HQ + h)
++    mx = tl.maximum(m_t, tl.max(pm, 0))
++    w = tl.exp2(pm - mx[None, :])
++    w_t = tl.exp2(m_t - mx)
++    den = l_t * w_t + tl.sum(pl * w, 0)
++    acc = acc * w_t[:, None]
++    for s in tl.static_range(S):
++        ws = tl.sum(tl.where(sidx[:, None] == s, w, 0.0), 0)
++        part = tl.load(po_ptr + (((b * S + s) * NN + t) * HQ + h)[:, None] * D + dd[None, :])
++        acc += part * ws[:, None]
++    out = acc / den[:, None]
++    tl.store(o_ptr + rows[:, None] * stride_ot + h * stride_oh + dd[None, :], out.to(o_ptr.dtype.element_ty))
++
++
++def workspace_rows(max_requests, num_heads, NN=16):
++    return max(b * splits_for(b, num_heads) * NN * num_heads for b in range(1, max_requests + 1))
++
++
++def splits_for(num_requests, num_heads):
++    s = max(1, min(32, triton.next_power_of_2(max(1, 264 // max(1, num_heads * num_requests)))))
++    return s
++
++
++class Workspace:
++
++    def __init__(self):
++        self.po = self.pm = self.pl = None
++
++    def get(self, rows, D, device):
++        if self.po is None or self.po.shape[0] < rows:
++            if torch.cuda.is_current_stream_capturing():
++                raise RuntimeError("verify_attn: workspace too small inside graph capture")
++            self.po = torch.empty(rows, D, dtype=torch.float32, device=device)
++            self.pm = torch.empty(rows, dtype=torch.float32, device=device)
++            self.pl = torch.empty(rows, dtype=torch.float32, device=device)
++        return self.po, self.pm, self.pl
++
++
++def verify_attn(q, k, v, key_cache, value_cache, page_table, prefix_lens, ancm, scale, out=None, ws=None,
++                num_splits=None, prefix_offset=0, block_n=64, nn=16):
++    T, HQ, D = q.shape
++    HK = k.shape[1]
++    NN = int(nn)
++    B = T // NN
++    S = num_splits or splits_for(B, HQ)
++    ws = ws or Workspace()
++    po, pm, pl = ws.get(B * S * NN * HQ, D, q.device)
++    scale2 = scale * LOG2E
++    _va_split_kernel[(HQ, S, B)](
++        q, key_cache, value_cache, page_table, prefix_lens, po, pm, pl, scale2,
++        q.stride(0), q.stride(1), key_cache.stride(0), key_cache.stride(2), value_cache.stride(0),
++        value_cache.stride(2), page_table.stride(0),
++        S=S, NN=NN, D=D, GQA=HQ // HK, HQ=HQ, BLOCK_N=block_n, PRE_OFF=prefix_offset, num_warps=4, num_stages=2)
++    if out is None:
++        out = torch.empty_like(q)
++    DB = 64
++    _va_combine_kernel[(HQ, D // DB, B)](
++        q, k, v, ancm if ancm is not None else prefix_lens, po, pm, pl, out, scale2,
++        q.stride(0), q.stride(1), k.stride(0), k.stride(1), v.stride(0), v.stride(1), out.stride(0), out.stride(1),
++        S=S, NN=NN, D=D, DB=DB, GQA=HQ // HK, HQ=HQ, IS_TREE=ancm is not None, num_warps=4)
++    return out
+--- a/sglang/srt/speculative/dflash2_tree.py
++++ b/sglang/srt/speculative/dflash2_tree.py
+@@ -159,6 +159,42 @@
+                       for b in range(bs)])
+ 
+ 
++def _arbora_ancm_fill(w, anc, bs, n):
++    fb = _full_attn_backend(w)
++    rows = getattr(fb, "_arbora_ancm_rows", None)
++    buf = rows(bs, n) if rows is not None else None
++    if buf is None:
++        return None
++    buf.copy_(anc)
++    return fb
++
++
++def _arbora_move_tree_kv(w, tgt_2d, src_2d):
++    pool = w.target_worker.model_runner.token_to_kv_pool
++    tgt, src = tgt_2d.to(torch.int64).contiguous(), src_2d.to(torch.int64).contiguous()
++    n = int(tgt.shape[1])
++    tables = getattr(w, "_arbora_kv_move_tables", None)
++    if tables is None:
++        tables = False
++        full = getattr(pool, "full_kv_pool", None)
++        full = pool if full is None else full
++        if os.environ.get("ARBORA_TREE_KV_MOVE", "1") == "1" and not (
++            getattr(full, "use_hnd", False)
++            or getattr(full, "use_native_move_kv_cache", False)
++            or getattr(full, "k_scale_buffer", None) is not None
++        ):
++            from sglang.srt.speculative import arbora_tree_kv_move as KM
++
++            tables = KM.pool_tables(pool) or False
++        w._arbora_kv_move_tables = tables
++    if tables and n & (n - 1) == 0:
++        from sglang.srt.speculative import arbora_tree_kv_move as KM
++
++        KM.tree_kv_move(tables, tgt, src, bytes_per_tile=max(128, 1 << ((8192 // n).bit_length() - 1)))
++        return
++    pool.move_kv_cache(tgt.reshape(-1), src.reshape(-1))
++
++
+ def tree_step(w, *, batch, bs, block_ids, positions_2d, verify_out_cache_loc, verify_out_cache_loc_2d, prefix_lens,
+               draft_input, block_size, on_publish, folded):
+     from sglang.srt.managers.scheduler import GenerationBatchResult
+@@ -215,8 +251,11 @@
+     verify_forward_batch, _ = verify_input.prepare_for_verify(batch, w.target_worker)
+     batch.seq_lens_cpu, batch.seq_lens_sum = seq_lens_cpu_backup, seq_lens_sum_backup
+ 
++    _tp_fb = _arbora_ancm_fill(w, anc, bs, n)
+     target_out = w.target_worker.forward_batch_generation(
+         batch=None, forward_batch=verify_forward_batch, is_verify=True, skip_attn_backend_init=True)
++    if _tp_fb is not None:
++        _tp_fb._arbora_ancm_bs = None
+     logits_output = target_out.logits_output
+     predict = logits_output.next_token_logits.argmax(dim=-1).view(bs, n)
+ 
+@@ -246,8 +285,7 @@
+             req_pool_indices=batch.req_pool_indices[:bs],
+         )
+ 
+-    w.target_worker.model_runner.token_to_kv_pool.move_kv_cache(
+-        verify_out_cache_loc_2d.reshape(-1).to(torch.int64), src_loc.reshape(-1).to(torch.int64))
++    _arbora_move_tree_kv(w, verify_out_cache_loc_2d, src_loc)
+ 
+     new_seq_lens = prefix_lens + commit_lens.to(prefix_lens.dtype)
+     if on_publish is not None:

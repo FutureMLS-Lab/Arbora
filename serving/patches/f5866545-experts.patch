@@ -1,0 +1,2264 @@
+--- a/sglang/srt/layers/attention/flashattention_backend.py
++++ b/sglang/srt/layers/attention/flashattention_backend.py
+@@ -1179,6 +1179,89 @@
+ 
+         self.forward_metadata = metadata
+ 
++    def _arbora_tree_part_on(self):
++        on = self.__dict__.get("_arbora_tp_on")
++        if on is None:
++            env = __import__("os").environ
++            n = int(self.speculative_num_draft_tokens or 0)
++            on = self._arbora_tp_on = (
++                env.get("ARBORA_D2_TREE") == "1" and env.get("ARBORA_TREE_PART", "1") == "1" and self.topk > 1
++                and not self.is_draft_runner and n >= 16 and n & (n - 1) == 0
++            )
++        return on
++
++    def _arbora_ancm_rows(self, bs, n):
++        self._arbora_ancm_bs = None
++        if not self._arbora_tree_part_on():
++            return None
++        if n != self.speculative_num_draft_tokens:
++            raise RuntimeError(
++                f"tree verification: a tree of {n} nodes, the target backend is sized for "
++                f"{self.speculative_num_draft_tokens}"
++            )
++        buf = getattr(self, "_arbora_ancm_buf", None)
++        if buf is None or buf.shape[0] < bs:
++            buf = getattr(self, "_arbora_ancm_big", None)
++            if buf is None or buf.shape[0] < bs:
++                buf = self._arbora_ancm_big = torch.empty((max(bs, 8), n, n), dtype=torch.int8, device=self.device)
++        self._arbora_ancm_cur, self._arbora_ancm_bs = buf, bs
++        return buf[:bs]
++
++    def _arbora_tree_ancm(self, q_rows, k):
++        if k is None or not self._arbora_tree_part_on():
++            return None
++        n = int(self.speculative_num_draft_tokens)
++        if q_rows % n:
++            return None
++        bs = q_rows // n
++        buf = getattr(self, "_arbora_ancm_buf", None)
++        if buf is not None and buf.shape[0] >= bs:
++            return buf[:bs]
++        if torch.cuda.is_current_stream_capturing() or self.__dict__.get("_arbora_ancm_bs") != bs:
++            return None
++        return self._arbora_ancm_cur[:bs]
++
++    def _arbora_verify_attn(self, q, k, v, layer, forward_batch, metadata):
++        env = __import__("os").environ
++        n = int(self.speculative_num_draft_tokens or 0)
++        if (
++            k is None
++            or self.use_mla
++            or self.page_size != 1
++            or env.get("ARBORA_VERIFY_ATTN", "1") != "1"
++            or str(n) not in env.get("ARBORA_VERIFY_ATTN_NODES", "16").split(",")
++            or layer.head_dim != layer.v_head_dim
++            or layer.head_dim > 256
++        ):
++            return None
++        qv = q.contiguous().view(-1, layer.tp_q_head_num, layer.head_dim)
++        max_bs = int(env.get("ARBORA_VERIFY_ATTN_MAX_BS", "2"))
++        if qv.shape[0] > n * max_bs:
++            return None
++        from sglang.srt.speculative import arbora_verify_attn as VA
++
++        ws = self.__dict__.get("_arbora_va_ws")
++        if ws is None:
++            if torch.cuda.is_current_stream_capturing():
++                return None
++            ws = self._arbora_va_ws = VA.Workspace()
++            ws.get(n * 8 * max_bs * layer.tp_q_head_num, layer.head_dim, qv.device)
++        if ws.po.shape[0] < qv.shape[0] * 8 * layer.tp_q_head_num or ws.po.shape[1] != layer.head_dim:
++            return None
++        ancm = self._arbora_tree_ancm(qv.shape[0], k)
++        if ancm is None:
++            return None
++        key_cache, value_cache = self.get_paged_mha_kv_cache(layer)
++        if key_cache.dtype != qv.dtype or k.dtype != qv.dtype:
++            return None
++        out = getattr(forward_batch, "_attn_output", None)
++        out = out.view(-1, layer.tp_q_head_num, layer.v_head_dim) if out is not None else None
++        o = VA.verify_attn(
++            qv, k.view(-1, layer.tp_k_head_num, layer.head_dim), v.view(-1, layer.tp_v_head_num, layer.v_head_dim),
++            key_cache, value_cache, metadata.page_table, metadata.cache_seqlens_int32, ancm, layer.scaling, out=out,
++            ws=ws, num_splits=8, prefix_offset=0, block_n=64, nn=n)
++        return o.view(-1, layer.tp_q_head_num * layer.v_head_dim)
++
+     def get_paged_mha_kv_cache(
+         self,
+         layer: RadixAttention,
+@@ -1372,6 +1455,17 @@
+             and self.topk > 1
+             and not is_swa_layer
+         )
++        if (
++            use_cascade_attn
++            and not use_local_attn
++            and sinks is None
++            and score_mod is None
++            and rel_bias is None
++            and not layer.logit_cap
++        ):
++            _o = self._arbora_verify_attn(q, k, v, layer, forward_batch, metadata)
++            if _o is not None:
++                return _o
+ 
+         kwargs = {}
+         if sinks is not None:
+@@ -1573,6 +1667,30 @@
+ 
+             if use_cascade_attn:
+                 o, softmax_lse, *rest = result
++                _q_tp = q.contiguous().view(-1, layer.tp_q_head_num, layer.head_dim)
++                _ancm = (
++                    self._arbora_tree_ancm(_q_tp.shape[0], k)
++                    if (
++                        not kwargs
++                        and not layer.logit_cap
++                        and not use_local_attn
++                        and k is not None
++                        and k.dtype == _q_tp.dtype
++                        and key_cache.dtype == _q_tp.dtype
++                        and layer.head_dim == layer.v_head_dim
++                        and layer.head_dim & (layer.head_dim - 1) == 0
++                    )
++                    else None
++                )
++                if _ancm is not None:
++                    from sglang.srt.speculative import arbora_tree_part as TP
++
++                    o = TP.tree_part_merge(
++                        o, softmax_lse, _q_tp, k.view(-1, layer.tp_k_head_num, layer.head_dim),
++                        v.view(-1, layer.tp_v_head_num, layer.v_head_dim), _ancm, layer.scaling)
++                    return o.view(-1, layer.tp_q_head_num * layer.v_head_dim)
++                if torch.cuda.is_current_stream_capturing():
++                    self._arbora_tp_fallback = True
+                 o_expand, softmax_lse_expand, *rest_expand = flash_attn_with_kvcache(
+                     q=q.contiguous().view(-1, layer.tp_q_head_num, layer.head_dim),
+                     # Here metadata_expand.page_table is not divided with page_size.
+@@ -2382,6 +2500,12 @@
+                     device=self.device,
+                 )
+ 
++        if self._arbora_tree_part_on():
++            _n = int(self.speculative_num_draft_tokens)
++            self._arbora_ancm_buf = (
++                torch.eye(_n, dtype=torch.int8, device=self.device).expand(max_bs, _n, _n).contiguous()
++            )
++            self._arbora_tp_fallback = False
+         if self.topk > 1:
+             self.target_verify_metadata_topk_normal = {
+                 "cache_seqlens": torch.zeros(
+@@ -2994,65 +3118,68 @@
+ 
+                 # 2. The second half of metadata for draft tokens (per_batch_num_tokens = topk)
+                 metadata_expand = self.target_verify_metadata_topk_expand[bs]
++                if not (
++                    self._arbora_tree_part_on()
++                    and getattr(self, "_arbora_ancm_buf", None) is not None
++                    and not getattr(self, "_arbora_tp_fallback", True)
++                    and not self.has_swa
++                ):
+ 
+-                # metadata_expand.max_seq_len_q = 1, already set in capture
+-                # metadata_expand.cu_seqlens_q already set in capture
+-                offsets = torch.arange(
+-                    self.speculative_num_draft_tokens, device=device
+-                ).unsqueeze(
+-                    0
+-                )  # shape: (1, self.speculative_num_draft_tokens)
+-
+-                cols = offsets.expand(seq_lens.numel(), -1) + seq_lens.unsqueeze(1)
+-                cum_len = torch.nn.functional.pad(
+-                    torch.cumsum(
+-                        (
+-                            seq_lens + self.speculative_num_draft_tokens
+-                        ).repeat_interleave(self.speculative_num_draft_tokens),
+-                        dim=0,
+-                    ),
+-                    (1, 0),
+-                )[:-1]
+-                mask_extraction_indices = (
+-                    cols.repeat_interleave(self.speculative_num_draft_tokens, dim=0)
+-                    + cum_len[:, None]
+-                ).view(1, -1)
+-                # avoid extracting padded seq indices which will be out of boundary
+-                mask_extraction_indices[
+-                    :,
+-                    spec_info.positions.numel() * self.speculative_num_draft_tokens :,
+-                ].fill_(0)
+-                mask = spec_info.custom_mask[mask_extraction_indices].view(
+-                    -1, self.speculative_num_draft_tokens
+-                )  # (bsz * draft_num, draft_num)
+-
+-                col_indices = offsets.expand(
+-                    mask.shape[0], self.speculative_num_draft_tokens
+-                )
+-                keys = torch.where(
+-                    mask,
+-                    col_indices,
+-                    col_indices + self.speculative_num_draft_tokens,
+-                )
+-                _, sort_order = torch.sort(keys, dim=1)
+-
+-                non_masked_page_table = (
+-                    self.req_to_token[req_pool_indices, :]
+-                    .gather(1, cols)
+-                    .repeat_interleave(self.speculative_num_draft_tokens, dim=0)
+-                )  # (bsz, draft_num)
+-
+-                metadata_expand.page_table.copy_(
+-                    non_masked_page_table.gather(1, sort_order)
+-                )
+-                metadata_expand.cache_seqlens_int32.copy_(mask.sum(dim=1))
+-                metadata_expand.cu_seqlens_k[1:].copy_(
+-                    torch.cumsum(
+-                        metadata_expand.cache_seqlens_int32,
+-                        dim=0,
+-                        dtype=torch.int32,
++                    offsets = torch.arange(
++                        self.speculative_num_draft_tokens, device=device
++                    ).unsqueeze(
++                        0
++                    )
++
++                    cols = offsets.expand(seq_lens.numel(), -1) + seq_lens.unsqueeze(1)
++                    cum_len = torch.nn.functional.pad(
++                        torch.cumsum(
++                            (
++                                seq_lens + self.speculative_num_draft_tokens
++                            ).repeat_interleave(self.speculative_num_draft_tokens),
++                            dim=0,
++                        ),
++                        (1, 0),
++                    )[:-1]
++                    mask_extraction_indices = (
++                        cols.repeat_interleave(self.speculative_num_draft_tokens, dim=0)
++                        + cum_len[:, None]
++                    ).view(1, -1)
++                    mask_extraction_indices[
++                        :,
++                        spec_info.positions.numel() * self.speculative_num_draft_tokens :,
++                    ].fill_(0)
++                    mask = spec_info.custom_mask[mask_extraction_indices].view(
++                        -1, self.speculative_num_draft_tokens
++                    )
++
++                    col_indices = offsets.expand(
++                        mask.shape[0], self.speculative_num_draft_tokens
++                    )
++                    keys = torch.where(
++                        mask,
++                        col_indices,
++                        col_indices + self.speculative_num_draft_tokens,
++                    )
++                    _, sort_order = torch.sort(keys, dim=1)
++
++                    non_masked_page_table = (
++                        self.req_to_token[req_pool_indices, :]
++                        .gather(1, cols)
++                        .repeat_interleave(self.speculative_num_draft_tokens, dim=0)
++                    )
++
++                    metadata_expand.page_table.copy_(
++                        non_masked_page_table.gather(1, sort_order)
++                    )
++                    metadata_expand.cache_seqlens_int32.copy_(mask.sum(dim=1))
++                    metadata_expand.cu_seqlens_k[1:].copy_(
++                        torch.cumsum(
++                            metadata_expand.cache_seqlens_int32,
++                            dim=0,
++                            dtype=torch.int32,
++                        )
+                     )
+-                )
+                 if self.has_swa:
+                     metadata_swa = self.target_verify_metadata_topk_swa[bs]
+                     self._init_sliding_window_attn_spec_metadata(
+--- a/sglang/srt/managers/scheduler.py
++++ b/sglang/srt/managers/scheduler.py
+@@ -4492,6 +4492,9 @@
+ 
+     def on_idle(self):
+         """Idle housekeeping: guard, check, metrics, reset, sleep."""
++        _rel = getattr(__import__("sys").modules.get("sglang.srt.models.dflash2_multi_fast"), "_D2M_RELEASE", None)
++        if _rel is not None and self.is_fully_idle():
++            _rel()
+         # Flush any health-check signal deferred while the engine was busy.
+         self.maybe_send_health_check_signal()
+ 
+--- a/sglang/srt/model_executor/cuda_graph_buffer_registry.py
++++ b/sglang/srt/model_executor/cuda_graph_buffer_registry.py
+@@ -44,6 +44,9 @@
+ _has_foreach_copy = hasattr(torch, "_foreach_copy_")
+ 
+ 
++_ARBORA_SKIP_SELF = __import__("os").environ.get("ARBORA_D2M_TARGET_OPT", "0") == "1"
++
++
+ def _grouped_foreach_copy_(dsts: List[torch.Tensor], srcs: List[torch.Tensor]) -> None:
+     """Call torch._foreach_copy_ grouped by (dst_dtype, src_dtype) pairs
+     (a single foreach call requires a uniform dtype pair)."""
+@@ -460,6 +463,11 @@
+             else:
+                 gpu_dsts.append(dst)
+                 gpu_srcs.append(src)
++        if gpu_dsts and _ARBORA_SKIP_SELF:
++            _keep = [i for i, (d_, s_) in enumerate(zip(gpu_dsts, gpu_srcs))
++                     if not (d_.data_ptr() == s_.data_ptr() and d_.shape == s_.shape and d_.stride() == s_.stride()
++                             and d_.dtype == s_.dtype)]
++            gpu_dsts, gpu_srcs = [gpu_dsts[i] for i in _keep], [gpu_srcs[i] for i in _keep]
+         if gpu_dsts:
+             _grouped_foreach_copy_(gpu_dsts, gpu_srcs)
+         for dst, src in zip(cpu_dsts, cpu_srcs):
+--- a/sglang/srt/model_executor/runner/decode_cuda_graph_runner.py
++++ b/sglang/srt/model_executor/runner/decode_cuda_graph_runner.py
+@@ -1372,7 +1372,9 @@
+             and self.model_runner.is_draft_worker
+             and forward_batch.input_embeds is not None
+         ):
+-            buffers.input_embeds[:raw_num_token].copy_(forward_batch.input_embeds)
++            if not (__import__("os").environ.get("ARBORA_D2M_TARGET_OPT", "0") == "1"
++                    and buffers.input_embeds.data_ptr() == forward_batch.input_embeds.data_ptr()):
++                buffers.input_embeds[:raw_num_token].copy_(forward_batch.input_embeds)
+         # Padded tokens aren't read, so skip zeroing. Ragged input_ids arrive
+         # from the planner already padded to the tier, invalid slots zeroed.
+         if self.enable_two_batch_overlap:
+--- a/sglang/srt/models/dflash.py
++++ b/sglang/srt/models/dflash.py
+@@ -1379,6 +1379,9 @@
+     )
+ 
+ 
++_ARBORA_SHARED_ONLY = (__import__("os").environ.get("ARBORA_D2_DRAFTERS", "").strip() == "1" and __import__("os").environ.get("ARBORA_D2_NO_DRAFTER0", "0") == "1" and __import__("os").environ.get("ARBORA_D2_SHARED_DRAFTER", "0") == "1")
++
++
+ class DFlash2ExDDecoderLayer(DFlashDecoderLayer):
+ 
+     def __init__(
+@@ -1483,17 +1486,20 @@
+             mix_kwargs["rms_norm_eps"] = float(
+                 self.post_attention_layernorm.variance_epsilon
+             )
+-        hidden_states = exd_mlp_forward(
+-            hidden_states,
+-            self.shared_expert,
+-            self.token_router,
+-            self.specialists,
+-            router_reads_shared=self.router_reads_shared,
+-            gate_mode=self.specialist_gate_mode,
+-            specialist_top_k=self.specialist_top_k,
+-            specialist_top_k_tau=self.specialist_top_k_tau,
+-            **mix_kwargs,
+-        ).hidden_states
++        if _ARBORA_SHARED_ONLY:
++            hidden_states = self.shared_expert(hidden_states)
++        else:
++            hidden_states = exd_mlp_forward(
++                hidden_states,
++                self.shared_expert,
++                self.token_router,
++                self.specialists,
++                router_reads_shared=self.router_reads_shared,
++                gate_mode=self.specialist_gate_mode,
++                specialist_top_k=self.specialist_top_k,
++                specialist_top_k_tau=self.specialist_top_k_tau,
++                **mix_kwargs,
++            ).hidden_states
+         if mlp_kernel is not None:
+             hidden_states = self.mlp_conv.finish(hidden_states, mlp_kernel)
+         return hidden_states, residual
+--- a/sglang/srt/models/dflash2_exd_fused27.py
++++ b/sglang/srt/models/dflash2_exd_fused27.py
+@@ -0,0 +1,229 @@
++import os
++
++import torch
++
++HERE = os.path.dirname(os.path.abspath(__file__))
++_mod = None
++H, I_SH, I_E = 5120, 8704, 1088
++NT_GU, NT_DN = 136, 40
++KB_GU, KB_DN = 80, 136
++GRID = None
++
++
++def build():
++    global _mod
++    if _mod is None:
++        from tvm_ffi.cpp import load as tvm_load
++
++        os.environ.setdefault("TVM_FFI_CUDA_ARCH_LIST", "9.0a")
++        inc = [os.path.join(os.path.dirname(__import__("tvm_ffi").__file__), "include"), "/usr/local/cuda/include"]
++        _mod = tvm_load("exd_fused27", cuda_files=[os.path.join(HERE, "exd_fused27.cu")],
++                        extra_cuda_cflags=["-O3", "-gencode", "arch=compute_90a,code=sm_90a", "-Xcompiler", "-fPIC"],
++                        extra_include_paths=inc)
++    return _mod
++
++
++def prep_shared(wgu, wd):
++    T = torch.arange(NT_GU, device=wgu.device).view(-1, 1, 1)
++    b = torch.arange(8, device=wgu.device).view(1, -1, 1)
++    i = torch.arange(16, device=wgu.device).view(1, 1, -1)
++    rows = (T * 64 + b * 8 + (i % 8) + (i >= 8).long() * I_SH).reshape(-1)
++    return wgu.index_select(0, rows).contiguous(), wd.contiguous()
++
++
++def _nib_k():
++    m = {0: (0, 0), 4: (0, 1), 1: (0, 8), 5: (0, 9), 2: (1, 0), 6: (1, 1), 3: (1, 8), 7: (1, 9)}
++    return torch.tensor([m[p][0] * 16 + m[p][1] for p in range(8)])
++
++
++def _words(nib, rows, kk):
++    v = nib[rows, kk].to(torch.int64)
++    sh = 4 * torch.arange(8, device=nib.device, dtype=torch.int64)
++    w = (v << sh).sum(-1)
++    w = torch.where(w >= 2 ** 31, w - 2 ** 32, w)
++    return w.to(torch.int32)
++
++
++def prep_experts(q13, s13, qd, sd):
++    dev = q13.device
++    E = q13.shape[0]
++    pk = _nib_k().to(dev)
++    out = {"E": E}
++    b = torch.arange(17, device=dev).view(17, 1, 1, 1, 1, 1, 1, 1, 1)
++    kb = torch.arange(20, device=dev).view(1, 20, 1, 1, 1, 1, 1, 1, 1)
++    w = torch.arange(8, device=dev).view(1, 1, 8, 1, 1, 1, 1, 1, 1)
++    j = torch.arange(2, device=dev).view(1, 1, 1, 2, 1, 1, 1, 1, 1)
++    kq = torch.arange(2, device=dev).view(1, 1, 1, 1, 2, 1, 1, 1, 1)
++    n = torch.arange(8, device=dev).view(1, 1, 1, 1, 1, 8, 1, 1, 1)
++    t = torch.arange(4, device=dev).view(1, 1, 1, 1, 1, 1, 4, 1, 1)
++    wd = torch.arange(4, device=dev).view(1, 1, 1, 1, 1, 1, 1, 4, 1)
++    p = pk.view(1, 1, 1, 1, 1, 1, 1, 1, 8)
++    rows = j * I_E + 64 * b + 8 * w + n
++    kk = kb * 256 + kq * 128 + wd * 32 + 2 * t + p
++    cs, ss = [], []
++    for e in range(E):
++        nib = torch.stack([q13[e] & 0xF, q13[e] >> 4], -1).reshape(q13.shape[1], -1)
++        cs.append(_words(nib, rows, kk).reshape(-1))
++        s = s13[e]
++        r2 = (torch.arange(2, device=dev).view(1, 1, 1, 1, 2, 1) * I_E + 64 * torch.arange(17, device=dev).view(17, 1, 1, 1, 1, 1)
++              + 8 * torch.arange(8, device=dev).view(1, 1, 1, 8, 1, 1) + torch.arange(8, device=dev).view(1, 1, 1, 1, 1, 8))
++        g2 = (torch.arange(20, device=dev).view(1, 20, 1, 1, 1, 1) * 2 + torch.arange(2, device=dev).view(1, 1, 2, 1, 1, 1))
++        ss.append(s[r2, g2].reshape(-1))
++    out["c13"] = torch.stack(cs).contiguous().view(torch.uint8)
++    out["s13"] = torch.stack(ss).contiguous()
++    b = torch.arange(10, device=dev).view(10, 1, 1, 1, 1, 1, 1, 1)
++    kb = torch.arange(17, device=dev).view(1, 17, 1, 1, 1, 1, 1, 1)
++    w = torch.arange(8, device=dev).view(1, 1, 8, 1, 1, 1, 1, 1)
++    j = torch.arange(8, device=dev).view(1, 1, 1, 8, 1, 1, 1, 1)
++    n = torch.arange(8, device=dev).view(1, 1, 1, 1, 8, 1, 1, 1)
++    t = torch.arange(4, device=dev).view(1, 1, 1, 1, 1, 4, 1, 1)
++    wd = torch.arange(2, device=dev).view(1, 1, 1, 1, 1, 1, 2, 1)
++    p = pk.view(1, 1, 1, 1, 1, 1, 1, 8)
++    rows = 512 * b + 64 * w + 8 * j + n
++    kk = kb * 64 + wd * 32 + 2 * t + p
++    cs, ss = [], []
++    rs = (512 * torch.arange(10, device=dev).view(10, 1, 1, 1, 1) + 64 * torch.arange(8, device=dev).view(1, 1, 8, 1, 1)
++          + 8 * torch.arange(8, device=dev).view(1, 1, 1, 8, 1) + torch.arange(8, device=dev).view(1, 1, 1, 1, 8))
++    gs = torch.arange(17, device=dev).view(1, 17, 1, 1, 1)
++    for e in range(E):
++        nib = torch.stack([qd[e] & 0xF, qd[e] >> 4], -1).reshape(qd.shape[1], -1)
++        cs.append(_words(nib, rows, kk).reshape(-1))
++        ss.append(sd[e][rs, gs].reshape(-1))
++    out["cd"] = torch.stack(cs).contiguous().view(torch.uint8)
++    out["sd"] = torch.stack(ss).contiguous()
++    return out
++
++
++def _plan_down(U, G, ns, we=1.0):
++    nkb = KB_DN
++    if isinstance(ns, (list, tuple)):
++        sz = list(ns); ns = len(sz)
++        assert sum(sz) == nkb
++    else:
++        sz = [nkb // ns + (1 if i < nkb % ns else 0) for i in range(ns)]
++    k0s = [sum(sz[:i]) for i in range(ns)]
++    pieces = [(0, t, i, k0s[i] | (sz[i] << 16)) for i in range(ns) for t in range(NT_DN)]
++    assert len(pieces) <= G
++    load = [0.0] * G
++    lists = [[] for _ in range(G)]
++    for c, pc in enumerate(pieces):
++        lists[c].append(pc); load[c] = pc[3] >> 16
++    exl = [[] for _ in range(G)]
++    for b in range(10):
++        for u in range(U):
++            c = min(range(G), key=lambda c: (load[c], c))
++            exl[c].append((1, u, b, 0)); load[c] += 17 * we
++    lists = [exl[c] + lists[c] for c in range(G)]
++    offs, items = [0], []
++    for c in range(G):
++        items += lists[c]; offs.append(len(items))
++    tinfo = [(ns, U) for _ in range(NT_DN)]
++    return items, offs, tinfo, max(ns - 1, 1)
++
++
++def _plan(phase, U, G, we=1.0):
++    ntile, nkb, enkb, nb = (NT_GU, KB_GU, 20, 17) if phase == 0 else (NT_DN, KB_DN, 17, 10)
++    ex = [(1, u, b, 0) for b in range(nb) for u in range(U)]
++    ne = [len(ex) // G + (1 if c < len(ex) % G else 0) for c in range(G)]
++    tot = ntile * nkb + len(ex) * enkb * we
++    q = tot / G
++    cap = [q - ne[c] * enkb * we for c in range(G)]
++    groups = {}
++    for c in range(G):
++        groups.setdefault(ne[c], []).append(c)
++    order, pos, acc = [], 0, 0.0
++    for _ in range(G):
++        best = None
++        for k, lst in groups.items():
++            if not lst:
++                continue
++            end = int(round(acc + cap[lst[0]]))
++            r0 = pos % nkb
++            mid = r0 > 0 and (end - pos) < (nkb - r0)
++            key = (mid, -k)
++            if best is None or key < best[0]:
++                best = (key, k)
++        c = groups[best[1]].pop(0)
++        acc += cap[c]
++        end = min(int(round(acc)), ntile * nkb) if len(order) < G - 1 else ntile * nkb
++        order.append((c, pos, end))
++        pos = end
++    eiter = iter(ex)
++    lists = [[] for _ in range(G)]
++    npieces = [0] * ntile
++    pieces = {}
++    for c, a, b in order:
++        prs = []
++        k = a
++        while k < b:
++            t = k // nkb
++            e = min(b, (t + 1) * nkb)
++            prs.append((t, k - t * nkb, e - k))
++            k = e
++        pieces[c] = prs
++    for c, a, b in order:
++        out = []
++        for t, k0, n in pieces[c]:
++            out.append((0, t, npieces[t], k0 | (n << 16), k0, n))
++            npieces[t] += 1
++        pieces[c] = out
++    for c in range(G):
++        exs = [next(eiter) for _ in range(ne[c])]
++        prs = pieces[c]
++        if phase == 0:
++            head = [p for p in prs if p[4] == 0 and p[5] < nkb]
++            cont = [p for p in prs if p[4] > 0]
++            full = [p for p in prs if p[4] == 0 and p[5] == nkb]
++            mids = [p for p in cont if p[4] + p[5] < nkb]
++            cont = [p for p in cont if p[4] + p[5] == nkb]
++            seq = mids + head + exs + full + cont
++        else:
++            seq = exs + prs
++        lists[c] = [tuple(p[:4]) for p in seq]
++    offs = [0]
++    items = []
++    for c in range(G):
++        items += lists[c]
++        offs.append(len(items))
++    tinfo = [(npieces[t], npieces[t] + (U if phase == 1 else 0)) for t in range(ntile)]
++    smax = 1 if phase == 0 else max(npieces)
++    assert smax <= 8, "down: at most 8 K pieces per tile (SMAXC in the .cu)"
++    return items, offs, tinfo, smax
++
++
++WE = {0: 1.0, 1: 1.0}
++DSPLIT = {}
++
++
++def workspace(M, device, grid=None, we=None, dsplit=None):
++    U = M // 16
++    if grid is None:
++        grid = torch.cuda.get_device_properties(device).multi_processor_count
++    we = we or WE
++    i32 = lambda v: torch.tensor(v, dtype=torch.int32, device=device)
++    it0, of0, ti0, sm0 = _plan(0, U, grid, we[0])
++    it1, of1, ti1, sm1 = _plan_down(U, grid, dsplit or DSPLIT.get(M, 2), we[1])
++    bf = torch.bfloat16
++    return {
++        "M": M, "grid": grid,
++        "it0": i32(it0), "of0": i32(of0), "ti0": i32(ti0), "sm0": sm0, "ctr0": torch.zeros(2 + NT_GU, dtype=torch.int32, device=device),
++        "it1": i32(it1), "of1": i32(of1), "ti1": i32(ti1), "sm1": sm1, "ctr1": torch.zeros(2 + NT_DN + 20, dtype=torch.int32, device=device),
++        "part0": torch.empty(NT_GU * 128 * M, dtype=torch.float32, device=device),
++        "part1": torch.empty(NT_DN * sm1 * 128 * M, dtype=torch.float32, device=device),
++        "h": torch.empty(M, I_SH, dtype=bf, device=device), "he": torch.empty(M, I_E, dtype=bf, device=device),
++        "ex": torch.empty(M, H, dtype=bf, device=device), "y": torch.empty(M, H, dtype=bf, device=device),
++    }
++
++
++def gate_up(x, W, E, uids, ws, dbg=None, mode=0):
++    build().exd27_run(0, x, W[0], E["c13"], E["s13"], uids, x, ws["h"], ws["he"], ws["part0"], ws["sm0"], ws["ctr0"],
++                      ws["it0"], ws["of0"], ws["ti0"], dbg if dbg is not None else ws["ctr0"], 0 if dbg is None else 1, ws["grid"],
++                      torch.cuda.current_stream().cuda_stream, mode)
++    return ws["h"], ws["he"]
++
++
++def down(h, he, W, E, uids, ws, dbg=None, mode=0):
++    build().exd27_run(1, h, W[1], E["cd"], E["sd"], uids, he, ws["y"], ws["ex"], ws["part1"], ws["sm1"], ws["ctr1"],
++                      ws["it1"], ws["of1"], ws["ti1"], dbg if dbg is not None else ws["ctr1"], 0 if dbg is None else 1, ws["grid"],
++                      torch.cuda.current_stream().cuda_stream, mode)
++    return ws["y"]
+--- a/sglang/srt/models/dflash2_lmhead_topk.py
++++ b/sglang/srt/models/dflash2_lmhead_topk.py
+@@ -0,0 +1,155 @@
++import os
++
++import torch
++import triton
++import triton.language as tl
++from triton.tools.tensor_descriptor import TensorDescriptor
++
++BN = int(os.environ.get("ARBORA_D2M_LMH_BN", "128"))
++BK = int(os.environ.get("ARBORA_D2M_LMH_BK", "128"))
++STAGES = int(os.environ.get("ARBORA_D2M_LMH_STAGES", "3"))
++WARPS = int(os.environ.get("ARBORA_D2M_LMH_WARPS", "8"))
++GROUP = int(os.environ.get("ARBORA_D2M_LMH_GROUP", "8"))
++CAP = 512
++
++
++@triton.jit
++def _lmh_kernel(a_desc, b_desc, c_ptr, pm_ptr, gk_ptr, M, N, K, C, C2, BM: tl.constexpr, BN: tl.constexpr,
++                BK: tl.constexpr, G: tl.constexpr):
++    pid = tl.program_id(0)
++    npg = tl.num_programs(0)
++    nt = tl.cdiv(N, BN)
++    rm = tl.arange(0, BM)
++    for t in tl.range(pid, nt, npg, flatten=True):
++        acc = tl.zeros((BM, BN), tl.float32)
++        for k in range(0, K, BK):
++            a = a_desc.load([0, k])
++            b = b_desc.load([t * BN, k])
++            acc = tl.dot(a, b.T, acc)
++        rn = t * BN + tl.arange(0, BN)
++        nm = rn < N
++        cb = acc.to(tl.bfloat16)
++        tl.store(c_ptr + rm[:, None] * N + rn[None, :], cb, mask=nm[None, :])
++        x = tl.where(nm[None, :], cb.to(tl.float32), float("-inf"))
++        mx = tl.max(x, 1)
++        ru = rm
++        um = rm < M
++        tl.store(pm_ptr + ru * C + t, mx, mask=um)
++        mb = mx.to(tl.int32, bitcast=True)
++        tl.atomic_max(gk_ptr + ru * C2 + t // G, mb ^ ((mb >> 31) & 0x7FFFFFFF), mask=um, sem="relaxed")
++
++
++@triton.jit
++def _okey(x):
++    b = x.to(tl.int32, bitcast=True)
++    b = b ^ ((b >> 31) & 0x7FFFFFFF)
++    return b.to(tl.int64)
++
++
++@triton.jit
++def _thresh_grp(gk_ptr, sel_ptr, th_ptr, cnt_ptr, C2, CP2: tl.constexpr, K: tl.constexpr):
++    r = tl.program_id(0)
++    g = tl.arange(0, CP2)
++    gk = tl.load(gk_ptr + r * C2 + g, mask=g < C2, other=-2147483647 - 1)
++    tl.store(gk_ptr + r * C2 + g, tl.full((CP2,), -2147483647 - 1, tl.int32), mask=g < C2)
++    key = tl.where(g < C2, (gk.to(tl.int64) << 32) | (0x7FFFFFFF - g).to(tl.int64), -9223372036854775807 - 1)
++    srt = tl.sort(key, 0, descending=True)
++    sel = 0x7FFFFFFF - (srt & 0xFFFFFFFF).to(tl.int32)
++    tl.store(sel_ptr + r * K + g, sel, mask=g < K)
++    kth = tl.sum(tl.where(g == K - 1, srt >> 32, 0), 0).to(tl.int32)
++    tl.store(th_ptr + r, (kth ^ ((kth >> 31) & 0x7FFFFFFF)).to(tl.float32, bitcast=True))
++    tl.store(cnt_ptr + r, 0)
++
++
++@triton.jit
++def _cand_kernel(lg_ptr, sel_ptr, th_ptr, cnt_ptr, cv_ptr, ci_ptr, N, CH: tl.constexpr, K: tl.constexpr, CAP: tl.constexpr):
++    r = tl.program_id(0)
++    j = tl.program_id(1)
++    c = tl.load(sel_ptr + r * K + j)
++    T = tl.load(th_ptr + r)
++    offs = c * CH + tl.arange(0, CH)
++    m = offs < N
++    x = tl.load(lg_ptr + r * N + offs, mask=m, other=float("-inf")).to(tl.float32)
++    hit = m & (x >= T)
++    n = tl.sum(hit.to(tl.int32), 0)
++    if n > 0:
++        base = tl.atomic_add(cnt_ptr + r, n)
++        pos = base + tl.cumsum(hit.to(tl.int32), 0) - 1
++        ok = hit & (pos < CAP)
++        tl.store(cv_ptr + r * CAP + pos, x, mask=ok)
++        tl.store(ci_ptr + r * CAP + pos, offs, mask=ok)
++
++
++@triton.jit
++def _merge_kernel(lg_ptr, sel_ptr, cnt_ptr, cv_ptr, ci_ptr, scr_ptr, vals_ptr, ids_ptr, N, CH: tl.constexpr,
++                  K: tl.constexpr, KP: tl.constexpr, CAP: tl.constexpr):
++    r = tl.program_id(0)
++    n = tl.load(cnt_ptr + r)
++    q = tl.arange(0, CAP)
++    qm = q < tl.minimum(n, CAP)
++    v = tl.load(cv_ptr + r * CAP + q, mask=qm, other=float("-inf"))
++    ix = tl.load(ci_ptr + r * CAP + q, mask=qm, other=2147483647)
++    ck = tl.where(qm, (_okey(v) << 32) | (0x7FFFFFFF - ix).to(tl.int64), -9223372036854775807 - 1)
++    cs = tl.sort(ck, 0, descending=True)
++    tl.store(scr_ptr + r * CAP + q, cs)
++    tl.debug_barrier()
++    kk = tl.arange(0, KP)
++    tk = tl.load(scr_ptr + r * CAP + kk, mask=kk < K, other=0)
++    ib = 0x7FFFFFFF - (tk & 0xFFFFFFFF).to(tl.int32)
++    o = (tk >> 32).to(tl.int32)
++    vb = (o ^ ((o >> 31) & 0x7FFFFFFF)).to(tl.float32, bitcast=True)
++    tl.store(ids_ptr + r * K + kk, ib.to(tl.int64), mask=kk < K)
++    tl.store(vals_ptr + r * K + kk, vb.to(vals_ptr.dtype.element_ty), mask=kk < K)
++    if n > CAP:
++        selk = tl.load(sel_ptr + r * K + kk, mask=kk < K, other=-1)
++        offf = selk[:, None] * CH + tl.arange(0, CH)[None, :]
++        mf = (offf < N) & (selk[:, None] >= 0)
++        xf = tl.load(lg_ptr + r * N + offf, mask=mf, other=float("-inf")).to(tl.float32)
++        for kq in tl.static_range(K):
++            vf = tl.max(tl.max(xf, 1), 0)
++            jf = tl.min(tl.min(tl.where((xf == vf) & mf, offf, 2147483647), 1), 0)
++            tl.store(ids_ptr + r * K + kq, jf.to(tl.int64))
++            tl.store(vals_ptr + r * K + kq, vf.to(vals_ptr.dtype.element_ty))
++            xf = tl.where(offf == jf, float("-inf"), xf)
++
++
++_WS = {}
++
++
++def _alloc(size, align, stream):
++    return torch.empty(size, dtype=torch.int8, device="cuda")
++
++
++def lm_head_top16(h, W, k: int = 16, sms: int = 0):
++    M, H = h.shape
++    V = W.shape[0]
++    BM = 128
++    assert M <= BM and H % BK == 0, (M, H)
++    C = triton.cdiv(V, BN)
++    C2 = triton.cdiv(C, GROUP)
++    key = (h.device, M, V, H, k)
++    ws = _WS.get(key)
++    if ws is None:
++        triton.set_allocator(_alloc)
++        hp = torch.zeros((BM, H), dtype=h.dtype, device=h.device)
++        d = h.device
++        ws = _WS[key] = dict(hp=hp, lg=torch.empty((BM, V), dtype=torch.bfloat16, device=d),
++                             pm=torch.empty((BM, C), dtype=torch.float32, device=d),
++                             gk=torch.full((BM, C2), -2**31, dtype=torch.int32, device=d),
++                             sel=torch.empty((M, k), dtype=torch.int32, device=d), th=torch.empty((M,), dtype=torch.float32, device=d),
++                             cnt=torch.empty((M,), dtype=torch.int32, device=d), cv=torch.empty((M, CAP), dtype=torch.float32, device=d),
++                             ci=torch.empty((M, CAP), dtype=torch.int32, device=d), scr=torch.empty((M, CAP), dtype=torch.int64, device=d),
++                             vals=torch.empty((M, k), dtype=h.dtype, device=d), ids=torch.empty((M, k), dtype=torch.int64, device=d),
++                             ad=TensorDescriptor.from_tensor(hp, [BM, BK]))
++    if ws.get("w") is not W:
++        ws["w"], ws["bd"] = W, TensorDescriptor.from_tensor(W, [BN, BK])
++    ws["hp"][:M].copy_(h)
++    n = sms or torch.cuda.get_device_properties(h.device).multi_processor_count
++    _lmh_kernel[(n,)](ws["ad"], ws["bd"], ws["lg"], ws["pm"], ws["gk"], M, V, H, C, C2, BM=BM, BN=BN, BK=BK, G=GROUP,
++                      num_stages=STAGES, num_warps=WARPS)
++    _thresh_grp[(M,)](ws["gk"], ws["sel"], ws["th"], ws["cnt"], C2, CP2=triton.next_power_of_2(C2), K=k, num_warps=4)
++    _cand_kernel[(M, k)](ws["lg"], ws["sel"], ws["th"], ws["cnt"], ws["cv"], ws["ci"], V, CH=BN * GROUP, K=k, CAP=CAP,
++                         num_warps=4)
++    _merge_kernel[(M,)](ws["lg"], ws["sel"], ws["cnt"], ws["cv"], ws["ci"], ws["scr"], ws["vals"], ws["ids"], V,
++                        CH=BN * GROUP, K=k, KP=triton.next_power_of_2(k), CAP=CAP, num_warps=4)
++    return ws["vals"], ws["ids"]
+--- a/sglang/srt/models/dflash2_lmhead_topk_b.py
++++ b/sglang/srt/models/dflash2_lmhead_topk_b.py
+@@ -0,0 +1,208 @@
++import os
++
++import torch
++import triton
++import triton.language as tl
++from triton.tools.tensor_descriptor import TensorDescriptor
++
++BN = int(os.environ.get("ARBORA_D2M_LMH_BN", "128"))
++BK = int(os.environ.get("ARBORA_D2M_LMH_BK", "128"))
++STAGES = int(os.environ.get("ARBORA_D2M_LMH_STAGES", "3"))
++WARPS = int(os.environ.get("ARBORA_D2M_LMH_WARPS", "8"))
++GROUP = int(os.environ.get("ARBORA_D2M_LMH_GROUP", "8"))
++CAP = 512
++
++
++@triton.jit
++def _lmh_kernel(a_desc, b_desc, c_ptr, pm_ptr, ps_ptr, gk_ptr, M, N, K, C, C2, BM: tl.constexpr, BN: tl.constexpr,
++                BK: tl.constexpr, G: tl.constexpr, LSE: tl.constexpr):
++    pid = tl.program_id(0)
++    npg = tl.num_programs(0)
++    nt = tl.cdiv(N, BN)
++    rm = tl.arange(0, BM)
++    for t in tl.range(pid, nt, npg, flatten=True):
++        acc = tl.zeros((BM, BN), tl.float32)
++        for k in range(0, K, BK):
++            a = a_desc.load([0, k])
++            b = b_desc.load([t * BN, k])
++            acc = tl.dot(a, b.T, acc)
++        rn = t * BN + tl.arange(0, BN)
++        nm = rn < N
++        cb = acc.to(tl.bfloat16)
++        tl.store(c_ptr + rm[:, None] * N + rn[None, :], cb, mask=nm[None, :])
++        x = tl.where(nm[None, :], cb.to(tl.float32), float("-inf"))
++        mx = tl.max(x, 1)
++        ru = rm
++        um = rm < M
++        tl.store(pm_ptr + ru * C + t, mx, mask=um)
++        if LSE:
++            tl.store(ps_ptr + ru * C + t, tl.sum(tl.exp(x - mx[:, None]), 1), mask=um)
++        mb = mx.to(tl.int32, bitcast=True)
++        tl.atomic_max(gk_ptr + ru * C2 + t // G, mb ^ ((mb >> 31) & 0x7FFFFFFF), mask=um, sem="relaxed")
++
++
++@triton.jit
++def _okey(x):
++    b = x.to(tl.int32, bitcast=True)
++    b = b ^ ((b >> 31) & 0x7FFFFFFF)
++    return b.to(tl.int64)
++
++
++@triton.jit
++def _thresh_grp(gk_ptr, sel_ptr, th_ptr, cnt_ptr, C2, CP2: tl.constexpr, K: tl.constexpr):
++    r = tl.program_id(0)
++    g = tl.arange(0, CP2)
++    gk = tl.load(gk_ptr + r * C2 + g, mask=g < C2, other=-2147483647 - 1)
++    tl.store(gk_ptr + r * C2 + g, tl.full((CP2,), -2147483647 - 1, tl.int32), mask=g < C2)
++    key = tl.where(g < C2, (gk.to(tl.int64) << 32) | (0x7FFFFFFF - g).to(tl.int64), -9223372036854775807 - 1)
++    srt = tl.sort(key, 0, descending=True)
++    sel = 0x7FFFFFFF - (srt & 0xFFFFFFFF).to(tl.int32)
++    tl.store(sel_ptr + r * K + g, sel, mask=g < K)
++    kth = tl.sum(tl.where(g == K - 1, srt >> 32, 0), 0).to(tl.int32)
++    tl.store(th_ptr + r, (kth ^ ((kth >> 31) & 0x7FFFFFFF)).to(tl.float32, bitcast=True))
++    tl.store(cnt_ptr + r, 0)
++
++
++@triton.jit
++def _cand_kernel(lg_ptr, sel_ptr, th_ptr, cnt_ptr, cv_ptr, ci_ptr, N, CH: tl.constexpr, K: tl.constexpr, CAP: tl.constexpr):
++    r = tl.program_id(0)
++    j = tl.program_id(1)
++    c = tl.load(sel_ptr + r * K + j)
++    T = tl.load(th_ptr + r)
++    offs = c * CH + tl.arange(0, CH)
++    m = offs < N
++    x = tl.load(lg_ptr + r * N + offs, mask=m, other=float("-inf")).to(tl.float32)
++    hit = m & (x >= T)
++    n = tl.sum(hit.to(tl.int32), 0)
++    if n > 0:
++        base = tl.atomic_add(cnt_ptr + r, n)
++        pos = base + tl.cumsum(hit.to(tl.int32), 0) - 1
++        ok = hit & (pos < CAP)
++        tl.store(cv_ptr + r * CAP + pos, x, mask=ok)
++        tl.store(ci_ptr + r * CAP + pos, offs, mask=ok)
++
++
++@triton.jit
++def _merge_kernel(lg_ptr, sel_ptr, cnt_ptr, cv_ptr, ci_ptr, scr_ptr, vals_ptr, ids_ptr, pm_ptr, ps_ptr, lse_ptr, N, C,
++                  CH: tl.constexpr, K: tl.constexpr, KP: tl.constexpr, CAP: tl.constexpr, LSE: tl.constexpr,
++                  CP2: tl.constexpr):
++    r = tl.program_id(0)
++    if LSE:
++        tq = tl.arange(0, CP2)
++        tm = tq < C
++        pmv = tl.load(pm_ptr + r * C + tq, mask=tm, other=float("-inf"))
++        psv = tl.load(ps_ptr + r * C + tq, mask=tm, other=0.0)
++        mm = tl.max(pmv, 0)
++        tl.store(lse_ptr + r, mm + tl.log(tl.sum(tl.where(tm, psv * tl.exp(pmv - mm), 0.0), 0)))
++    n = tl.load(cnt_ptr + r)
++    q = tl.arange(0, CAP)
++    qm = q < tl.minimum(n, CAP)
++    v = tl.load(cv_ptr + r * CAP + q, mask=qm, other=float("-inf"))
++    ix = tl.load(ci_ptr + r * CAP + q, mask=qm, other=2147483647)
++    ck = tl.where(qm, (_okey(v) << 32) | (0x7FFFFFFF - ix).to(tl.int64), -9223372036854775807 - 1)
++    cs = tl.sort(ck, 0, descending=True)
++    tl.store(scr_ptr + r * CAP + q, cs)
++    tl.debug_barrier()
++    kk = tl.arange(0, KP)
++    tk = tl.load(scr_ptr + r * CAP + kk, mask=kk < K, other=0)
++    ib = 0x7FFFFFFF - (tk & 0xFFFFFFFF).to(tl.int32)
++    o = (tk >> 32).to(tl.int32)
++    vb = (o ^ ((o >> 31) & 0x7FFFFFFF)).to(tl.float32, bitcast=True)
++    tl.store(ids_ptr + r * K + kk, ib.to(tl.int64), mask=kk < K)
++    tl.store(vals_ptr + r * K + kk, vb.to(vals_ptr.dtype.element_ty), mask=kk < K)
++    if n > CAP:
++        selk = tl.load(sel_ptr + r * K + kk, mask=kk < K, other=-1)
++        offf = selk[:, None] * CH + tl.arange(0, CH)[None, :]
++        mf = (offf < N) & (selk[:, None] >= 0)
++        xf = tl.load(lg_ptr + r * N + offf, mask=mf, other=float("-inf")).to(tl.float32)
++        for kq in tl.static_range(K):
++            vf = tl.max(tl.max(xf, 1), 0)
++            jf = tl.min(tl.min(tl.where((xf == vf) & mf, offf, 2147483647), 1), 0)
++            tl.store(ids_ptr + r * K + kq, jf.to(tl.int64))
++            tl.store(vals_ptr + r * K + kq, vf.to(vals_ptr.dtype.element_ty))
++            xf = tl.where(offf == jf, float("-inf"), xf)
++
++
++_WS = {}
++
++
++def _alloc(size, align, stream):
++    return torch.empty(size, dtype=torch.int8, device="cuda")
++
++
++def lm_head_top16(h, W, k: int = 16, sms: int = 0, lse: bool = False):
++    M, H = h.shape
++    V = W.shape[0]
++    BM = 128
++    assert M <= BM and H % BK == 0, (M, H)
++    C = triton.cdiv(V, BN)
++    C2 = triton.cdiv(C, GROUP)
++    key = (h.device, M, V, H, k)
++    ws = _WS.get(key)
++    if ws is None:
++        triton.set_allocator(_alloc)
++        hp = torch.zeros((BM, H), dtype=h.dtype, device=h.device)
++        d = h.device
++        ws = _WS[key] = dict(hp=hp, lg=torch.empty((BM, V), dtype=torch.bfloat16, device=d),
++                             pm=torch.empty((BM, C), dtype=torch.float32, device=d), ps=torch.empty((BM, C), dtype=torch.float32, device=d),
++                             lse=torch.empty((M,), dtype=torch.float32, device=d),
++                             gk=torch.full((BM, C2), -2**31, dtype=torch.int32, device=d),
++                             sel=torch.empty((M, k), dtype=torch.int32, device=d), th=torch.empty((M,), dtype=torch.float32, device=d),
++                             cnt=torch.empty((M,), dtype=torch.int32, device=d), cv=torch.empty((M, CAP), dtype=torch.float32, device=d),
++                             ci=torch.empty((M, CAP), dtype=torch.int32, device=d), scr=torch.empty((M, CAP), dtype=torch.int64, device=d),
++                             vals=torch.empty((M, k), dtype=h.dtype, device=d), ids=torch.empty((M, k), dtype=torch.int64, device=d),
++                             ad=TensorDescriptor.from_tensor(hp, [BM, BK]))
++    if ws.get("w") is not W:
++        ws["w"], ws["bd"] = W, TensorDescriptor.from_tensor(W, [BN, BK])
++    ws["hp"][:M].copy_(h)
++    n = sms or torch.cuda.get_device_properties(h.device).multi_processor_count
++    _lmh_kernel[(n,)](ws["ad"], ws["bd"], ws["lg"], ws["pm"], ws["ps"], ws["gk"], M, V, H, C, C2, BM=BM, BN=BN, BK=BK,
++                      G=GROUP, LSE=lse, num_stages=STAGES, num_warps=WARPS)
++    _thresh_grp[(M,)](ws["gk"], ws["sel"], ws["th"], ws["cnt"], C2, CP2=triton.next_power_of_2(C2), K=k, num_warps=4)
++    _cand_kernel[(M, k)](ws["lg"], ws["sel"], ws["th"], ws["cnt"], ws["cv"], ws["ci"], V, CH=BN * GROUP, K=k, CAP=CAP,
++                         num_warps=4)
++    _merge_kernel[(M,)](ws["lg"], ws["sel"], ws["cnt"], ws["cv"], ws["ci"], ws["scr"], ws["vals"], ws["ids"], ws["pm"],
++                        ws["ps"], ws["lse"], V, C, CH=BN * GROUP, K=k, KP=triton.next_power_of_2(k), CAP=CAP, LSE=lse,
++                        CP2=triton.next_power_of_2(C), num_warps=4)
++    if lse:
++        return ws["vals"], ws["ids"], ws["lse"]
++    return ws["vals"], ws["ids"]
++
++
++@triton.jit
++def _dd_merge_kernel(g_ptr, ids_ptr, lp_ptr, R: tl.constexpr, K: tl.constexpr, KR: tl.constexpr):
++    r = tl.program_id(0)
++    j = tl.arange(0, KR)
++    q = j // K
++    e = tl.load(g_ptr + r * (R * (K + 1)) + q * (K + 1) + j % K)
++    vb = (e >> 32).to(tl.int32)
++    v = vb.to(tl.float32, bitcast=True)
++    key = (_okey(v) << 32) | (0x7FFFFFFF - j).to(tl.int64)
++    srt = tl.sort(key, 0, descending=True)
++    sj = 0x7FFFFFFF - (srt & 0xFFFFFFFF).to(tl.int32)
++    qq = tl.arange(0, R)
++    ls = tl.load(g_ptr + r * (R * (K + 1)) + qq * (K + 1) + K).to(tl.int32).to(tl.float32, bitcast=True)
++    lm = tl.max(ls, 0)
++    lse = lm + tl.log(tl.sum(tl.exp(ls - lm), 0))
++    kk = tl.arange(0, KR)
++    sel = kk < K
++    es = tl.load(g_ptr + r * (R * (K + 1)) + (sj // K) * (K + 1) + sj % K, mask=sel, other=0)
++    tl.store(ids_ptr + r * K + kk, es & 0xFFFFFFFF, mask=sel)
++    tl.store(lp_ptr + r * K + kk, ((es >> 32).to(tl.int32).to(tl.float32, bitcast=True)) - lse, mask=sel)
++
++
++def dd_candidates(h, W, start: int, tp: int, all_gather, k: int = 16):
++    vals, ids, lse = lm_head_top16(h, W, k, lse=True)
++    M = h.shape[0]
++    key = ("dd", h.device, M, k, tp)
++    ws = _WS.get(key)
++    if ws is None:
++        ws = _WS[key] = dict(pk=torch.empty((M, k + 1), dtype=torch.int64, device=h.device),
++                             ids=torch.empty((M, k), dtype=torch.int64, device=h.device),
++                             lp=torch.empty((M, k), dtype=torch.float32, device=h.device))
++    pk = ws["pk"]
++    pk[:, :k] = (vals.float().view(torch.int32).to(torch.int64) << 32) | (ids + start)
++    pk[:, k] = lse.view(torch.int32).to(torch.int64) & 0xFFFFFFFF
++    g = all_gather(pk)
++    _dd_merge_kernel[(M,)](g.contiguous(), ws["ids"], ws["lp"], R=tp, K=k, KR=triton.next_power_of_2(tp * k), num_warps=1)
++    return ws["ids"], ws["lp"]
+--- a/sglang/srt/models/dflash2_multi_drafter.py
++++ b/sglang/srt/models/dflash2_multi_drafter.py
+@@ -7,6 +7,10 @@
+ ON = bool(_RAW) and os.environ.get("ARBORA_D2_TREE", "0") == "1"
+ P = int(_RAW) if _RAW else 1
+ NO_DRAFTER0 = os.environ.get("ARBORA_D2_NO_DRAFTER0", "0") == "1"
++SHARED_DRAFTER0 = NO_DRAFTER0 and os.environ.get("ARBORA_D2_SHARED_DRAFTER", "0") == "1"
++SHARED_ONLY = ON and P == 1 and SHARED_DRAFTER0
++if SHARED_ONLY:
++    ON = False
+ _NF = P if NO_DRAFTER0 else P - 1
+ _EXP_RAW = os.environ.get("ARBORA_D2_DRAFTER_EXPERTS", "").strip()
+ EXPERTS = tuple(int(x) for x in _EXP_RAW.split(",") if x.strip()) if _EXP_RAW else tuple(range(max(_NF, 0)))
+@@ -144,6 +148,9 @@
+                     corr = specialists[e](xd)
+                     k1 = torch.full((xd.shape[0],), e, dtype=torch.int64, device=x.device)
+                     k2, w1, w2 = k1, torch.ones(xd.shape[0], device=x.device), torch.zeros(xd.shape[0], device=x.device)
++                if SHARED_DRAFTER0 and d == 0:
++                    corr = torch.zeros_like(shd)
++                    w1 = torch.zeros_like(w1)
+                 outs.append((shd + corr.to(sh.dtype)).view(-1, BLOCK, width))
+                 k1s.append(k1.view(-1, BLOCK))
+                 k2s.append(k2.view(-1, BLOCK))
+@@ -165,6 +172,8 @@
+             k2 = torch.where(forced_row, fe, k2)
+             w1 = torch.where(forced_row, torch.ones_like(w1), w1)
+             w2 = torch.where(forced_row, torch.zeros_like(w2), w2)
++            if SHARED_DRAFTER0:
++                w1 = torch.where(d == 0, torch.zeros_like(w1), w1)
+         ar = torch.arange(n, device=x.device)
+         corr = w1[:, None].to(sh.dtype) * stacked[ar, k1] + w2[:, None].to(sh.dtype) * stacked[ar, k2]
+         out = sh + corr
+--- a/sglang/srt/models/dflash2_multi_fast.py
++++ b/sglang/srt/models/dflash2_multi_fast.py
+@@ -10,6 +10,11 @@
+ BUILD = os.environ.get("ARBORA_D2M_BUILD", "").strip()
+ EXPAND = os.environ.get("ARBORA_D2M_EXPAND", "").strip()
+ TAIL = os.environ.get("ARBORA_D2M_TAIL", "").strip()
++LMH = os.environ.get("ARBORA_D2M_LMH", "").strip()
++FMLP = os.environ.get("ARBORA_D2M_FMLP", "0") == "1"
++FEXP = os.environ.get("ARBORA_D2M_FEXP", "0") == "1"
++if (__import__("os").environ.get("ARBORA_D2_DRAFTERS", "").strip() == "1" and __import__("os").environ.get("ARBORA_D2_NO_DRAFTER0", "0") == "1" and __import__("os").environ.get("ARBORA_D2_SHARED_DRAFTER", "0") == "1"):
++    LMH = ""
+ TOPK = os.environ.get("ARBORA_D2M_TOPK", "").strip()
+ LAYERFUSE = os.environ.get("ARBORA_D2M_LAYERFUSE", "0") == "1"
+ QKNR = os.environ.get("ARBORA_D2M_QKNR", "0") == "1"
+@@ -704,12 +709,83 @@
+     def expert_partial(router, x, rows, block):
+         sorted_ids, eids, npost, ids, wts = _static_align(rows, block, P, experts, x.device)
+         w13m, s13m, wdm, sdm = router._d2m_w
+-        return F._marlin_moe_slots(x, w13m, s13m, wdm, sdm, wts, ids, (sorted_ids, eids, npost), bm=block)[:, 0]
++        ex = F._marlin_moe_slots(x, w13m, s13m, wdm, sdm, wts, ids, (sorted_ids, eids, npost), bm=block)[:, 0]
++        if MDRAFT.SHARED_DRAFTER0:
++            ex.view(-1, P, block, ex.shape[-1])[:, 0].zero_()
++        return ex
++
++    def fused_partial(x, router):
++        from sglang.srt.models import dflash2_exd_fused27 as MF
++
++        n = x.shape[0]
++        c = router._d2m_fm
++        ws = c["ws"].get(n)
++        if ws is None:
++            a = _static_align(n, int(MDRAFT.BLOCK), P, experts, x.device)
++            uids = a[3][:, 0].view(-1, 16)[:, 0].to(torch.int32).contiguous()
++            ws = c["ws"][n] = (MF.workspace(n, x.device), uids)
++        h, he = MF.gate_up(x, c["W"], c["E"], ws[1], ws[0])
++        return MF.down(h, he, c["W"], c["E"], ws[1], ws[0])
++
++    def our_experts(x, router):
++        from sglang.srt.models import dflash2_exd_fused27 as MF
++
++        n = x.shape[0]
++        c = router._d2m_fm
++        ws = c["xws"].get(n) if "xws" in c else None
++        if ws is None:
++            c.setdefault("xws", {})
++            a = _static_align(n, int(MDRAFT.BLOCK), P, experts, x.device)
++            uids = a[3][:, 0].view(-1, 16)[:, 0].to(torch.int32).contiguous()
++            U = n // 16
++            G = 16 if n <= 32 else 66
++            w = MF.workspace(n, x.device)
++            i32 = lambda v: torch.tensor(v, dtype=torch.int32, device=x.device)
++            for ph, nb in ((0, 17), (1, 10)):
++                lists = [[] for _ in range(G)]
++                k = 0
++                for b in range(nb):
++                    for u in range(U):
++                        lists[k % G].append((1, u, b, 0)); k += 1
++                offs, items = [0], []
++                for q in range(G):
++                    items += lists[q]; offs.append(len(items))
++                w[f"it{ph}"] = i32(items); w[f"of{ph}"] = i32(offs)
++            ws = c["xws"][n] = (w, uids, G)
++        w, uids, G = ws
++        Wsh, E = c["W"], c["E"]
++        st = torch.cuda.current_stream().cuda_stream
++        MF.build().exd27_run(0, x, Wsh[0], E["c13"], E["s13"], uids, x, w["h"], w["he"], w["part0"], w["sm0"], w["ctr0"],
++                             w["it0"], w["of0"], w["ti0"], w["ctr0"], 0, G, st, 0)
++        MF.build().exd27_run(1, w["h"], Wsh[1], E["cd"], E["sd"], uids, w["he"], w["y"], w["ex"], w["part1"], w["sm1"],
++                             w["ctr1"], w["it1"], w["of1"], w["ti1"], w["ctr1"], 0, G, st, 0)
++        return w["ex"]
+ 
+     def partial(x, shared, router):
+         block = int(MDRAFT.BLOCK)
+         n = x.shape[0]
+         x = x.contiguous()
++        if (FEXP and STREAM and getattr(router, "_d2m_fm", None) is not None and block == 16 and 16 < n <= 128
++                and n % 16 == 0):
++            side = getattr(router, "_d2m_side", None)
++            if side is None:
++                side = router._d2m_side = torch.cuda.Stream(device=x.device)
++            main = torch.cuda.current_stream(x.device)
++            fork = torch.cuda.Event()
++            fork.record(main)
++            with torch.cuda.stream(side):
++                side.wait_event(fork)
++                ex = our_experts(x, router)
++                if MDRAFT.SHARED_DRAFTER0:
++                    ex.view(-1, P, block, ex.shape[-1])[:, 0].zero_()
++                join = torch.cuda.Event()
++                join.record(side)
++            sp = shared_partial(shared, x)
++            main.wait_event(join)
++            return sp + ex
++        if (FMLP and not MDRAFT.SHARED_DRAFTER0
++                and getattr(router, "_d2m_fm", None) is not None and block == 16 and 16 < n <= 128 and n % 16 == 0):
++            return fused_partial(x, router)
+         if STREAM:
+             side = getattr(router, "_d2m_side", None)
+             if side is None:
+@@ -762,6 +838,16 @@
+             w13 = torch.stack([s.gate_up_proj.weight.data for s in specs]).contiguous()
+             wd = torch.stack([s.down_proj.weight.data for s in specs]).contiguous()
+             layer.token_router._d2m_w = _build_marlin(F, w13, wd)
++            if FMLP or FEXP:
++                from sglang.srt.models import dflash2_exd_fused27 as MF
++                from sglang.srt.models import dflash2_w4_experts as W4
++
++                sh = layer.shared_expert
++                q13, s13, _, qd, sd, _ = W4.quantize(w13, wd, F)
++                layer.token_router._d2m_fm = dict(W=MF.prep_shared(sh.gate_up_proj.weight.data, sh.down_proj.weight.data),
++                                                  E=MF.prep_experts(q13, s13, qd, sd), ws={})
++                del q13, s13, qd, sd
++                MF.build()
+         torch.cuda.empty_cache()
+ 
+     cls = ns["DFlash2ExDDraftModel"]
+@@ -789,6 +875,8 @@
+             raise RuntimeError(f"ARBORA_D2M_EXPAND={EXPAND}: only triton")
+         if MDRAFT.ON:
+             _install_expand(MDRAFT)
++            if TARGET_OPT:
++                _install_target_opt(MDRAFT)
+     if not BUILD:
+         return
+     if BUILD not in ("triton", "sort"):
+@@ -800,6 +888,8 @@
+         return
+     if not MDRAFT.ON:
+         return
++    if LMH == "triton" and os.environ.get("ARBORA_D2_TREE_SCORE", "selector") == "ddtree":
++        _install_dd_candidates(sys.modules["sglang.srt.speculative.dflash2_tree"])
+     build = build_merged_triton if BUILD == "triton" else build_tree_sorted2
+ 
+     def into(buf, cand, sc, groups, lp=None):
+@@ -808,8 +898,55 @@
+     MDRAFT.build_merged_into = into
+ 
+ 
++def _install_dd_candidates(T):
++    import sys
++
++    orig = T._candidates_and_lse
++    zeros = {}
++
++    def cand(draft_model, hidden):
++        from sglang.srt.runtime_context import get_parallel
++
++        lm = draft_model.lm_head
++        tp = int(get_parallel().tp_size)
++        k = int(draft_model.candidate_selector.top_k)
++        if not (tp > 1 and 16 < hidden.shape[0] <= 128 and k == 16 and lm.weight.dtype == torch.bfloat16):
++            return orig(draft_model, hidden)
++        from sglang.srt.models.dflash2_lmhead_topk_b import dd_candidates
++
++        D = sys.modules["sglang.srt.models.dflash"]
++        shard = lm.shard_indices
++        ids, lp = dd_candidates(hidden.to(lm.weight.dtype).contiguous(), lm.weight[: int(shard.num_org_elements)],
++                                int(shard.org_vocab_start_index), tp,
++                                lambda t: D.tensor_model_parallel_all_gather(t, dim=-1), k)
++        z = zeros.get(hidden.shape[0])
++        if z is None:
++            z = zeros[hidden.shape[0]] = torch.zeros((hidden.shape[0],), dtype=torch.float32, device=hidden.device)
++        return ids, lp, z
++
++    T._candidates_and_lse = cand
++
++
+ def _ddtree_sorted(T, buf, draft_model, hs):
+     bs, g = hs.shape[0], hs.shape[1]
++    if LMH == "triton":
++        import sys
++
++        from sglang.srt.runtime_context import get_parallel
++
++        lm = draft_model.lm_head
++        tp = int(get_parallel().tp_size)
++        k = int(draft_model.candidate_selector.top_k)
++        if tp > 1 and 16 < bs * g <= 128 and k == 16 and lm.weight.dtype == torch.bfloat16:
++            from sglang.srt.models.dflash2_lmhead_topk_b import dd_candidates
++
++            D = sys.modules["sglang.srt.models.dflash"]
++            shard = lm.shard_indices
++            ids, lp = dd_candidates(hs.reshape(bs * g, -1).to(lm.weight.dtype).contiguous(),
++                                    lm.weight[: int(shard.num_org_elements)], int(shard.org_vocab_start_index), tp,
++                                    lambda t: D.tensor_model_parallel_all_gather(t, dim=-1), k)
++            build_tree_sorted(buf, ids.view(bs, g, -1), bs, 1, lp=lp.view(bs, g, -1))
++            return
+     ids, vals, lse = T._candidates_and_lse(draft_model, hs.reshape(bs * g, -1))
+     build_tree_sorted(buf, ids.view(bs, g, -1), bs, 1, lp=(vals - lse[:, None]).view(bs, g, -1))
+ 
+@@ -967,6 +1104,12 @@
+         logits = D._project_candidate_logits(hidden, lm, num_org=int(lm.org_vocab_size), use_quant_head=False)
+         vals, ids = D._radix_topk(logits, k)
+         start = 0
++    elif LMH == "triton" and 16 < hidden.shape[0] <= 128 and k == 16 and lm.weight.dtype == torch.bfloat16:
++        from sglang.srt.models.dflash2_lmhead_topk import lm_head_top16
++
++        shard = lm.shard_indices
++        vals, ids = lm_head_top16(hidden.to(lm.weight.dtype).contiguous(), lm.weight[: int(shard.num_org_elements)], k)
++        start = int(shard.org_vocab_start_index)
+     else:
+         shard = lm.shard_indices
+         logits = D._project_candidate_logits(hidden, lm, num_org=int(shard.num_org_elements), use_quant_head=False)
+@@ -1405,3 +1548,125 @@
+ 
+     ns["_project_candidate_logits"] = project
+     _HOOK["small_m"] = SM.linear_small_m
++
++
++TARGET_OPT = os.environ.get("ARBORA_D2M_TARGET_OPT", "0") == "1"
++_D2M_RELEASE = None
++
++
++@triton.jit
++def _target_opt_expand_kernel(rt_ptr, stride, ids_ptr, pos_ptr, loc_ptr, orig_ptr, sh_ptr, seq_ptr, slot_ptr, emb_ptr,
++                       ids_out, pos_out, loc_out, rpi_out, seq_out, emb_out, H,
++                       P: tl.constexpr, N: tl.constexpr, BLOCK: tl.constexpr, HB: tl.constexpr, HAS_EMB: tl.constexpr):
++    pid = tl.program_id(0)
++    t = tl.program_id(1)
++    r = pid // P
++    d = pid % P
++    dm = tl.maximum(d - 1, 0)
++    src = tl.load(orig_ptr + r).to(tl.int64)
++    shr = tl.load(sh_ptr + r * (P - 1) + dm).to(tl.int64)
++    pre = tl.load(seq_ptr + r)
++    if HAS_EMB:
++        hb = tl.arange(0, HB)
++        so = (r * N + t).to(tl.int64) * H
++        do = (pid * N + t).to(tl.int64) * H
++        for c in range(0, H, HB):
++            m = (c + hb) < H
++            tl.store(emb_out + do + c + hb, tl.load(emb_ptr + so + c + hb, mask=m), mask=m)
++    rn = tl.arange(0, N)
++    if t == 0:
++        tl.store(ids_out + pid * N + rn, tl.load(ids_ptr + r * N + rn).to(ids_out.dtype.element_ty))
++        tl.store(pos_out + pid * N + rn, tl.load(pos_ptr + r * N + rn).to(pos_out.dtype.element_ty))
++        own = tl.load(loc_ptr + r * N + rn).to(tl.int64)
++        other = tl.load(slot_ptr + (r * (P - 1) + dm) * N + rn).to(tl.int64)
++        tl.store(loc_out + pid * N + rn, tl.where(d == 0, own, other).to(loc_out.dtype.element_ty))
++        tl.store(rpi_out + pid, tl.where(d == 0, src, shr).to(rpi_out.dtype.element_ty))
++        tl.store(seq_out + pid, pre.to(seq_out.dtype.element_ty))
++    if d > 0:
++        pre64 = pre.to(tl.int64)
++        ro = tl.arange(0, BLOCK)
++        for cc in range((t * BLOCK).to(tl.int64), pre64, N * BLOCK):
++            mm = (cc + ro) < pre64
++            tl.store(rt_ptr + shr * stride + cc + ro, tl.load(rt_ptr + src * stride + cc + ro, mask=mm), mask=mm)
++        if t == 0:
++            slots = tl.load(slot_ptr + (r * (P - 1) + dm) * N + rn).to(tl.int64)
++            tl.store(rt_ptr + shr * stride + pre64 + rn, slots.to(rt_ptr.dtype.element_ty))
++
++
++def _install_target_opt(MDRAFT):
++    import numpy as np
++
++    global _D2M_RELEASE
++    prev = MDRAFT._expanded_forward
++    st = {}
++
++    def release():
++        locs = st.pop("locs", None)
++        st.pop("slots", None)
++        if locs is not None:
++            st["alloc"].free(locs)
++
++    _D2M_RELEASE = release
++
++    def fwd(w, run, fb, *a, **k):
++        P = MDRAFT.P
++        if P == 1 or fb.positions is None:
++            return prev(w, run, fb, *a, **k)
++        from sglang.srt.model_executor.forward_batch_info import ForwardBatch
++
++        bs, n, q = int(fb.batch_size), int(w.block_size), P - 1
++        dev = fb.input_ids.device
++        if "rows" not in st:
++            cap = int(w.model_runner.req_to_token_pool._d2m_extra_rows) // q
++            st["rows"] = MDRAFT._shadow_rows(w, cap * q, dev).view(cap, q).contiguous()
++            st["cap"] = cap
++        if "slots" not in st:
++            alloc = w.draft_model_runner.token_to_kv_pool_allocator
++            locs = alloc.alloc(st["cap"] * q * n)
++            if locs is None:
++                raise RuntimeError(f"ARBORA_D2M_TARGET_OPT: no free KV slots for {st['cap'] * q * n} drafter rows")
++            st["alloc"], st["locs"] = alloc, locs
++            st["slots"] = locs.to(device=dev, dtype=torch.int64).view(st["cap"], q, n)
++        gr = getattr(w.draft_model_runner, "graph_runner", None)
++        b = getattr(gr, "buffers", None)
++        emb = fb.input_embeds
++        rows, toks = bs * P, bs * P * n
++        if b is not None and b.input_ids.shape[0] >= toks and b.req_pool_indices.shape[0] >= rows and (
++                emb is None or (b.input_embeds is not None and b.input_embeds.shape[0] >= toks
++                                and b.input_embeds.dtype == emb.dtype and b.input_embeds.shape[-1] == emb.shape[-1])):
++            ids, pos, loc = b.input_ids[:toks], b.positions[:toks], b.out_cache_loc[:toks]
++            rpi, seq = b.req_pool_indices[:rows], b.seq_lens[:rows]
++            ebuf = None if emb is None else b.input_embeds[:toks]
++        else:
++            key = (bs, None if emb is None else int(emb.shape[-1]))
++            own = st.get(key)
++            if own is None:
++                e = lambda shape, dt: torch.empty(shape, dtype=dt, device=dev)
++                own = st[key] = (e(toks, fb.input_ids.dtype), e(toks, fb.positions.dtype), e(toks, fb.out_cache_loc.dtype),
++                                 e(rows, fb.req_pool_indices.dtype), e(rows, fb.seq_lens.dtype),
++                                 None if emb is None else e((toks, int(emb.shape[-1])), emb.dtype))
++            ids, pos, loc, rpi, seq, ebuf = own
++        rt = w.model_runner.req_to_token_pool.req_to_token
++        H = 0 if emb is None else int(emb.shape[-1])
++        _target_opt_expand_kernel[(rows, n)](rt, rt.stride(0), fb.input_ids, fb.positions, fb.out_cache_loc, fb.req_pool_indices,
++                                    st["rows"][:bs], fb.seq_lens, st["slots"][:bs], emb if emb is not None else ids,
++                                    ids, pos, loc, rpi, seq, ebuf if ebuf is not None else ids, H,
++                                    P=P, N=n, BLOCK=256, HB=1024, HAS_EMB=emb is not None, num_warps=4)
++        big = ForwardBatch(
++            forward_mode=fb.forward_mode,
++            batch_size=rows,
++            input_ids=ids,
++            req_pool_indices=rpi,
++            seq_lens=seq,
++            out_cache_loc=loc,
++            seq_lens_sum=int(fb.seq_lens_sum) * P,
++            seq_lens_cpu=None if fb.seq_lens_cpu is None else torch.from_numpy(np.repeat(fb.seq_lens_cpu.numpy(), P)),
++            positions=pos,
++            input_embeds=ebuf,
++            spec_algorithm=fb.spec_algorithm,
++            spec_info=fb.spec_info,
++            capture_hidden_mode=fb.capture_hidden_mode,
++        )
++        return run(big, *a, **k)
++
++    MDRAFT._expanded_forward = fwd
+--- a/sglang/srt/models/dflash2_w4_experts.py
++++ b/sglang/srt/models/dflash2_w4_experts.py
+@@ -0,0 +1,105 @@
++import torch
++import triton
++import triton.language as tl
++
++
++@triton.jit
++def _deq(qp, sc, BN: tl.constexpr, BK: tl.constexpr):
++    lo = (qp & 0xF).to(tl.float32)
++    hi = (qp >> 4).to(tl.float32)
++    w = tl.reshape(tl.join(lo, hi), [BN, BK])
++    return ((w - 8.0) * sc[:, None]).to(tl.bfloat16)
++
++
++@triton.jit
++def _w4_gate_up_kernel(x_ptr, q_ptr, s_ptr, eid_ptr, out_ptr, K, I, sx, sqe, sqn, sse, ssn, so,
++                       G: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr):
++    pb = tl.program_id(0)
++    pn = tl.program_id(1)
++    e = tl.load(eid_ptr + pb).to(tl.int64)
++    rm = pb * 16 + tl.arange(0, 16)
++    rn = pn * BN + tl.arange(0, BN)
++    nm = rn < I
++    rk = tl.arange(0, BK)
++    rh = tl.arange(0, BK // 2)
++    acc_g = tl.zeros([16, BN], tl.float32)
++    acc_u = tl.zeros([16, BN], tl.float32)
++    qg = q_ptr + e * sqe + rn[:, None] * sqn
++    qu = q_ptr + e * sqe + (rn + I)[:, None] * sqn
++    sg = s_ptr + e * sse + rn * ssn
++    su = s_ptr + e * sse + (rn + I) * ssn
++    for k0 in range(0, K, BK):
++        xk = tl.load(x_ptr + rm[:, None] * sx + (k0 + rk)[None, :])
++        g = k0 // G
++        wg = _deq(tl.load(qg + (k0 // 2 + rh)[None, :], mask=nm[:, None], other=0), tl.load(sg + g, mask=nm, other=0.0).to(tl.float32), BN, BK)
++        wu = _deq(tl.load(qu + (k0 // 2 + rh)[None, :], mask=nm[:, None], other=0), tl.load(su + g, mask=nm, other=0.0).to(tl.float32), BN, BK)
++        acc_g = tl.dot(xk, tl.trans(wg), acc_g)
++        acc_u = tl.dot(xk, tl.trans(wu), acc_u)
++    gate = acc_g.to(tl.bfloat16).to(tl.float32)
++    up = acc_u.to(tl.bfloat16).to(tl.float32)
++    h = gate / (1.0 + tl.exp(-gate)) * up
++    tl.store(out_ptr + rm[:, None] * so + rn[None, :], h.to(tl.bfloat16), mask=nm[None, :])
++
++
++@triton.jit
++def _w4_down_kernel(h_ptr, q_ptr, s_ptr, eid_ptr, add_ptr, out_ptr, K, N, sh, sqe, sqn, sse, ssn, sa, so,
++                    G: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr):
++    pb = tl.program_id(0)
++    pn = tl.program_id(1)
++    e = tl.load(eid_ptr + pb).to(tl.int64)
++    rm = pb * 16 + tl.arange(0, 16)
++    rn = pn * BN + tl.arange(0, BN)
++    nm = rn < N
++    rk = tl.arange(0, BK)
++    rh = tl.arange(0, BK // 2)
++    acc = tl.zeros([16, BN], tl.float32)
++    qd = q_ptr + e * sqe + rn[:, None] * sqn
++    sd = s_ptr + e * sse + rn * ssn
++    for k0 in range(0, K, BK):
++        hk = tl.load(h_ptr + rm[:, None] * sh + (k0 + rk)[None, :], mask=(k0 + rk)[None, :] < K, other=0.0)
++        w = _deq(tl.load(qd + (k0 // 2 + rh)[None, :], mask=nm[:, None] & ((k0 + 2 * rh)[None, :] < K), other=0),
++                 tl.load(sd + k0 // G, mask=nm, other=0.0).to(tl.float32), BN, BK)
++        acc = tl.dot(hk, tl.trans(w), acc)
++    ex = acc.to(tl.bfloat16).to(tl.float32)
++    a = tl.load(add_ptr + rm[:, None] * sa + rn[None, :], mask=nm[None, :], other=0.0).to(tl.float32)
++    tl.store(out_ptr + rm[:, None] * so + rn[None, :], (a + ex).to(tl.bfloat16), mask=nm[None, :])
++
++
++def quantize(w13, wd, F):
++    out = []
++    for w in (w13, wd):
++        k = int(w.shape[2])
++        g = 128 if k % 128 == 0 else 64
++        if k % g:
++            raise ValueError(f"w4 experts: input width {k} is not a multiple of 64")
++        qs, ss = zip(*[F._quantize_group_symmetric(w[e:e + 1], 4, g) for e in range(w.shape[0])])
++        out += [torch.cat(qs, 0).contiguous(), torch.cat(ss, 0).contiguous(), g]
++    return tuple(out)
++
++
++def dequantize(q, s, g):
++    lo, hi = (q & 0xF).float(), (q >> 4).float()
++    w = torch.stack((lo, hi), -1).reshape(q.shape[0], q.shape[1], -1)
++    return ((w - 8.0) * s.float().repeat_interleave(g, -1)).to(torch.bfloat16)
++
++
++def w4_gate_up(x, q13, s13, g13, eid):
++    rows, k = x.shape
++    i = q13.shape[1] // 2
++    out = torch.empty((rows, i), dtype=torch.bfloat16, device=x.device)
++    bk = min(g13, 128)
++    _w4_gate_up_kernel[(rows // 16, triton.cdiv(i, 64))](x, q13, s13, eid, out, k, i, x.stride(0), q13.stride(0),
++                                                         q13.stride(1), s13.stride(0), s13.stride(1), out.stride(0),
++                                                         G=g13, BN=64, BK=bk, num_warps=4, num_stages=4)
++    return out
++
++
++def w4_down(h, qd, sd, gd, eid, add):
++    rows, k = h.shape
++    n = qd.shape[1]
++    out = torch.empty((rows, n), dtype=torch.bfloat16, device=h.device)
++    bk = min(gd, 128)
++    _w4_down_kernel[(rows // 16, triton.cdiv(n, 64))](h, qd, sd, eid, add, out, k, n, h.stride(0), qd.stride(0),
++                                                      qd.stride(1), sd.stride(0), sd.stride(1), add.stride(0),
++                                                      out.stride(0), G=gd, BN=64, BK=bk, num_warps=4, num_stages=4)
++    return out
+--- a/sglang/srt/models/exd_fused27.cu
++++ b/sglang/srt/models/exd_fused27.cu
+@@ -0,0 +1,514 @@
++#include <cuda_runtime.h>
++#include <cuda_bf16.h>
++#include <cuda.h>
++#include <tvm/ffi/container/tensor.h>
++#include <tvm/ffi/function.h>
++#include <cstdint>
++#include <cstdio>
++
++#define DEVINL __device__ __forceinline__
++namespace {
++DEVINL uint32_t smem_u32(const void* p) { return static_cast<uint32_t>(__cvta_generic_to_shared(p)); }
++DEVINL void mbar_init(uint64_t* bar, int count) { asm volatile("mbarrier.init.shared::cta.b64 [%0], %1;\n" ::"r"(smem_u32(bar)), "r"(count) : "memory"); }
++DEVINL void mbar_expect_tx(uint64_t* bar, uint32_t bytes) { asm volatile("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;\n" ::"r"(smem_u32(bar)), "r"(bytes) : "memory"); }
++DEVINL void mbar_arrive(uint64_t* bar) { asm volatile("mbarrier.arrive.shared::cta.b64 _, [%0];\n" ::"r"(smem_u32(bar)) : "memory"); }
++DEVINL void mbar_wait(uint64_t* bar, uint32_t phase) {
++  asm volatile("{\n.reg .pred P1;\nLAB_WAIT:\nmbarrier.try_wait.parity.shared::cta.b64 P1, [%0], %1;\n@P1 bra DONE;\nbra LAB_WAIT;\nDONE:\n}\n" ::"r"(smem_u32(bar)), "r"(phase) : "memory");
++}
++DEVINL void bulk_g2s(void* smem, const void* gmem, uint32_t bytes, uint64_t* bar, uint64_t pol) {
++  asm volatile("cp.async.bulk.shared::cluster.global.mbarrier::complete_tx::bytes.L2::cache_hint [%0], [%1], %2, [%3], %4;\n"
++               ::"r"(smem_u32(smem)), "l"(gmem), "r"(bytes), "r"(smem_u32(bar)), "l"(pol) : "memory");
++}
++DEVINL void tma2d(void* smem, const CUtensorMap* map, int c0, int c1, uint64_t* bar, uint64_t pol) {
++  asm volatile("cp.async.bulk.tensor.2d.shared::cluster.global.mbarrier::complete_tx::bytes.L2::cache_hint [%0], [%1, {%2, %3}], [%4], %5;\n"
++               ::"r"(smem_u32(smem)), "l"(map), "r"(c0), "r"(c1), "r"(smem_u32(bar)), "l"(pol) : "memory");
++}
++DEVINL uint64_t pol_first() { uint64_t p; asm volatile("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;" : "=l"(p)); return p; }
++DEVINL uint64_t pol_last() { uint64_t p; asm volatile("createpolicy.fractional.L2::evict_last.b64 %0, 1.0;" : "=l"(p)); return p; }
++DEVINL void ldmatrix_x4(uint32_t* r, const void* smem) {
++  asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];\n" : "=r"(r[0]), "=r"(r[1]), "=r"(r[2]), "=r"(r[3]) : "r"(smem_u32(smem)));
++}
++DEVINL void mma_bf16(float* c, const uint32_t* a, const uint32_t* b) {
++  asm("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\n"
++               : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3]) : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b[0]), "r"(b[1]));
++}
++template <int LUT> DEVINL uint32_t lop3(uint32_t a, uint32_t b, uint32_t c) {
++  uint32_t r; asm("lop3.b32 %0, %1, %2, %3, %4;\n" : "=r"(r) : "r"(a), "r"(b), "r"(c), "n"(LUT)); return r;
++}
++DEVINL uint32_t bsub136(uint32_t x) {
++  uint32_t r; asm("sub.rn.bf16x2 %0, %1, %2;\n" : "=r"(r) : "r"(x), "r"(0x43084308u)); return r;
++}
++DEVINL void dequant4(uint32_t q, uint32_t* b) {
++  const uint32_t MASK = 0x000f000fu, EX = 0x43004300u;
++  b[0] = bsub136(lop3<(0xf0 & 0xcc) | 0xaa>(q, MASK, EX));
++  b[1] = bsub136(lop3<(0xf0 & 0xcc) | 0xaa>(q >> 4, MASK, EX));
++}
++DEVINL void scale_add(float* acc, const float* t, uint32_t sc) {
++  const float s0 = __uint_as_float(sc << 16), s1 = __uint_as_float(sc & 0xffff0000u);
++  acc[0] += t[0] * s0; acc[1] += t[1] * s1; acc[2] += t[2] * s0; acc[3] += t[3] * s1;
++}
++DEVINL float bfr(float x) { return __bfloat162float(__float2bfloat16(x)); }
++DEVINL float silu_mul(float g, float u) { return g / (1.f + expf(-g)) * u; }
++DEVINL uint64_t make_desc(const void* smem) {
++  const uint64_t a = smem_u32(smem);
++  return ((a & 0x3FFFFull) >> 4) | (1ull << 16) | ((uint64_t)(1024 >> 4) << 32) | (1ull << 62);
++}
++DEVINL void wg_fence() { asm volatile("wgmma.fence.sync.aligned;\n" ::: "memory"); }
++DEVINL void wg_commit() { asm volatile("wgmma.commit_group.sync.aligned;\n" ::: "memory"); }
++template <int N> DEVINL void wg_wait() { asm volatile("wgmma.wait_group.sync.aligned %0;\n" ::"n"(N) : "memory"); }
++template <int N> DEVINL void fence_acc(float* d) {
++#pragma unroll
++  for (int i = 0; i < N; ++i) asm volatile("" : "+f"(d[i])::"memory");
++}
++DEVINL int ld_acquire(const int* p) { int v; asm volatile("ld.acquire.gpu.global.b32 %0, [%1];\n" : "=r"(v) : "l"(p) : "memory"); return v; }
++DEVINL void st_release(int* p, int v) { asm volatile("st.release.gpu.global.b32 [%0], %1;\n" ::"l"(p), "r"(v) : "memory"); }
++DEVINL void cbar() { asm volatile("bar.sync 1, 256;\n" ::: "memory"); }
++template <int N> DEVINL void wgmma_bf16(float* d, uint64_t da, uint64_t db, int sd);
++template <> DEVINL void wgmma_bf16<16>(float* d, uint64_t da, uint64_t db, int sd) {
++  asm volatile("{\n.reg .pred p;\nsetp.ne.b32 p, %10, 0;\n"
++               "wgmma.mma_async.sync.aligned.m64n16k16.f32.bf16.bf16 {%0,%1,%2,%3,%4,%5,%6,%7}, %8, %9, p, 1, 1, 0, 0;\n}\n"
++               : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3]), "+f"(d[4]), "+f"(d[5]), "+f"(d[6]), "+f"(d[7])
++               : "l"(da), "l"(db), "r"(sd));
++}
++template <> DEVINL void wgmma_bf16<32>(float* d, uint64_t da, uint64_t db, int sd) {
++  asm volatile("{\n.reg .pred p;\nsetp.ne.b32 p, %18, 0;\n"
++               "wgmma.mma_async.sync.aligned.m64n32k16.f32.bf16.bf16 {%0,%1,%2,%3,%4,%5,%6,%7,%8,%9,%10,%11,%12,%13,%14,%15}, %16, %17, p, 1, 1, 0, 0;\n}\n"
++               : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3]), "+f"(d[4]), "+f"(d[5]), "+f"(d[6]), "+f"(d[7]), "+f"(d[8]), "+f"(d[9]), "+f"(d[10]), "+f"(d[11]), "+f"(d[12]), "+f"(d[13]), "+f"(d[14]), "+f"(d[15])
++               : "l"(da), "l"(db), "r"(sd));
++}
++template <> DEVINL void wgmma_bf16<64>(float* d, uint64_t da, uint64_t db, int sd) {
++  asm volatile("{\n.reg .pred p;\nsetp.ne.b32 p, %34, 0;\n"
++               "wgmma.mma_async.sync.aligned.m64n64k16.f32.bf16.bf16 {%0,%1,%2,%3,%4,%5,%6,%7,%8,%9,%10,%11,%12,%13,%14,%15,%16,%17,%18,%19,%20,%21,%22,%23,%24,%25,%26,%27,%28,%29,%30,%31}, %32, %33, p, 1, 1, 0, 0;\n}\n"
++               : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3]), "+f"(d[4]), "+f"(d[5]), "+f"(d[6]), "+f"(d[7]), "+f"(d[8]), "+f"(d[9]), "+f"(d[10]), "+f"(d[11]), "+f"(d[12]), "+f"(d[13]), "+f"(d[14]), "+f"(d[15]), "+f"(d[16]), "+f"(d[17]), "+f"(d[18]), "+f"(d[19]), "+f"(d[20]), "+f"(d[21]), "+f"(d[22]), "+f"(d[23]), "+f"(d[24]), "+f"(d[25]), "+f"(d[26]), "+f"(d[27]), "+f"(d[28]), "+f"(d[29]), "+f"(d[30]), "+f"(d[31])
++               : "l"(da), "l"(db), "r"(sd));
++}
++template <> DEVINL void wgmma_bf16<128>(float* d, uint64_t da, uint64_t db, int sd) {
++  asm volatile("{\n.reg .pred p;\nsetp.ne.b32 p, %66, 0;\n"
++               "wgmma.mma_async.sync.aligned.m64n128k16.f32.bf16.bf16 {%0,%1,%2,%3,%4,%5,%6,%7,%8,%9,%10,%11,%12,%13,%14,%15,%16,%17,%18,%19,%20,%21,%22,%23,%24,%25,%26,%27,%28,%29,%30,%31,%32,%33,%34,%35,%36,%37,%38,%39,%40,%41,%42,%43,%44,%45,%46,%47,%48,%49,%50,%51,%52,%53,%54,%55,%56,%57,%58,%59,%60,%61,%62,%63}, %64, %65, p, 1, 1, 0, 0;\n}\n"
++               : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3]), "+f"(d[4]), "+f"(d[5]), "+f"(d[6]), "+f"(d[7]), "+f"(d[8]), "+f"(d[9]), "+f"(d[10]), "+f"(d[11]), "+f"(d[12]), "+f"(d[13]), "+f"(d[14]), "+f"(d[15]), "+f"(d[16]), "+f"(d[17]), "+f"(d[18]), "+f"(d[19]), "+f"(d[20]), "+f"(d[21]), "+f"(d[22]), "+f"(d[23]), "+f"(d[24]), "+f"(d[25]), "+f"(d[26]), "+f"(d[27]), "+f"(d[28]), "+f"(d[29]), "+f"(d[30]), "+f"(d[31]), "+f"(d[32]), "+f"(d[33]), "+f"(d[34]), "+f"(d[35]), "+f"(d[36]), "+f"(d[37]), "+f"(d[38]), "+f"(d[39]), "+f"(d[40]), "+f"(d[41]), "+f"(d[42]), "+f"(d[43]), "+f"(d[44]), "+f"(d[45]), "+f"(d[46]), "+f"(d[47]), "+f"(d[48]), "+f"(d[49]), "+f"(d[50]), "+f"(d[51]), "+f"(d[52]), "+f"(d[53]), "+f"(d[54]), "+f"(d[55]), "+f"(d[56]), "+f"(d[57]), "+f"(d[58]), "+f"(d[59]), "+f"(d[60]), "+f"(d[61]), "+f"(d[62]), "+f"(d[63])
++               : "l"(da), "l"(db), "r"(sd));
++}
++template <> DEVINL void wgmma_bf16<256>(float* d, uint64_t da, uint64_t db, int sd) {
++  asm volatile("{\n.reg .pred p;\nsetp.ne.b32 p, %130, 0;\n"
++               "wgmma.mma_async.sync.aligned.m64n256k16.f32.bf16.bf16 {%0,%1,%2,%3,%4,%5,%6,%7,%8,%9,%10,%11,%12,%13,%14,%15,%16,%17,%18,%19,%20,%21,%22,%23,%24,%25,%26,%27,%28,%29,%30,%31,%32,%33,%34,%35,%36,%37,%38,%39,%40,%41,%42,%43,%44,%45,%46,%47,%48,%49,%50,%51,%52,%53,%54,%55,%56,%57,%58,%59,%60,%61,%62,%63,%64,%65,%66,%67,%68,%69,%70,%71,%72,%73,%74,%75,%76,%77,%78,%79,%80,%81,%82,%83,%84,%85,%86,%87,%88,%89,%90,%91,%92,%93,%94,%95,%96,%97,%98,%99,%100,%101,%102,%103,%104,%105,%106,%107,%108,%109,%110,%111,%112,%113,%114,%115,%116,%117,%118,%119,%120,%121,%122,%123,%124,%125,%126,%127}, %128, %129, p, 1, 1, 0, 0;\n}\n"
++               : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3]), "+f"(d[4]), "+f"(d[5]), "+f"(d[6]), "+f"(d[7]), "+f"(d[8]), "+f"(d[9]), "+f"(d[10]), "+f"(d[11]), "+f"(d[12]), "+f"(d[13]), "+f"(d[14]), "+f"(d[15]), "+f"(d[16]), "+f"(d[17]), "+f"(d[18]), "+f"(d[19]), "+f"(d[20]), "+f"(d[21]), "+f"(d[22]), "+f"(d[23]), "+f"(d[24]), "+f"(d[25]), "+f"(d[26]), "+f"(d[27]), "+f"(d[28]), "+f"(d[29]), "+f"(d[30]), "+f"(d[31]), "+f"(d[32]), "+f"(d[33]), "+f"(d[34]), "+f"(d[35]), "+f"(d[36]), "+f"(d[37]), "+f"(d[38]), "+f"(d[39]), "+f"(d[40]), "+f"(d[41]), "+f"(d[42]), "+f"(d[43]), "+f"(d[44]), "+f"(d[45]), "+f"(d[46]), "+f"(d[47]), "+f"(d[48]), "+f"(d[49]), "+f"(d[50]), "+f"(d[51]), "+f"(d[52]), "+f"(d[53]), "+f"(d[54]), "+f"(d[55]), "+f"(d[56]), "+f"(d[57]), "+f"(d[58]), "+f"(d[59]), "+f"(d[60]), "+f"(d[61]), "+f"(d[62]), "+f"(d[63]), "+f"(d[64]), "+f"(d[65]), "+f"(d[66]), "+f"(d[67]), "+f"(d[68]), "+f"(d[69]), "+f"(d[70]), "+f"(d[71]), "+f"(d[72]), "+f"(d[73]), "+f"(d[74]), "+f"(d[75]), "+f"(d[76]), "+f"(d[77]), "+f"(d[78]), "+f"(d[79]), "+f"(d[80]), "+f"(d[81]), "+f"(d[82]), "+f"(d[83]), "+f"(d[84]), "+f"(d[85]), "+f"(d[86]), "+f"(d[87]), "+f"(d[88]), "+f"(d[89]), "+f"(d[90]), "+f"(d[91]), "+f"(d[92]), "+f"(d[93]), "+f"(d[94]), "+f"(d[95]), "+f"(d[96]), "+f"(d[97]), "+f"(d[98]), "+f"(d[99]), "+f"(d[100]), "+f"(d[101]), "+f"(d[102]), "+f"(d[103]), "+f"(d[104]), "+f"(d[105]), "+f"(d[106]), "+f"(d[107]), "+f"(d[108]), "+f"(d[109]), "+f"(d[110]), "+f"(d[111]), "+f"(d[112]), "+f"(d[113]), "+f"(d[114]), "+f"(d[115]), "+f"(d[116]), "+f"(d[117]), "+f"(d[118]), "+f"(d[119]), "+f"(d[120]), "+f"(d[121]), "+f"(d[122]), "+f"(d[123]), "+f"(d[124]), "+f"(d[125]), "+f"(d[126]), "+f"(d[127])
++               : "l"(da), "l"(db), "r"(sd));
++}
++
++template <int PH> struct Shape;
++template <> struct Shape<0> {
++  static constexpr int K = 5120, NOUT = 8704, NTILE = 136;
++  static constexpr int EKB = 256, ENKB = 20, ENB = 17, EN = 1088, EG = 128, SCB = 512, LDX = 264;
++};
++template <> struct Shape<1> {
++  static constexpr int K = 8704, NOUT = 5120, NTILE = 40;
++  static constexpr int EKB = 64, ENKB = 17, ENB = 10, EN = 1088, EG = 64, SCB = 1024, LDX = 72;
++};
++
++struct Params {
++  CUtensorMap tmW;
++  CUtensorMap tmX;
++  CUtensorMap tmXE;
++  const int4* items; const int* offs;
++  const uint8_t* ec; const uint8_t* es; const int* uids;
++  const __nv_bfloat16* xe; int ldxe;
++  float* part; int smax;
++  __nv_bfloat16* out;
++  __nv_bfloat16* eout;
++  const int2* tinfo;
++  int* ctr;
++  int nunits;
++  int mode;
++  __nv_bfloat16* dbg;
++};
++
++constexpr int NCW = 8;
++
++template <int PH>
++DEVINL void tile_final_j(const Params& p, int tile, int j, const float* v, int ct) {
++  using S = Shape<PH>;
++  const int lane = ct & 31, g = lane >> 2, t = lane & 3, wq = ct >> 5;
++  const int m = 8 * j + 2 * t;
++  if constexpr (PH == 0) {
++    const int c = tile * 64 + wq * 8 + g;
++    const float g0 = bfr(v[0]), g1 = bfr(v[1]), u0 = bfr(v[2]), u1 = bfr(v[3]);
++    p.out[(size_t)m * S::NOUT + c] = __float2bfloat16(silu_mul(g0, u0));
++    p.out[(size_t)(m + 1) * S::NOUT + c] = __float2bfloat16(silu_mul(g1, u1));
++    if (p.dbg != nullptr) {
++      p.dbg[(size_t)m * 17408 + c] = __float2bfloat16(g0); p.dbg[(size_t)(m + 1) * 17408 + c] = __float2bfloat16(g1);
++      p.dbg[(size_t)m * 17408 + 8704 + c] = __float2bfloat16(u0); p.dbg[(size_t)(m + 1) * 17408 + 8704 + c] = __float2bfloat16(u1);
++    }
++  } else {
++    const int n0 = tile * 128 + wq * 16 + g;
++#pragma unroll
++    for (int q = 0; q < 4; ++q) {
++      const size_t o = (size_t)(m + (q & 1)) * S::NOUT + n0 + (q >> 1) * 8;
++      const float sh = bfr(v[q]);
++      const float ex = __bfloat162float(__ldcg(p.eout + o));
++      p.out[o] = __float2bfloat16(sh + ex);
++      if (p.dbg != nullptr) p.dbg[o] = __float2bfloat16(sh);
++    }
++  }
++}
++
++template <int PH, int MM>
++DEVINL void tile_from_regs(const Params& p, int tile, const float* acc, int ct, uint16_t* patch) {
++  using S = Shape<PH>;
++  const int lane = ct & 31, g = lane >> 2, t = lane & 3, wq = ct >> 5;
++  if (p.dbg != nullptr) {
++#pragma unroll
++    for (int j = 0; j < MM / 8; ++j) tile_final_j<PH>(p, tile, j, acc + 4 * j, ct);
++    return;
++  }
++  if constexpr (PH == 0) {
++    const int c0 = tile * 64 + wq * 8;
++#pragma unroll
++    for (int jp = 0; jp < MM / 16; ++jp) {
++#pragma unroll
++      for (int jj = 0; jj < 2; ++jj) {
++        const float* v = acc + 4 * (2 * jp + jj);
++        const int mm = 8 * jj + 2 * t;
++        patch[mm * 8 + g] = __bfloat16_as_ushort(__float2bfloat16(silu_mul(bfr(v[0]), bfr(v[2]))));
++        patch[(mm + 1) * 8 + g] = __bfloat16_as_ushort(__float2bfloat16(silu_mul(bfr(v[1]), bfr(v[3]))));
++      }
++      __syncwarp();
++      const int mm = lane >> 1, cc = (lane & 1) * 4;
++      const uint2 w = *reinterpret_cast<const uint2*>(patch + mm * 8 + cc);
++      *reinterpret_cast<uint2*>(p.out + (size_t)(16 * jp + mm) * S::NOUT + c0 + cc) = w;
++      __syncwarp();
++    }
++  } else {
++    const int n0 = tile * 128 + wq * 16;
++#pragma unroll
++    for (int j = 0; j < MM / 8; ++j) {
++      const float* v = acc + 4 * j;
++#pragma unroll
++      for (int q = 0; q < 4; ++q) patch[(2 * t + (q & 1)) * 16 + g + 8 * (q >> 1)] = __bfloat16_as_ushort(__float2bfloat16(v[q]));
++      __syncwarp();
++      const int mm = lane >> 2, nn = (lane & 3) * 4;
++      const uint2 w = *reinterpret_cast<const uint2*>(patch + mm * 16 + nn);
++      const size_t o = (size_t)(8 * j + mm) * S::NOUT + n0 + nn;
++      const uint2 e = __ldcg(reinterpret_cast<const uint2*>(p.eout + o));
++      __nv_bfloat162 r[2];
++      const __nv_bfloat162* a = reinterpret_cast<const __nv_bfloat162*>(&w);
++      const __nv_bfloat162* b = reinterpret_cast<const __nv_bfloat162*>(&e);
++#pragma unroll
++      for (int i = 0; i < 2; ++i) {
++        const float2 fa = __bfloat1622float2(a[i]), fb = __bfloat1622float2(b[i]);
++        r[i] = __floats2bfloat162_rn(fa.x + fb.x, fa.y + fb.y);
++      }
++      *reinterpret_cast<uint2*>(p.out + o) = *reinterpret_cast<const uint2*>(r);
++      __syncwarp();
++    }
++  }
++}
++
++template <int PH, int MM, int STAGES, int SS>
++__global__ void __launch_bounds__(384, 1) exd27_kernel(const __grid_constant__ Params p) {
++  using S = Shape<PH>;
++  extern __shared__ __align__(1024) uint8_t smem_raw[];
++  uint8_t* ring = reinterpret_cast<uint8_t*>((reinterpret_cast<uintptr_t>(smem_raw) + 1023) & ~(uintptr_t)1023);
++  __shared__ __align__(8) uint64_t full[STAGES], empty[STAGES];
++  __shared__ int4 hdr[STAGES];
++  __shared__ __align__(16) uint16_t patches[NCW][256];
++  const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
++  const int STG = ((p.mode >> 8) & 15) ? ((p.mode >> 8) & 15) : STAGES;
++  if (tid == 0) {
++    for (int s = 0; s < STAGES; ++s) { mbar_init(&full[s], 1); mbar_init(&empty[s], NCW); }
++    asm volatile("fence.mbarrier_init.release.cluster;\n" ::: "memory");
++  }
++  __syncthreads();
++  if (warp >= NCW) {
++    asm volatile("setmaxnreg.dec.sync.aligned.u32 40;\n" ::: "memory");
++    if (warp == NCW && lane == 0) {
++      const uint64_t pf = pol_first(), pl = pol_last();
++      int stage = 0; uint32_t ph = 0;
++      const int iend = p.offs[blockIdx.x + 1];
++      for (int it = p.offs[blockIdx.x];; ++it) {
++        const int4 item = it < iend ? p.items[it] : make_int4(2, 0, 0, 0);
++        if (item.x == 2) { mbar_wait(&empty[stage], ph ^ 1); hdr[stage] = make_int4(2, 0, 0, 0); mbar_arrive(&full[stage]); break; }
++        const int nkb = item.x == 0 ? (item.w >> 16) : S::ENKB, kb0 = item.w & 0xffff;
++        const int e = item.x == 1 ? p.uids[item.y] : 0;
++        for (int kb = 0; kb < nkb; ++kb) {
++          mbar_wait(&empty[stage], ph ^ 1);
++          hdr[stage] = make_int4(item.x | ((kb == 0) << 8) | ((kb == nkb - 1) << 9), item.y, item.z, kb);
++          uint8_t* st = ring + stage * SS;
++          if (item.x == 0) {
++            mbar_expect_tx(&full[stage], 16384 + ((p.mode & 16) ? 0 : MM * 128));
++            tma2d(st, &p.tmW, (kb0 + kb) * 64, item.y * 128, &full[stage], pf);
++            if (!(p.mode & 16)) tma2d(st + 16384, &p.tmX, (kb0 + kb) * 64, 0, &full[stage], pl);
++          } else {
++            const size_t blk = ((size_t)e * S::ENB + item.z) * S::ENKB + kb;
++            mbar_expect_tx(&full[stage], 16384 + S::SCB + 16 * S::EKB * 2);
++#pragma unroll
++            for (int c = 0; c < S::EKB / 64; ++c) tma2d(st + c * 2048, &p.tmXE, kb * S::EKB + c * 64, item.y * 16, &full[stage], pl);
++            bulk_g2s(st + S::EKB * 32, p.ec + blk * 16384, 16384, &full[stage], pf);
++            bulk_g2s(st + S::EKB * 32 + 16384, p.es + blk * S::SCB, S::SCB, &full[stage], pf);
++          }
++          if (++stage == STG) { stage = 0; ph ^= 1; }
++        }
++      }
++    }
++  } else {
++    asm volatile("setmaxnreg.inc.sync.aligned.u32 232;\n" ::: "memory");
++    const int ct = tid, wg = warp >> 2, g = lane >> 2, t = lane & 3;
++    float acc[MM / 2];
++    float ea[16];
++    float eb[16];
++    int stage = 0, pend = -1; uint32_t ph = 0;
++    for (;;) {
++      mbar_wait(&full[stage], ph);
++      const int4 h = hdr[stage];
++      const int kind = h.x & 0xff;
++      if (kind == 2) break;
++      const bool first = (h.x >> 8) & 1, last = (h.x >> 9) & 1;
++      uint8_t* st = ring + stage * SS;
++      if (kind == 0) {
++        const uint64_t da = make_desc(st + wg * 8192), db = make_desc(st + 16384);
++        int sd0 = first ? 0 : 1;
++        if (PH == 0 && first && h.z > 0) {
++          if (ct == 0) { while (ld_acquire(p.ctr + 2 + h.y) < h.z) { } }
++          cbar();
++          const float* base = p.part + (size_t)h.y * p.smax * 128 * MM;
++          const int r0 = warp * 16 + g;
++#pragma unroll
++          for (int j = 0; j < MM / 8; ++j) {
++            const int m = 8 * j + 2 * t;
++            const float2 a0 = __ldcg(reinterpret_cast<const float2*>(base + (size_t)r0 * MM + m));
++            const float2 a1 = __ldcg(reinterpret_cast<const float2*>(base + (size_t)(r0 + 8) * MM + m));
++            acc[4 * j] = a0.x; acc[4 * j + 1] = a0.y; acc[4 * j + 2] = a1.x; acc[4 * j + 3] = a1.y;
++          }
++          sd0 = 1;
++        }
++        wg_fence();
++        fence_acc<MM / 2>(acc);
++#pragma unroll
++        if (!(p.mode & 2)) for (int k = 0; k < 4; ++k) wgmma_bf16<MM>(acc, da + 2 * k, db + 2 * k, k == 0 ? sd0 : 1);
++        wg_commit();
++        if (!last) {
++          wg_wait<1>();
++          fence_acc<MM / 2>(acc);
++          if (pend >= 0 && lane == 0) mbar_arrive(&empty[pend]);
++          pend = stage;
++        } else {
++          wg_wait<0>();
++          fence_acc<MM / 2>(acc);
++          if (lane == 0) { if (pend >= 0) mbar_arrive(&empty[pend]); mbar_arrive(&empty[stage]); }
++          pend = -1;
++        }
++        if (last) {
++          const int tile = h.y, split = h.z;
++          const int ns = p.tinfo[tile].x;
++          if (PH == 0) {
++            if (split < ns - 1) {
++              float* base = p.part + (size_t)tile * p.smax * 128 * MM;
++              const int r0 = warp * 16 + g;
++#pragma unroll
++              for (int j = 0; j < MM / 8; ++j) {
++                const int m = 8 * j + 2 * t;
++                __stcg(reinterpret_cast<float2*>(base + (size_t)r0 * MM + m), make_float2(acc[4 * j], acc[4 * j + 1]));
++                __stcg(reinterpret_cast<float2*>(base + (size_t)(r0 + 8) * MM + m), make_float2(acc[4 * j + 2], acc[4 * j + 3]));
++              }
++              __threadfence();
++              cbar();
++              if (ct == 0) st_release(p.ctr + 2 + tile, split + 1);
++            } else {
++              tile_from_regs<PH, MM>(p, tile, acc, ct, patches[warp]);
++              if (ct == 0 && ns > 1) p.ctr[2 + tile] = 0;
++            }
++          } else {
++            const int r0 = warp * 16 + g;
++            if (split < ns - 1) {
++              float* base = p.part + (size_t)(tile * p.smax + split) * 128 * MM;
++#pragma unroll
++              for (int j = 0; j < MM / 8; ++j) if (!(p.mode & 64)) {
++                const int m = 8 * j + 2 * t;
++                __stcg(reinterpret_cast<float2*>(base + (size_t)r0 * MM + m), make_float2(acc[4 * j], acc[4 * j + 1]));
++                __stcg(reinterpret_cast<float2*>(base + (size_t)(r0 + 8) * MM + m), make_float2(acc[4 * j + 2], acc[4 * j + 3]));
++              }
++              __threadfence();
++              cbar();
++              if (ct == 0) atomicAdd(p.ctr + 2 + tile, 1);
++            } else {
++              const int b = tile >> 2;
++              if (ct == 0) {
++                if (ns > 1) { while (ld_acquire(p.ctr + 2 + tile) < ns - 1) { } }
++                if (p.nunits > 0) { while (ld_acquire(p.ctr + 2 + S::NTILE + b) < p.nunits) { } }
++              }
++              cbar();
++              if (ns > 1 && !(p.mode & 64)) {
++                const float* base = p.part + (size_t)tile * p.smax * 128 * MM;
++#pragma unroll
++                for (int j = 0; j < MM / 8; ++j) {
++                  const int m = 8 * j + 2 * t;
++                  float2 a0 = __ldcg(reinterpret_cast<const float2*>(base + (size_t)r0 * MM + m));
++                  float2 a1 = __ldcg(reinterpret_cast<const float2*>(base + (size_t)(r0 + 8) * MM + m));
++                  for (int s2 = 1; s2 < ns - 1; ++s2) {
++                    const float2 c0 = __ldcg(reinterpret_cast<const float2*>(base + s2 * (size_t)128 * MM + (size_t)r0 * MM + m));
++                    const float2 c1 = __ldcg(reinterpret_cast<const float2*>(base + s2 * (size_t)128 * MM + (size_t)(r0 + 8) * MM + m));
++                    a0.x += c0.x; a0.y += c0.y; a1.x += c1.x; a1.y += c1.y;
++                  }
++                  acc[4 * j] = a0.x + acc[4 * j]; acc[4 * j + 1] = a0.y + acc[4 * j + 1];
++                  acc[4 * j + 2] = a1.x + acc[4 * j + 2]; acc[4 * j + 3] = a1.y + acc[4 * j + 3];
++                }
++              }
++              if (!(p.mode & 32)) tile_from_regs<PH, MM>(p, tile, acc, ct, patches[warp]);
++              cbar();
++              if (ct == 0) {
++                if (ns > 1) p.ctr[2 + tile] = 0;
++                if (p.nunits > 0 && atomicAdd(p.ctr + 2 + S::NTILE + S::ENB + b, 1) == 3) {
++                  p.ctr[2 + S::NTILE + b] = 0; p.ctr[2 + S::NTILE + S::ENB + b] = 0;
++                }
++              }
++            }
++          }
++        }
++      } else {
++        const uint8_t* xs = st;
++        const uint8_t* cst = st + S::EKB * 32;
++        const uint32_t* scs = reinterpret_cast<const uint32_t*>(cst + 16384);
++        const int arow = lane & 15, ahi = lane >> 4;
++        auto a_addr = [&](int s16) { return xs + (s16 >> 2) * 2048 + arow * 128 + ((((s16 & 3) * 2 + ahi) ^ (arow & 7)) << 4); };
++        if (first) {
++#pragma unroll
++          for (int i = 0; i < 16; ++i) { ea[i] = 0.f; eb[i] = 0.f; }
++        }
++        if (p.mode & 1) {
++        } else if constexpr (PH == 0) {
++#pragma unroll
++          for (int grp = 0; grp < 2; ++grp) {
++            const uint4 cg = *reinterpret_cast<const uint4*>(cst + (((warp * 2 + 0) * 2 + grp) * 32 + lane) * 16);
++            const uint4 cu = *reinterpret_cast<const uint4*>(cst + (((warp * 2 + 1) * 2 + grp) * 32 + lane) * 16);
++            const uint32_t wgt[4] = {cg.x, cg.y, cg.z, cg.w}, wup[4] = {cu.x, cu.y, cu.z, cu.w};
++            uint32_t a[8][4];
++#pragma unroll
++            for (int q = 0; q < 8; ++q) ldmatrix_x4(a[q], a_addr(grp * 8 + q));
++            float tg[2][4] = {}, tu[2][4] = {};
++#pragma unroll
++            for (int wd = 0; wd < 4; ++wd) {
++#pragma unroll
++              for (int jj = 0; jj < 2; ++jj) {
++                uint32_t b[2];
++                dequant4(jj ? (wgt[wd] >> 8) : wgt[wd], b); mma_bf16(tg[jj], a[2 * wd + jj], b);
++                dequant4(jj ? (wup[wd] >> 8) : wup[wd], b); mma_bf16(tu[jj], a[2 * wd + jj], b);
++              }
++            }
++#pragma unroll
++            for (int i = 0; i < 4; ++i) { tg[0][i] += tg[1][i]; tu[0][i] += tu[1][i]; }
++            scale_add(ea, tg[0], scs[((grp * 8 + warp) * 2 + 0) * 4 + t]);
++            scale_add(ea + 4, tu[0], scs[((grp * 8 + warp) * 2 + 1) * 4 + t]);
++          }
++        } else {
++          uint32_t a[4][4];
++#pragma unroll
++          for (int q = 0; q < 4; ++q) ldmatrix_x4(a[q], a_addr(q));
++#pragma unroll
++          for (int j = 0; j < 8; ++j) {
++            const uint2 c = *reinterpret_cast<const uint2*>(cst + ((warp * 8 + j) * 32 + lane) * 8);
++            const uint32_t w2[2] = {c.x, c.y};
++            float tt[4] = {0.f, 0.f, 0.f, 0.f};
++#pragma unroll
++            for (int wd = 0; wd < 2; ++wd) {
++#pragma unroll
++              for (int jj = 0; jj < 2; ++jj) { uint32_t b[2]; dequant4(jj ? (w2[wd] >> 8) : w2[wd], b); mma_bf16(tt, a[2 * wd + jj], b); }
++            }
++            float* dst = j < 4 ? ea + 4 * j : eb + 4 * (j - 4);
++            scale_add(dst, tt, scs[(warp * 8 + j) * 4 + t]);
++          }
++        }
++        __syncwarp();
++        if (lane == 0) mbar_arrive(&empty[stage]);
++        if (last) {
++          const int u = h.y, b = h.z;
++          if constexpr (PH == 0) {
++            const int c = b * 64 + warp * 8 + 2 * t;
++#pragma unroll
++            for (int hh = 0; hh < 2; ++hh) {
++              const float v0 = silu_mul(bfr(ea[2 * hh]), bfr(ea[4 + 2 * hh])), v1 = silu_mul(bfr(ea[2 * hh + 1]), bfr(ea[4 + 2 * hh + 1]));
++              *reinterpret_cast<__nv_bfloat162*>(p.eout + (size_t)(u * 16 + g + 8 * hh) * S::EN + c) = __floats2bfloat162_rn(v0, v1);
++            }
++          } else {
++#pragma unroll
++            for (int j = 0; j < 8; ++j) {
++              const float* src = j < 4 ? ea + 4 * j : eb + 4 * (j - 4);
++              const int c = b * 512 + warp * 64 + j * 8 + 2 * t;
++              __stcg(reinterpret_cast<__nv_bfloat162*>(p.eout + (size_t)(u * 16 + g) * S::NOUT + c), __floats2bfloat162_rn(src[0], src[1]));
++              __stcg(reinterpret_cast<__nv_bfloat162*>(p.eout + (size_t)(u * 16 + g + 8) * S::NOUT + c), __floats2bfloat162_rn(src[2], src[3]));
++            }
++            __threadfence();
++            cbar();
++            if (ct == 0) atomicAdd(p.ctr + 2 + S::NTILE + b, 1);
++            cbar();
++          }
++        }
++      }
++      if (++stage == STG) { stage = 0; ph ^= 1; }
++    }
++  }
++}
++
++}
++
++typedef CUresult (*EncodeFn)(CUtensorMap*, CUtensorMapDataType, cuuint32_t, void*, const cuuint64_t*, const cuuint64_t*,
++                             const cuuint32_t*, const cuuint32_t*, CUtensorMapInterleave, CUtensorMapSwizzle,
++                             CUtensorMapL2promotion, CUtensorMapFloatOOBfill);
++static EncodeFn get_encode() {
++  static EncodeFn fn = nullptr;
++  if (fn == nullptr) {
++    cudaDriverEntryPointQueryResult q;
++    cudaGetDriverEntryPoint("cuTensorMapEncodeTiled", reinterpret_cast<void**>(&fn), cudaEnableDefault, &q);
++  }
++  return fn;
++}
++static void make_map(CUtensorMap* m, const void* ptr, uint64_t rows, uint64_t K, uint32_t box_rows) {
++  cuuint64_t dims[2] = {K, rows};
++  cuuint64_t strides[1] = {K * 2};
++  cuuint32_t box[2] = {64, box_rows};
++  cuuint32_t es[2] = {1, 1};
++  CUresult r = get_encode()(m, CU_TENSOR_MAP_DATA_TYPE_BFLOAT16, 2, const_cast<void*>(ptr), dims, strides, box, es,
++                            CU_TENSOR_MAP_INTERLEAVE_NONE, CU_TENSOR_MAP_SWIZZLE_128B, CU_TENSOR_MAP_L2_PROMOTION_L2_256B,
++                            CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE);
++  if (r != CUDA_SUCCESS) fprintf(stderr, "exd27: cuTensorMapEncodeTiled failed (%d)\n", (int)r);
++}
++
++template <int PH, int MM>
++static void launch(const Params& p, int grid, cudaStream_t s) {
++  constexpr int ESB = Shape<PH>::EKB * 32 + 16384 + Shape<PH>::SCB;
++  constexpr int SSB = 16384 + MM * 128;
++  constexpr int SS = ((SSB > ESB ? SSB : ESB) + 1023) / 1024 * 1024;
++  constexpr int ST0 = (227 * 1024 - 1024 - 512 - NCW * 512) / SS;
++  constexpr int STAGES = ST0 > 8 ? 8 : ST0;
++  constexpr size_t sm = (size_t)STAGES * SS + 1024;
++  static bool set = false;
++  if (!set) { cudaFuncSetAttribute(exd27_kernel<PH, MM, STAGES, SS>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)sm); set = true; }
++  exd27_kernel<PH, MM, STAGES, SS><<<grid, 384, sm, s>>>(p);
++  const cudaError_t e = cudaGetLastError();
++  if (e != cudaSuccess) fprintf(stderr, "exd27: launch failed (%s)\n", cudaGetErrorString(e));
++}
++
++void exd27_run(int64_t phase, tvm::ffi::TensorView X, tvm::ffi::TensorView W, tvm::ffi::TensorView EC, tvm::ffi::TensorView ES,
++               tvm::ffi::TensorView uids, tvm::ffi::TensorView XE, tvm::ffi::TensorView OUT, tvm::ffi::TensorView EOUT,
++               tvm::ffi::TensorView PART, int64_t smax, tvm::ffi::TensorView CTR, tvm::ffi::TensorView ITEMS, tvm::ffi::TensorView OFFS, tvm::ffi::TensorView TINFO,
++               tvm::ffi::TensorView DBG, int64_t use_dbg, int64_t grid, int64_t stream, int64_t mode) {
++  Params p;
++  p.mode = (int)mode;
++  p.nunits = (int)uids.shape()[0];
++  const int M = (int)X.shape()[0], K = (int)X.shape()[1];
++  make_map(&p.tmW, W.data_ptr(), (uint64_t)W.shape()[0], (uint64_t)K, 128);
++  make_map(&p.tmX, X.data_ptr(), (uint64_t)M, (uint64_t)K, (uint32_t)M);
++  make_map(&p.tmXE, XE.data_ptr(), (uint64_t)XE.shape()[0], (uint64_t)XE.shape()[1], 16);
++  p.items = static_cast<const int4*>(ITEMS.data_ptr()); p.offs = static_cast<const int*>(OFFS.data_ptr());
++  p.ec = static_cast<const uint8_t*>(EC.data_ptr()); p.es = static_cast<const uint8_t*>(ES.data_ptr());
++  p.uids = static_cast<const int*>(uids.data_ptr());
++  p.xe = static_cast<const __nv_bfloat16*>(XE.data_ptr()); p.ldxe = (int)XE.shape()[1];
++  p.part = static_cast<float*>(PART.data_ptr()); p.smax = (int)smax;
++  p.out = static_cast<__nv_bfloat16*>(OUT.data_ptr()); p.eout = static_cast<__nv_bfloat16*>(EOUT.data_ptr());
++  p.tinfo = static_cast<const int2*>(TINFO.data_ptr()); p.ctr = static_cast<int*>(CTR.data_ptr());
++  p.dbg = use_dbg ? static_cast<__nv_bfloat16*>(DBG.data_ptr()) : nullptr;
++  cudaStream_t s = reinterpret_cast<cudaStream_t>(stream);
++#define CASE(PHV, MV) if (phase == PHV && M == MV) { launch<PHV, MV>(p, (int)grid, s); return; }
++  CASE(0, 32) CASE(0, 64) CASE(0, 128) CASE(0, 256) CASE(1, 32) CASE(1, 64) CASE(1, 128) CASE(1, 256)
++#undef CASE
++  fprintf(stderr, "exd27: no instantiation for phase=%ld M=%d\n", (long)phase, M);
++}
++TVM_FFI_DLL_EXPORT_TYPED_FUNC(exd27_run, exd27_run);
+--- a/sglang/srt/speculative/arbora_tree_kv_move.py
++++ b/sglang/srt/speculative/arbora_tree_kv_move.py
+@@ -0,0 +1,37 @@
++from __future__ import annotations
++
++import triton
++import triton.language as tl
++
++
++@triton.jit
++def _tree_kv_move_kernel(data_ptrs, strides, tgt_ptr, src_ptr, NN: tl.constexpr, BYTES: tl.constexpr):
++    bid = tl.program_id(0)
++    tid = tl.program_id(1)
++    b = tl.program_id(2).to(tl.int64)
++    stride = tl.load(strides + bid).to(tl.int64)
++    base = tl.cast(tl.load(data_ptrs + bid), tl.pointer_type(tl.uint8))
++    off = tid * BYTES + tl.arange(0, BYTES)
++    mb = off < stride
++    j = tl.arange(0, NN)
++    src = tl.load(src_ptr + b * NN + j).to(tl.int64)
++    tgt = tl.load(tgt_ptr + b * NN + j).to(tl.int64)
++    vals = tl.load(base + src[:, None] * stride + off[None, :], mask=mb[None, :])
++    tl.debug_barrier()
++    tl.store(base + tgt[:, None] * stride + off[None, :], vals, mask=mb[None, :])
++
++
++def pool_tables(pool):
++    if getattr(pool, "swa_kv_pool", None) is not None or "SWA" in type(pool).__name__:
++        return None
++    for p in (pool, getattr(pool, "full_kv_pool", None)):
++        if p is not None and getattr(p, "data_ptrs", None) is not None and getattr(p, "data_strides", None) is not None:
++            return p.data_ptrs, p.data_strides, int(p.data_strides.max())
++    return None
++
++
++def tree_kv_move(tables, tgt_2d, src_2d, bytes_per_tile=512):
++    data_ptrs, strides, row = tables
++    B, NN = tgt_2d.shape
++    _tree_kv_move_kernel[(data_ptrs.numel(), triton.cdiv(row, bytes_per_tile), B)](
++        data_ptrs, strides, tgt_2d, src_2d, NN=NN, BYTES=bytes_per_tile, num_warps=4)
+--- a/sglang/srt/speculative/arbora_tree_part.py
++++ b/sglang/srt/speculative/arbora_tree_part.py
+@@ -0,0 +1,53 @@
++from __future__ import annotations
++
++import torch
++import triton
++import triton.language as tl
++
++
++@triton.jit
++def _tree_part_merge_kernel(o_ptr, lse_ptr, q_ptr, k_ptr, v_ptr, m_ptr, scale,
++                            stride_ot, stride_oh, stride_lh, stride_lt, stride_qt, stride_qh,
++                            stride_kt, stride_kh, stride_vt, stride_vh,
++                            NN: tl.constexpr, D: tl.constexpr, GQA: tl.constexpr, USE_GDC: tl.constexpr = False):
++    if USE_GDC:
++        tl.extra.cuda.gdc_wait()
++        tl.extra.cuda.gdc_launch_dependents()
++    h = tl.program_id(0)
++    b = tl.program_id(1).to(tl.int64)
++    kh = h // GQA
++    t = tl.arange(0, NN)
++    d = tl.arange(0, D)
++    rows = b * NN + t
++    q = tl.load(q_ptr + rows[:, None] * stride_qt + h * stride_qh + d[None, :])
++    k = tl.load(k_ptr + rows[:, None] * stride_kt + kh * stride_kh + d[None, :])
++    s = tl.dot(q, tl.trans(k)) * scale
++    anc = tl.load(m_ptr + b * NN * NN + t[:, None] * NN + t[None, :]) != 0
++    s = tl.where(anc, s, float("-inf"))
++    m = tl.max(s, 1)
++    p = tl.exp(s - m[:, None])
++    l_t = tl.sum(p, 1)
++    v = tl.load(v_ptr + rows[:, None] * stride_vt + kh * stride_vh + d[None, :])
++    o_t = tl.dot(p.to(v.dtype), v) / l_t[:, None]
++    lse_t = m + tl.log(l_t)
++    lse_p = tl.load(lse_ptr + h * stride_lh + rows * stride_lt)
++    mx = tl.maximum(lse_p, lse_t)
++    w_p = tl.exp(lse_p - mx)
++    w_t = tl.exp(lse_t - mx)
++    inv = 1.0 / (w_p + w_t)
++    po = o_ptr + rows[:, None] * stride_ot + h * stride_oh + d[None, :]
++    o_p = tl.load(po).to(tl.float32)
++    out = o_p * (w_p * inv)[:, None] + o_t * (w_t * inv)[:, None]
++    tl.store(po, out.to(o_ptr.dtype.element_ty))
++
++
++def tree_part_merge(o, lse, q, k, v, ancm, scale, num_warps=None):
++    B, NN = ancm.shape[0], ancm.shape[1]
++    HQ, D = q.shape[1], q.shape[2]
++    HK = k.shape[1]
++    _tree_part_merge_kernel[(HQ, B)](
++        o, lse, q, k, v, ancm, scale,
++        o.stride(0), o.stride(1), lse.stride(0), lse.stride(1), q.stride(0), q.stride(1),
++        k.stride(0), k.stride(1), v.stride(0), v.stride(1),
++        NN=NN, D=D, GQA=HQ // HK, num_warps=num_warps or (4 if NN <= 16 else 8))
++    return o
+--- a/sglang/srt/speculative/arbora_verify_attn.py
++++ b/sglang/srt/speculative/arbora_verify_attn.py
+@@ -0,0 +1,138 @@
++from __future__ import annotations
++
++import torch
++import triton
++import triton.language as tl
++
++LOG2E = 1.4426950408889634
++
++
++@triton.jit
++def _va_split_kernel(q_ptr, kc_ptr, vc_ptr, pt_ptr, pre_ptr, po_ptr, pm_ptr, pl_ptr, scale2,
++                     stride_qt, stride_qh, stride_kcs, stride_kch, stride_vcs, stride_vch, stride_pt,
++                     S: tl.constexpr, NN: tl.constexpr, D: tl.constexpr, GQA: tl.constexpr, HQ: tl.constexpr,
++                     BLOCK_N: tl.constexpr, PRE_OFF: tl.constexpr):
++    h = tl.program_id(0)
++    s = tl.program_id(1)
++    b = tl.program_id(2).to(tl.int64)
++    kh = h // GQA
++    t = tl.arange(0, NN)
++    d = tl.arange(0, D)
++    P = tl.load(pre_ptr + b).to(tl.int32) - PRE_OFF
++    chunk = (P + S - 1) // S
++    lo = s * chunk
++    hi = tl.minimum(lo + chunk, P)
++    q = tl.load(q_ptr + (b * NN + t)[:, None] * stride_qt + h * stride_qh + d[None, :])
++    m_i = tl.full((NN,), float("-inf"), tl.float32)
++    l_i = tl.zeros((NN,), tl.float32)
++    acc = tl.zeros((NN, D), tl.float32)
++    for start in range(lo, hi, BLOCK_N):
++        n = start + tl.arange(0, BLOCK_N)
++        nm = n < hi
++        slot = tl.load(pt_ptr + b * stride_pt + n, mask=nm, other=0).to(tl.int64)
++        k = tl.load(kc_ptr + slot[:, None] * stride_kcs + kh * stride_kch + d[None, :], mask=nm[:, None], other=0.0)
++        sc = tl.dot(q, tl.trans(k)) * scale2
++        sc = tl.where(nm[None, :], sc, float("-inf"))
++        m_new = tl.maximum(m_i, tl.max(sc, 1))
++        alpha = tl.exp2(m_i - m_new)
++        p = tl.exp2(sc - m_new[:, None])
++        l_i = l_i * alpha + tl.sum(p, 1)
++        v = tl.load(vc_ptr + slot[:, None] * stride_vcs + kh * stride_vch + d[None, :], mask=nm[:, None], other=0.0)
++        acc = acc * alpha[:, None] + tl.dot(p.to(v.dtype), v)
++        m_i = m_new
++    base = (b * S + s) * NN + t
++    tl.store(po_ptr + (base * HQ + h)[:, None] * D + d[None, :], acc)
++    tl.store(pm_ptr + base * HQ + h, m_i)
++    tl.store(pl_ptr + base * HQ + h, l_i)
++
++
++@triton.jit
++def _va_combine_kernel(q_ptr, k_ptr, v_ptr, m_ptr, po_ptr, pm_ptr, pl_ptr, o_ptr, scale2,
++                       stride_qt, stride_qh, stride_kt, stride_kh, stride_vt, stride_vh, stride_ot, stride_oh,
++                       S: tl.constexpr, NN: tl.constexpr, D: tl.constexpr, DB: tl.constexpr, GQA: tl.constexpr,
++                       HQ: tl.constexpr, IS_TREE: tl.constexpr):
++    h = tl.program_id(0)
++    i_d = tl.program_id(1)
++    b = tl.program_id(2).to(tl.int64)
++    kh = h // GQA
++    t = tl.arange(0, NN)
++    d = tl.arange(0, D)
++    dd = i_d * DB + tl.arange(0, DB)
++    rows = b * NN + t
++    q = tl.load(q_ptr + rows[:, None] * stride_qt + h * stride_qh + d[None, :])
++    k = tl.load(k_ptr + rows[:, None] * stride_kt + kh * stride_kh + d[None, :])
++    sc = tl.dot(q, tl.trans(k)) * scale2
++    if IS_TREE:
++        keep = tl.load(m_ptr + b * NN * NN + t[:, None] * NN + t[None, :]) != 0
++    else:
++        keep = t[:, None] >= t[None, :]
++    sc = tl.where(keep, sc, float("-inf"))
++    m_t = tl.max(sc, 1)
++    p = tl.exp2(sc - m_t[:, None])
++    l_t = tl.sum(p, 1)
++    v = tl.load(v_ptr + rows[:, None] * stride_vt + kh * stride_vh + dd[None, :])
++    acc = tl.dot(p.to(v.dtype), v)
++    sidx = tl.arange(0, S)
++    prow = (b * S + sidx)[:, None] * NN + t[None, :]
++    pm = tl.load(pm_ptr + prow * HQ + h)
++    pl = tl.load(pl_ptr + prow * HQ + h)
++    mx = tl.maximum(m_t, tl.max(pm, 0))
++    w = tl.exp2(pm - mx[None, :])
++    w_t = tl.exp2(m_t - mx)
++    den = l_t * w_t + tl.sum(pl * w, 0)
++    acc = acc * w_t[:, None]
++    for s in tl.static_range(S):
++        ws = tl.sum(tl.where(sidx[:, None] == s, w, 0.0), 0)
++        part = tl.load(po_ptr + (((b * S + s) * NN + t) * HQ + h)[:, None] * D + dd[None, :])
++        acc += part * ws[:, None]
++    out = acc / den[:, None]
++    tl.store(o_ptr + rows[:, None] * stride_ot + h * stride_oh + dd[None, :], out.to(o_ptr.dtype.element_ty))
++
++
++def workspace_rows(max_requests, num_heads, NN=16):
++    return max(b * splits_for(b, num_heads) * NN * num_heads for b in range(1, max_requests + 1))
++
++
++def splits_for(num_requests, num_heads):
++    s = max(1, min(32, triton.next_power_of_2(max(1, 264 // max(1, num_heads * num_requests)))))
++    return s
++
++
++class Workspace:
++
++    def __init__(self):
++        self.po = self.pm = self.pl = None
++
++    def get(self, rows, D, device):
++        if self.po is None or self.po.shape[0] < rows:
++            if torch.cuda.is_current_stream_capturing():
++                raise RuntimeError("verify_attn: workspace too small inside graph capture")
++            self.po = torch.empty(rows, D, dtype=torch.float32, device=device)
++            self.pm = torch.empty(rows, dtype=torch.float32, device=device)
++            self.pl = torch.empty(rows, dtype=torch.float32, device=device)
++        return self.po, self.pm, self.pl
++
++
++def verify_attn(q, k, v, key_cache, value_cache, page_table, prefix_lens, ancm, scale, out=None, ws=None,
++                num_splits=None, prefix_offset=0, block_n=64, nn=16):
++    T, HQ, D = q.shape
++    HK = k.shape[1]
++    NN = int(nn)
++    B = T // NN
++    S = num_splits or splits_for(B, HQ)
++    ws = ws or Workspace()
++    po, pm, pl = ws.get(B * S * NN * HQ, D, q.device)
++    scale2 = scale * LOG2E
++    _va_split_kernel[(HQ, S, B)](
++        q, key_cache, value_cache, page_table, prefix_lens, po, pm, pl, scale2,
++        q.stride(0), q.stride(1), key_cache.stride(0), key_cache.stride(2), value_cache.stride(0),
++        value_cache.stride(2), page_table.stride(0),
++        S=S, NN=NN, D=D, GQA=HQ // HK, HQ=HQ, BLOCK_N=block_n, PRE_OFF=prefix_offset, num_warps=4, num_stages=2)
++    if out is None:
++        out = torch.empty_like(q)
++    DB = 64
++    _va_combine_kernel[(HQ, D // DB, B)](
++        q, k, v, ancm if ancm is not None else prefix_lens, po, pm, pl, out, scale2,
++        q.stride(0), q.stride(1), k.stride(0), k.stride(1), v.stride(0), v.stride(1), out.stride(0), out.stride(1),
++        S=S, NN=NN, D=D, DB=DB, GQA=HQ // HK, HQ=HQ, IS_TREE=ancm is not None, num_warps=4)
++    return out
+--- a/sglang/srt/speculative/dflash2_tree.py
++++ b/sglang/srt/speculative/dflash2_tree.py
+@@ -152,6 +152,42 @@
+                       for b in range(bs)])
+ 
+ 
++def _arbora_ancm_fill(w, anc, bs, n):
++    fb = _full_attn_backend(w)
++    rows = getattr(fb, "_arbora_ancm_rows", None)
++    buf = rows(bs, n) if rows is not None else None
++    if buf is None:
++        return None
++    buf.copy_(anc)
++    return fb
++
++
++def _arbora_move_tree_kv(w, tgt_2d, src_2d):
++    pool = w.target_worker.model_runner.token_to_kv_pool
++    tgt, src = tgt_2d.to(torch.int64).contiguous(), src_2d.to(torch.int64).contiguous()
++    n = int(tgt.shape[1])
++    tables = getattr(w, "_arbora_kv_move_tables", None)
++    if tables is None:
++        tables = False
++        full = getattr(pool, "full_kv_pool", None)
++        full = pool if full is None else full
++        if os.environ.get("ARBORA_TREE_KV_MOVE", "1") == "1" and not (
++            getattr(full, "use_hnd", False)
++            or getattr(full, "use_native_move_kv_cache", False)
++            or getattr(full, "k_scale_buffer", None) is not None
++        ):
++            from sglang.srt.speculative import arbora_tree_kv_move as KM
++
++            tables = KM.pool_tables(pool) or False
++        w._arbora_kv_move_tables = tables
++    if tables and n & (n - 1) == 0:
++        from sglang.srt.speculative import arbora_tree_kv_move as KM
++
++        KM.tree_kv_move(tables, tgt, src, bytes_per_tile=max(128, 1 << ((8192 // n).bit_length() - 1)))
++        return
++    pool.move_kv_cache(tgt.reshape(-1), src.reshape(-1))
++
++
+ def tree_step(w, *, batch, bs, block_ids, positions_2d, verify_out_cache_loc, verify_out_cache_loc_2d, prefix_lens,
+               draft_input, block_size, on_publish, folded):
+     from sglang.srt.managers.scheduler import GenerationBatchResult
+@@ -208,8 +244,11 @@
+     verify_forward_batch, _ = verify_input.prepare_for_verify(batch, w.target_worker)
+     batch.seq_lens_cpu, batch.seq_lens_sum = seq_lens_cpu_backup, seq_lens_sum_backup
+ 
++    _tp_fb = _arbora_ancm_fill(w, anc, bs, n)
+     target_out = w.target_worker.forward_batch_generation(
+         batch=None, forward_batch=verify_forward_batch, is_verify=True, skip_attn_backend_init=True)
++    if _tp_fb is not None:
++        _tp_fb._arbora_ancm_bs = None
+     logits_output = target_out.logits_output
+     predict = logits_output.next_token_logits.argmax(dim=-1).view(bs, n)
+ 
+@@ -239,8 +278,7 @@
+             req_pool_indices=batch.req_pool_indices[:bs],
+         )
+ 
+-    w.target_worker.model_runner.token_to_kv_pool.move_kv_cache(
+-        verify_out_cache_loc_2d.reshape(-1).to(torch.int64), src_loc.reshape(-1).to(torch.int64))
++    _arbora_move_tree_kv(w, verify_out_cache_loc_2d, src_loc)
+ 
+     new_seq_lens = prefix_lens + commit_lens.to(prefix_lens.dtype)
+     if on_publish is not None:

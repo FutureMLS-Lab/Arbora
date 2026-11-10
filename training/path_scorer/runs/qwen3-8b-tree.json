@@ -1,0 +1,1 @@
+[{"name": "tree-lr1e-4-18400", "loss": "tree", "lr": 0.0001, "steps": 18400, "nodes": [16], "temperature": 1.0, "ce_weight": 0.1, "save_steps": [6000, 12000, 18400]}]

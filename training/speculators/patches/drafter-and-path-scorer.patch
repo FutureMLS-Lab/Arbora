@@ -1,0 +1,1661 @@
+--- a/scripts/train.py
++++ b/scripts/train.py
+@@ -687,6 +687,8 @@
+         val_call_kwargs=val_call_kwargs,
+         optimizer=args.optimizer,
+         weight_decay=args.weight_decay,
++        router_lr_multiplier=getattr(args, "router_lr_multiplier", 5.0),
++        specialist_lr_multiplier=getattr(args, "specialist_lr_multiplier", 1.0),
+         muon_lr=args.muon_lr,
+         muon_momentum=args.muon_momentum,
+         muon_weight_decay=args.muon_weight_decay,
+--- a/src/speculators/model.py
++++ b/src/speculators/model.py
+@@ -187,7 +187,17 @@
+                     stacklevel=2,
+                 )
+             else:
+-                verifier_norm_sd = {"weight": verifier_weights["model.norm.weight"]}
++                norm_weight = verifier_weights["model.norm.weight"]
++                try:
++                    from transformers import AutoConfig as _AC
++                    _vc = _AC.from_pretrained(verifier_config.name_or_path, trust_remote_code=False)
++                    _vc = getattr(_vc, "text_config", _vc)
++                    _mt = str(getattr(_vc, "model_type", ""))
++                except Exception:
++                    _mt = ""
++                if _mt in {"qwen3_5_text", "qwen3_5", "qwen3_next", "qwen3_5_moe_text", "qwen3_5_moe"} or _mt.startswith("gemma"):
++                    norm_weight = norm_weight + 1.0
++                verifier_norm_sd = {"weight": norm_weight}
+                 self.verifier_norm.load_state_dict(verifier_norm_sd)  # type: ignore[union-attr]
+ 
+         # HF's from_pretrained resets requires_grad=True on all parameters.
+--- a/src/speculators/models/__init__.py
++++ b/src/speculators/models/__init__.py
+@@ -2,6 +2,7 @@
+ 
+ from .dflash import DFlashDraftModel, DFlashSpeculatorConfig
+ from .dflash2 import DFlash2DraftModel, DFlash2SpeculatorConfig
++from .dflash2_exd import DFlash2ExDDraftModel, DFlash2ExDDraftConfig
+ from .dspark import DSparkDraftModel, DSparkSpeculatorConfig
+ from .eagle3 import Eagle3DraftModel, Eagle3SpeculatorConfig
+ from .mtp import MTPDraftModel, MTPSpeculatorConfig
+@@ -10,6 +11,8 @@
+ __all__ = [
+     "DFlash2DraftModel",
+     "DFlash2SpeculatorConfig",
++    "DFlash2ExDDraftModel",
++    "DFlash2ExDDraftConfig",
+     "DFlashDraftModel",
+     "DFlashSpeculatorConfig",
+     "DSparkDraftModel",
+--- a/src/speculators/models/dflash2/core.py
++++ b/src/speculators/models/dflash2/core.py
+@@ -111,6 +111,12 @@
+             ),
+             "dpace_alpha": kwargs.get("dpace_alpha", 0.5),
+             "selector_loss_alpha": kwargs.get("selector_loss_alpha", 1.0),
++            "selector_objective": kwargs.get("selector_objective", "ce"),
++            "selector_tree_nodes": kwargs.get("selector_tree_nodes", 16),
++            "selector_tree_temperature": kwargs.get("selector_tree_temperature", 1.0),
++            "selector_tree_ce_weight": kwargs.get("selector_tree_ce_weight", 0.1),
++            "selector_tree_tau": kwargs.get("selector_tree_tau", "per_prefix"),
++            "train_selector_only": kwargs.get("train_selector_only", False),
+         }
+         return dict(shared), dict(shared)
+ 
+@@ -143,6 +149,12 @@
+         selector_loss_alpha: float = 1.0,
+         per_position_loss_weight: str = "fixed-exp-decay",
+         dpace_alpha: float = 0.5,
++        selector_objective: str = "ce",
++        selector_tree_nodes: int = 16,
++        selector_tree_temperature: float = 1.0,
++        selector_tree_ce_weight: float = 0.1,
++        selector_tree_tau: str = "per_prefix",
++        train_selector_only: bool = False,
+         **kwargs,
+     ):
+         hidden, unary_logits, targets, aligned_loss_mask, block_indices = (
+@@ -174,5 +186,11 @@
+             selector_loss_alpha=selector_loss_alpha,
+             per_position_loss_weight=per_position_loss_weight,
+             dpace_alpha=dpace_alpha,
++            selector_objective=selector_objective,
++            selector_tree_nodes=selector_tree_nodes,
++            selector_tree_temperature=selector_tree_temperature,
++            selector_tree_ce_weight=selector_tree_ce_weight,
++            selector_tree_tau=selector_tree_tau,
++            selector_tree_metrics=train_selector_only,
+         )
+         return None, loss, metrics
+--- a/src/speculators/models/dflash2/metrics.py
++++ b/src/speculators/models/dflash2/metrics.py
+@@ -15,6 +15,10 @@
+     tv_loss,
+ )
+ from speculators.models.dflash2.model_definitions import CandidateSelector
++from speculators.models.dflash2.selector_tree import (
++    selector_tree_loss,
++    selector_tree_tables,
++)
+ from speculators.models.dspark.metrics import compute_metrics as compute_unary_metrics
+ 
+ __all__ = [
+@@ -221,6 +225,64 @@
+     metrics[f"unary_top_{top_k}_oracle_accepted_length_total"] = block_total.clone()
+ 
+ 
++def compute_selector_tree_loss(
++    selector: CandidateSelector,
++    unary_logits: torch.Tensor,
++    hidden_states: torch.Tensor,
++    predecessor_ids: torch.Tensor,
++    anchor_ids: torch.Tensor,
++    candidate_ids: torch.Tensor,
++    target_ids: torch.Tensor,
++    loss_mask: torch.Tensor,
++    block_size: int,
++    *,
++    num_nodes: int,
++    temperature: float,
++    tau: str,
++) -> tuple[torch.Tensor, dict[str, Any]]:
++    if getattr(selector, "state_mode", "none") != "none":
++        raise ValueError("the tree loss supports only the previous-token selector")
++    num_blocks = unary_logits.shape[1] // block_size
++    candidates = candidate_ids.reshape(num_blocks, block_size, -1)
++    first, trans = selector_tree_tables(
++        selector,
++        unary_logits.reshape(num_blocks, block_size, -1),
++        hidden_states.reshape(num_blocks, block_size, -1),
++        anchor_ids,
++        candidates,
++    )
++    target_blocks = target_ids.reshape(num_blocks, block_size)[:, 1:]
++    matches = candidates[:, 1:].eq(target_blocks.unsqueeze(-1))
++    valid = loss_mask.reshape(num_blocks, block_size)[:, 1:].to(torch.bool)
++    usable = matches.any(dim=-1) & valid
++    data_blocks = predecessor_ids.reshape(num_blocks, block_size)
++    usable[:, 1:] &= data_blocks[:, 2:].eq(target_blocks[:, :-1])
++    target_depth = usable.to(torch.int64).cumprod(dim=-1).sum(dim=-1)
++    block_loss, accepted = selector_tree_loss(
++        first,
++        trans,
++        num_nodes,
++        matches.to(torch.int64).argmax(dim=-1),
++        target_depth,
++        temperature,
++        tau,
++    )
++    block_valid = valid.any(dim=-1)
++    block_total = block_valid.sum().to(torch.float32)
++    loss_sum = (block_loss * block_valid).sum()
++    metrics = {
++        "selector_tree_loss_sum": loss_sum.detach().clone(),
++        "selector_tree_loss_total": block_total,
++        "selector_tree_accepted_sum": (accepted * block_valid).sum().to(torch.float32),
++        "selector_tree_accepted_total": block_total.clone(),
++        "selector_tree_ceiling_sum": (
++            target_depth.clamp_max(num_nodes - 1) * block_valid
++        ).sum().to(torch.float32),
++        "selector_tree_ceiling_total": block_total.clone(),
++    }
++    return loss_sum / block_total.clamp_min(1.0), metrics
++
++
+ def compute_metrics(
+     unary_logits: torch.Tensor,
+     targets: torch.Tensor,
+@@ -237,6 +299,12 @@
+     selector_loss_alpha: float = 1.0,
+     per_position_loss_weight: str = "fixed-exp-decay",
+     dpace_alpha: float = 0.5,
++    selector_objective: str = "ce",
++    selector_tree_nodes: int = 16,
++    selector_tree_temperature: float = 1.0,
++    selector_tree_ce_weight: float = 0.1,
++    selector_tree_tau: str = "per_prefix",
++    selector_tree_metrics: bool = False,
+ ) -> tuple[torch.Tensor, dict[str, Any]]:
+     """Combine the unary DFlash objective with a K-way selector objective."""
+     unary_loss, metrics = compute_unary_metrics(
+@@ -268,6 +336,32 @@
+         per_position_loss_weight=per_position_loss_weight,
+         dpace_alpha=dpace_alpha,
+     )
++    tree_metrics: dict[str, Any] = {}
++    if selector_objective == "tree" or selector_tree_metrics:
++        tree_args = (
++            selector,
++            unary_logits,
++            hidden_states,
++            teacher_forced_predecessor_ids,
++            verified_anchor_ids,
++            candidate_ids,
++            target_ids,
++            loss_mask,
++            block_size,
++        )
++        tree_kwargs = {
++            "num_nodes": selector_tree_nodes,
++            "temperature": selector_tree_temperature,
++            "tau": selector_tree_tau,
++        }
++        if selector_objective == "tree":
++            tree_loss, tree_metrics = compute_selector_tree_loss(*tree_args, **tree_kwargs)
++            tree_metrics["selector_ce_loss_sum"] = selector_loss.detach().clone()
++            tree_metrics["selector_ce_loss_total"] = torch.ones((), device=unary_logits.device)
++            selector_loss = tree_loss + selector_tree_ce_weight * selector_loss
++        else:
++            with torch.no_grad():
++                _, tree_metrics = compute_selector_tree_loss(*tree_args, **tree_kwargs)
+     loss = unary_loss + selector_loss_alpha * selector_loss
+ 
+     one = torch.ones((), device=unary_logits.device)
+@@ -290,4 +384,5 @@
+         loss_mask=loss_mask,
+         block_size=block_size,
+     )
++    metrics.update(tree_metrics)
+     return loss, metrics
+--- a/src/speculators/models/dflash2/selector_tree.py
++++ b/src/speculators/models/dflash2/selector_tree.py
+@@ -0,0 +1,152 @@
++
++import torch
++from torch.nn import functional
++
++__all__ = [
++    "selector_tree_loss",
++    "selector_tree_search",
++    "selector_tree_tables",
++    "selector_tree_thresholds",
++]
++
++
++def selector_tree_tables(
++    selector,
++    unary_logits: torch.Tensor,
++    hidden_states: torch.Tensor,
++    anchor_ids: torch.Tensor,
++    candidate_ids: torch.Tensor,
++) -> tuple[torch.Tensor, torch.Tensor]:
++    with torch.autocast(device_type=unary_logits.device.type, enabled=False):
++        candidates = candidate_ids[:, 1:].long()
++        unary = unary_logits[:, 1:].gather(-1, candidates).float()
++        projected = functional.linear(
++            hidden_states[:, 1:].float(), selector.hidden_projection.weight.float()
++        )
++        successors = selector.successor_codebook[candidates].float()
++        anchor = selector.predecessor_codebook[anchor_ids.long()].float() * projected[:, 0]
++        first = unary[:, 0] + torch.einsum("br,bkr->bk", anchor, successors[:, 0])
++        parents = selector.predecessor_codebook[candidates[:, :-1]].float()
++        parents = parents * projected[:, 1:].unsqueeze(-2)
++        trans = unary[:, 1:].unsqueeze(-2) + torch.einsum(
++            "bgpr,bgcr->bgpc", parents, successors[:, 1:]
++        )
++    return first.log_softmax(dim=-1), trans.log_softmax(dim=-1)
++
++
++def _top(scores: torch.Tensor, n: int) -> tuple[torch.Tensor, torch.Tensor]:
++    values, indices = scores.sort(dim=-1, descending=True, stable=True)
++    return values[:, :n], indices[:, :n]
++
++
++def selector_tree_search(
++    first: torch.Tensor,
++    trans: torch.Tensor,
++    num_nodes: int,
++    target_index: torch.Tensor,
++    target_depth: torch.Tensor,
++) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
++    width = num_nodes - 1
++    top_k = first.shape[-1]
++    depth = trans.shape[1] + 1
++    slots = torch.arange(top_k, device=first.device)
++    usable = torch.arange(depth, device=first.device).lt(target_depth.unsqueeze(-1))
++    on = slots.eq(target_index[:, :1]) & usable[:, :1]
++    scores, on_target, branch = [first], [on], [torch.where(on, depth + 1, 1)]
++    beam_score, beam_slot = _top(first, width)
++    beam_on, beam_branch = on.gather(-1, beam_slot), branch[0].gather(-1, beam_slot)
++    for d in range(1, depth):
++        rows = trans[:, d - 1].gather(
++            1, beam_slot.unsqueeze(-1).expand(-1, -1, top_k)
++        )
++        child = (beam_score.unsqueeze(-1) + rows).flatten(1)
++        on = (
++            beam_on.unsqueeze(-1)
++            & slots.eq(target_index[:, d, None, None])
++            & usable[:, d, None, None]
++        )
++        child_branch = torch.where(
++            beam_on.unsqueeze(-1),
++            torch.where(on, depth + 1, d + 1),
++            beam_branch.unsqueeze(-1).expand_as(on),
++        ).flatten(1)
++        on = on.flatten(1)
++        scores.append(child)
++        on_target.append(on)
++        branch.append(child_branch)
++        beam_score, beam_index = _top(child, width)
++        beam_slot = beam_index % top_k
++        beam_on, beam_branch = on.gather(-1, beam_index), child_branch.gather(-1, beam_index)
++    pad = width + 1 - sum(s.shape[1] for s in scores)
++    if pad > 0:
++        scores.append(first.new_full((first.shape[0], pad), float("-inf")))
++        on_target.append(on.new_zeros(first.shape[0], pad))
++        branch.append(branch[0].new_full((first.shape[0], pad), depth + 1))
++    sizes = [s.shape[1] for s in scores]
++    scores = torch.cat(scores, dim=-1)
++    best, best_index = _top(scores, width + 1)
++    on_target = torch.cat(on_target, dim=-1)
++    in_tree = torch.zeros_like(on_target).scatter_(-1, best_index[:, :width], True)
++    member = torch.stack(
++        [seg.any(dim=-1) for seg in (on_target & in_tree).split(sizes, dim=-1)[:depth]], dim=-1
++    )
++    accepted = member.to(torch.int64).cumprod(dim=-1).sum(dim=-1)
++    return scores, torch.cat(branch, dim=-1), best, accepted
++
++
++def selector_tree_thresholds(
++    scores: torch.Tensor,
++    branch: torch.Tensor,
++    best: torch.Tensor,
++    num_nodes: int,
++    depth: int,
++    tau: str = "per_prefix",
++) -> tuple[torch.Tensor, torch.Tensor]:
++    width = num_nodes - 1
++    counted = torch.arange(depth, device=scores.device)
++    if tau == "best_outside":
++        return best[:, width : width + 1].expand(-1, depth), counted.ge(0)
++    if tau != "per_prefix":
++        raise ValueError(f"unknown selector tree tau {tau!r}")
++    outside = scores.new_tensor(float("-inf"))
++    threshold = torch.stack(
++        [
++            torch.where(branch.le(k), scores, outside).topk(max(num_nodes - k, 1), dim=-1).values[:, -1]
++            for k in range(1, depth + 1)
++        ],
++        dim=-1,
++    )
++    return threshold, counted.lt(width)
++
++
++def selector_tree_loss(
++    first: torch.Tensor,
++    trans: torch.Tensor,
++    num_nodes: int,
++    target_index: torch.Tensor,
++    target_depth: torch.Tensor,
++    temperature: float = 1.0,
++    tau: str = "per_prefix",
++) -> tuple[torch.Tensor, torch.Tensor]:
++    top_k = first.shape[-1]
++    scores, branch, best, accepted = selector_tree_search(
++        first, trans, num_nodes, target_index, target_depth
++    )
++    index = target_index.clamp(0, top_k - 1)
++    rows = trans.gather(
++        2, index[:, :-1, None, None].expand(-1, -1, 1, top_k)
++    ).squeeze(2)
++    edges = torch.cat(
++        [
++            first.gather(-1, index[:, :1]),
++            rows.gather(-1, index[:, 1:, None]).squeeze(-1),
++        ],
++        dim=-1,
++    )
++    prefix_scores = edges.cumsum(dim=-1)
++    depth = prefix_scores.shape[-1]
++    threshold, counted = selector_tree_thresholds(scores, branch, best, num_nodes, depth, tau)
++    usable = torch.arange(depth, device=first.device).lt(target_depth.unsqueeze(-1)) & counted
++    margin = (prefix_scores - threshold) / temperature
++    loss = -(functional.logsigmoid(margin) * usable).sum(dim=-1)
++    return loss, accepted
+--- a/src/speculators/models/dflash2_exd/__init__.py
++++ b/src/speculators/models/dflash2_exd/__init__.py
+@@ -0,0 +1,7 @@
++from speculators.models.dflash2_exd.config import DFlash2ExDDraftConfig
++from speculators.models.dflash2_exd.core import DFlash2ExDDraftModel
++
++__all__ = [
++    "DFlash2ExDDraftModel",
++    "DFlash2ExDDraftConfig",
++]
+--- a/src/speculators/models/dflash2_exd/config.py
++++ b/src/speculators/models/dflash2_exd/config.py
+@@ -0,0 +1,53 @@
++from typing import Literal
++
++from pydantic import Field
++
++from speculators import SpeculatorModelConfig
++from speculators.models.dflash2.config import DFlash2SpeculatorConfig
++
++__all__ = [
++    "DFlash2ExDDraftConfig",
++]
++
++
++@SpeculatorModelConfig.register("dflash2_exd")
++class DFlash2ExDDraftConfig(DFlash2SpeculatorConfig):
++
++    speculators_model_type: Literal["dflash2_exd"] = "dflash2_exd"
++    architectures: list[str] = Field(
++        default_factory=lambda: ["DFlash2ExDDraftModel"],
++        description="Model architectures that can load these weights",
++    )
++    num_specialists: int = Field(
++        default=4,
++        ge=2,
++        description="Number of Arbora experts (expert MLPs) per draft layer; specialist_* are historical key names.",
++    )
++    specialist_top_k: int = Field(
++        default=2,
++        ge=1,
++        description="token_router mix width of a forward without a forced expert (top-1 stats, top-2 mix).",
++    )
++    specialist_top_k_tau: float = Field(
++        default=0.9,
++        description="Softmax mass above which that mix collapses to the top-1 expert.",
++    )
++    specialist_gate_mode: str = Field(
++        default="confidence",
++        description="Gate mode of that token_router mix.",
++    )
++    router_reads_shared: bool = Field(
++        default=False,
++        description="If True, the token_router reads the frozen MLP's output.",
++    )
++    router_init_std: float = Field(
++        default=0.0015625,
++        description="Normal init std for the FP32 token_router weight.",
++    )
++    specialist_conditioning: Literal["none", "input_prev", "shared_prev"] = Field(
++        default="none",
++        description=(
++            "Expert MLP input. 'none' uses u. 'input_prev' adds "
++            "beta * RMS(u_{j-1}); 'shared_prev' adds beta * RMS(s_{j-1})."
++        ),
++    )
+--- a/src/speculators/models/dflash2_exd/core.py
++++ b/src/speculators/models/dflash2_exd/core.py
+@@ -0,0 +1,193 @@
++from collections.abc import Callable
++from typing import ClassVar
++
++import torch
++from transformers import PretrainedConfig
++
++from speculators.losses import LossConfig, tv_loss
++from speculators.model import SpeculatorModel
++from speculators.models.dflash.utils import get_base_indices_for_anchored_blocks
++from speculators.models.dflash2.config import DFlash2SpeculatorConfig
++from speculators.models.dflash2.core import DFlash2DraftModel
++from speculators.models.dflash2_exd.config import DFlash2ExDDraftConfig
++from speculators.models.dflash2_exd.model_definitions import (
++    Qwen3DFlash2ExDDecoderLayer,
++    RouterLocalSums,
++    distributed_router_aux_losses,
++)
++
++__all__ = [
++    "DFlash2ExDDraftModel",
++]
++
++
++@SpeculatorModel.register("dflash2_exd")
++class DFlash2ExDDraftModel(DFlash2DraftModel):
++
++    config_class: ClassVar[type[DFlash2ExDDraftConfig]] = DFlash2ExDDraftConfig
++    _no_split_modules = ["Qwen3DFlash2ExDDecoderLayer"]
++
++    def __init__(self, config: DFlash2ExDDraftConfig) -> None:
++        super().__init__(config=config)
++        self._router_sums: list[RouterLocalSums] = []
++        self._exd_dispatch_mask: torch.Tensor | None = None
++        for layer in self.layers:
++            object.__setattr__(layer, "_exd_parent", self)
++
++    def _make_decoder_layer(
++        self, config: DFlash2SpeculatorConfig, layer_idx: int
++    ) -> Qwen3DFlash2ExDDecoderLayer:
++        exd_config = config
++        return Qwen3DFlash2ExDDecoderLayer(
++            config.transformer_layer_config,
++            layer_idx,
++            block_size=config.block_size,
++            conv_kernel_size=config.conv_kernel_size,
++            conv_group_size=config.conv_group_size,
++            num_specialists=int(getattr(exd_config, "num_specialists", 4)),
++            specialist_top_k=int(getattr(exd_config, "specialist_top_k", 2)),
++            specialist_top_k_tau=float(getattr(exd_config, "specialist_top_k_tau", 0.9)),
++            specialist_gate_mode=str(
++                getattr(exd_config, "specialist_gate_mode", "confidence")
++            ),
++            router_reads_shared=bool(getattr(exd_config, "router_reads_shared", False)),
++            router_init_std=float(getattr(exd_config, "router_init_std", 0.0015625)),
++            specialist_conditioning=str(
++                getattr(exd_config, "specialist_conditioning", "none")
++            ),
++        )
++
++    def push_router_sums(self, local_sums: RouterLocalSums) -> None:
++        self._router_sums.append(local_sums)
++
++    def pop_router_sums(self) -> list[RouterLocalSums]:
++        out = self._router_sums
++        self._router_sums = []
++        return out
++
++    @classmethod
++    def from_training_args(
++        cls,
++        verifier_config: PretrainedConfig,
++        t2d: torch.Tensor | None = None,
++        d2t: torch.Tensor | None = None,
++        **kwargs,
++    ) -> "DFlash2ExDDraftModel":
++        kwargs = dict(kwargs)
++        if kwargs.get("sliding_window_non_causal") is None:
++            kwargs["sliding_window_non_causal"] = True
++        config = DFlash2ExDDraftConfig(
++            **cls._build_base_config_kwargs("dflash2_exd", verifier_config, **kwargs),
++            conv_kernel_size=kwargs.get("conv_kernel_size", 2),
++            conv_group_size=kwargs.get("conv_group_size", 16),
++            selector_rank=kwargs.get("selector_rank", 256),
++            selector_top_k=kwargs.get("selector_top_k", 16),
++            num_specialists=kwargs.get("num_specialists", 4),
++            specialist_top_k=kwargs.get("specialist_top_k", 2),
++            specialist_top_k_tau=kwargs.get("specialist_top_k_tau", 0.9),
++            specialist_gate_mode=kwargs.get("specialist_gate_mode", "confidence"),
++            router_reads_shared=kwargs.get("router_reads_shared", False),
++            router_init_std=kwargs.get("router_init_std", 0.0015625),
++            specialist_conditioning=kwargs.get("specialist_conditioning", "none"),
++        )
++        model = cls(config=config)
++        model.load_vocab_mappings(t2d, d2t)
++        model.load_verifier_weights()
++        return model
++
++    @staticmethod
++    def get_trainer_kwargs(**kwargs) -> tuple[dict, dict]:
++        train_kw, val_kw = DFlash2DraftModel.get_trainer_kwargs(**kwargs)
++        balance_weight = float(kwargs.get("balance_weight", 0.001))
++        train_kw = dict(train_kw)
++        val_kw = dict(val_kw)
++        train_kw["balance_weight"] = balance_weight
++        val_kw["balance_weight"] = balance_weight
++        return train_kw, val_kw
++
++    @torch.compiler.disable
++    def _build_attention_mask(self, loss_mask, max_anchors, document_ids, device):
++        result = super()._build_attention_mask(
++            loss_mask, max_anchors, document_ids, device
++        )
++        _full, _sliding, anchor_positions, anchor_valid = result
++        anchored_block_indices = get_base_indices_for_anchored_blocks(
++            anchor_positions, self.block_size
++        )
++        aligned = loss_mask.clone()[:, anchored_block_indices]
++        aligned = aligned * (
++            anchor_valid.repeat_interleave(self.block_size)
++            .unsqueeze(0)
++            .to(aligned.dtype)
++        )
++        if not self.config.sample_from_anchor:
++            aligned[:, :: self.block_size] = 0
++        self._exd_dispatch_mask = aligned
++        return result
++
++    def _balance_from_router_sums(self, balance_weight: float):
++        sums = self.pop_router_sums()
++        if not sums:
++            zero = torch.zeros((), dtype=torch.float32)
++            return zero, {"balance_loss": zero}
++        valid = torch.stack(
++            [s.valid_count.to(dtype=torch.float32) for s in sums]
++        )
++        hard = torch.stack([s.hard_counts for s in sums])
++        prob = torch.stack([s.probability_sums for s in sums])
++        z_sum = torch.stack([s.z_loss_sum.reshape(()) for s in sums])
++        sel = torch.stack([s.selected_probability_sum.reshape(()) for s in sums])
++        lsq = torch.stack([s.logit_squared_sum.reshape(()) for s in sums])
++        aux = distributed_router_aux_losses(
++            valid,
++            hard,
++            prob,
++            z_sum,
++            process_group=None,
++            selected_probability_sums=sel,
++            logit_squared_sums=lsq,
++        )
++        extra = aux.balance_loss * float(balance_weight)
++        return extra, {"balance_loss": aux.balance_loss.detach()}
++
++    def forward(
++        self,
++        hidden_states: torch.Tensor,
++        input_ids: torch.Tensor,
++        loss_mask: torch.Tensor,
++        verifier_last_hidden_states: torch.Tensor,
++        document_ids: torch.Tensor,
++        position_ids: torch.Tensor | None = None,
++        loss_config: LossConfig | None = None,
++        tv_loss_fn: Callable[[torch.Tensor, torch.Tensor], torch.Tensor] = tv_loss,
++        gamma: float = 4.0,
++        max_anchors: int = 512,
++        selector_loss_alpha: float = 1.0,
++        per_position_loss_weight: str = "fixed-exp-decay",
++        dpace_alpha: float = 0.5,
++        balance_weight: float = 0.001,
++        **kwargs,
++    ):
++        self._router_sums = []
++        self._exd_dispatch_mask = None
++        _, loss, metrics = super().forward(
++            hidden_states,
++            input_ids,
++            loss_mask,
++            verifier_last_hidden_states,
++            document_ids,
++            position_ids=position_ids,
++            loss_config=loss_config,
++            tv_loss_fn=tv_loss_fn,
++            gamma=gamma,
++            max_anchors=max_anchors,
++            selector_loss_alpha=selector_loss_alpha,
++            per_position_loss_weight=per_position_loss_weight,
++            dpace_alpha=dpace_alpha,
++            **kwargs,
++        )
++        extra, extra_metrics = self._balance_from_router_sums(balance_weight)
++        loss = loss + extra.to(dtype=loss.dtype, device=loss.device)
++        metrics = dict(metrics)
++        metrics.update(extra_metrics)
++        return None, loss, metrics
+--- a/src/speculators/models/dflash2_exd/model_definitions.py
++++ b/src/speculators/models/dflash2_exd/model_definitions.py
+@@ -0,0 +1,759 @@
++from typing import NamedTuple, Sequence
++
++import torch
++import torch.distributed as dist
++import torch.nn.functional as F
++from torch import nn
++from transformers.cache_utils import Cache
++from transformers.models.qwen3.modeling_qwen3 import (
++    FlashAttentionKwargs,
++    Qwen3Config,
++    Qwen3MLP,
++)
++from typing_extensions import Unpack
++
++from speculators.models.dflash2.model_definitions import Qwen3DFlash2DecoderLayer
++
++__all__ = [
++    "FP32TokenRouter",
++    "Qwen3DFlash2ExDDecoderLayer",
++    "RouterAuxLossOutput",
++    "RouterLocalSums",
++    "TokenExDOutput",
++    "confidence_gate",
++    "deterministic_min_tie_argmax",
++    "distributed_router_aux_losses",
++    "shared_specialist_reference",
++]
++
++
++RouterMode = str
++
++
++class RouterLocalSums(NamedTuple):
++
++    valid_count: torch.Tensor
++    hard_counts: torch.Tensor
++    probability_sums: torch.Tensor
++    z_loss_sum: torch.Tensor
++    selected_probability_sum: torch.Tensor
++    logit_squared_sum: torch.Tensor
++
++
++class TokenExDOutput(NamedTuple):
++
++    expert_branch: torch.Tensor
++    logits_valid: torch.Tensor
++    probabilities_valid: torch.Tensor
++    route_ids_valid: torch.Tensor
++    flat_valid_indices: torch.Tensor
++    local_sums: RouterLocalSums
++
++
++class RouterAuxLossOutput(NamedTuple):
++
++    balance_loss: torch.Tensor
++    z_loss: torch.Tensor
++    global_valid_counts: torch.Tensor
++    global_hard_counts: torch.Tensor
++    global_probability_sums: torch.Tensor
++    global_z_loss_sums: torch.Tensor
++    global_selected_probability_sums: torch.Tensor
++    global_logit_squared_sums: torch.Tensor
++
++
++class FP32TokenRouter(nn.Linear):
++
++    def __init__(self, hidden_size: int, num_experts: int, init_std: float = 0.02):
++        if hidden_size <= 0:
++            raise ValueError(f"hidden_size must be positive, got {hidden_size}")
++        if num_experts <= 0:
++            raise ValueError(f"num_experts must be positive, got {num_experts}")
++        if init_std <= 0:
++            raise ValueError(f"init_std must be positive, got {init_std}")
++        super().__init__(hidden_size, num_experts, bias=True, dtype=torch.float32)
++        nn.init.normal_(self.weight, mean=0.0, std=init_std)
++        nn.init.zeros_(self.bias)
++
++    def _apply(self, fn):
++        super()._apply(fn)
++        self.weight.data = self.weight.data.float()
++        if self.weight.grad is not None:
++            self.weight.grad.data = self.weight.grad.data.float()
++        if self.bias is not None:
++            self.bias.data = self.bias.data.float()
++            if self.bias.grad is not None:
++                self.bias.grad.data = self.bias.grad.data.float()
++        return self
++
++    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
++        if hidden_states.shape[-1] != self.in_features:
++            raise ValueError(
++                f"router expected hidden size {self.in_features}, got {hidden_states.shape[-1]}"
++            )
++        weight = self.weight.float()
++        bias = None if self.bias is None else self.bias.float()
++        return F.linear(hidden_states.float(), weight, bias)
++
++
++def deterministic_min_tie_argmax(probabilities: torch.Tensor) -> torch.Tensor:
++
++    if probabilities.ndim != 2:
++        raise ValueError(f"probabilities must have shape [N, E], got {probabilities.shape}")
++    if probabilities.shape[-1] == 0:
++        raise ValueError("probabilities must contain at least one expert")
++    max_values = probabilities.max(dim=-1, keepdim=True).values
++    expert_ids = torch.arange(probabilities.shape[-1], device=probabilities.device)
++    candidates = torch.where(
++        probabilities == max_values,
++        expert_ids.unsqueeze(0),
++        torch.full_like(expert_ids.unsqueeze(0), probabilities.shape[-1]),
++    )
++    return candidates.min(dim=-1).values
++
++
++def _gather_dispatch_valid(
++    hidden_states: torch.Tensor,
++    dispatch_mask: torch.Tensor,
++) -> tuple:
++    if hidden_states.ndim != 3:
++        raise ValueError(f"hidden_states must have shape [B, S, H], got {hidden_states.shape}")
++    if dispatch_mask.shape != hidden_states.shape[:2]:
++        raise ValueError(
++            "dispatch_mask must match hidden_states[:2], got "
++            f"{dispatch_mask.shape} versus {hidden_states.shape[:2]}"
++        )
++    flat_indices = dispatch_mask.bool().reshape(-1).nonzero(as_tuple=False).flatten()
++    flat_hidden = hidden_states.reshape(-1, hidden_states.shape[-1])
++    return flat_hidden.index_select(0, flat_indices), flat_indices
++
++
++def _rms_no_gain(hidden: torch.Tensor, rms_norm_eps: float) -> torch.Tensor:
++    scale = torch.rsqrt(
++        hidden.float().square().mean(dim=-1, keepdim=True) + float(rms_norm_eps)
++    )
++    return hidden * scale.to(dtype=hidden.dtype)
++
++
++def _block_predecessor_rms(
++    source_flat: torch.Tensor,
++    flat_valid_indices: torch.Tensor,
++    block_size: int,
++    rms_norm_eps: float,
++) -> torch.Tensor:
++    if source_flat.ndim != 2:
++        raise ValueError(
++            f"source_flat must have shape [N, H], got {tuple(source_flat.shape)}"
++        )
++    if block_size <= 0:
++        raise ValueError(f"block_size must be positive, got {block_size}")
++    within_block = torch.remainder(flat_valid_indices, block_size)
++    predecessor = flat_valid_indices - 1
++    safe_index = torch.where(
++        within_block > 0, predecessor, torch.zeros_like(predecessor)
++    )
++    gathered = source_flat.index_select(0, safe_index)
++    gathered = torch.where(
++        (within_block > 0).unsqueeze(-1), gathered, gathered.new_zeros(gathered.shape)
++    )
++    return _rms_no_gain(gathered, rms_norm_eps)
++
++
++def _prepare_specialist_condition_feature(
++    hidden_states: torch.Tensor,
++    dispatch_mask: torch.Tensor,
++    flat_valid_indices: torch.Tensor,
++    shared_valid: torch.Tensor | None,
++    shared: nn.Module | None,
++    specialist_conditioning: str,
++    block_size: int,
++    rms_norm_eps: float,
++) -> torch.Tensor:
++    seq_len = hidden_states.shape[1]
++    if seq_len % block_size != 0:
++        raise ValueError(
++            f"sequence length {seq_len} must be a multiple of block_size "
++            f"{block_size} when specialist_conditioning={specialist_conditioning!r}"
++        )
++    flat_hidden = hidden_states.reshape(-1, hidden_states.shape[-1])
++    if specialist_conditioning == "input_prev":
++        source_flat = flat_hidden
++    elif specialist_conditioning == "shared_prev":
++        if shared_valid is None or shared is None:
++            raise ValueError("shared_prev requires shared_valid and the shared module")
++        source_flat = torch.zeros_like(flat_hidden)
++        source_flat = source_flat.index_copy(0, flat_valid_indices, shared_valid)
++        within_block = torch.remainder(flat_valid_indices, block_size)
++        dest_pos = within_block > 0
++        pred_idx = (flat_valid_indices - 1).masked_select(dest_pos)
++        if pred_idx.numel() > 0:
++            already = dispatch_mask.bool().reshape(-1).index_select(0, pred_idx)
++            missing = pred_idx.masked_select(~already)
++            if missing.numel() > 0:
++                missing_unique = torch.unique(missing)
++                extra_shared = shared(flat_hidden.index_select(0, missing_unique))
++                source_flat = source_flat.index_copy(0, missing_unique, extra_shared)
++    else:
++        raise ValueError(
++            f"unsupported specialist_conditioning: {specialist_conditioning!r}"
++        )
++    return _block_predecessor_rms(
++        source_flat, flat_valid_indices, block_size, rms_norm_eps
++    )
++
++
++def _selected_expert_forward(
++    hidden_valid: torch.Tensor,
++    route_ids: torch.Tensor,
++    experts: Sequence[nn.Module],
++    *,
++    ensure_all_expert_grads: bool = False,
++    condition_feature: torch.Tensor | None = None,
++    condition_beta: torch.Tensor | None = None,
++) -> torch.Tensor:
++    if (condition_feature is None) != (condition_beta is None):
++        raise ValueError(
++            "condition_feature and condition_beta must both be None or both provided"
++        )
++    if condition_beta is not None:
++        if condition_feature.shape != hidden_valid.shape:
++            raise ValueError(
++                "condition_feature must match hidden_valid shape "
++                f"{tuple(hidden_valid.shape)}, got {tuple(condition_feature.shape)}"
++            )
++        expected_beta = (len(experts), hidden_valid.shape[-1])
++        if tuple(condition_beta.shape) != expected_beta:
++            raise ValueError(
++                f"condition_beta must have shape {expected_beta}, "
++                f"got {tuple(condition_beta.shape)}"
++            )
++    output = torch.zeros_like(hidden_valid)
++    zero_touch = hidden_valid.new_zeros(())
++    dummy_hidden = hidden_valid[:1].detach()
++    dummy_feature = (
++        None if condition_feature is None else condition_feature[:1].detach()
++    )
++    for expert_id, expert in enumerate(experts):
++        token_indices = (route_ids == expert_id).nonzero(as_tuple=False).flatten()
++        if token_indices.numel() == 0:
++            if ensure_all_expert_grads:
++                dummy_input = dummy_hidden
++                if condition_beta is not None:
++                    dummy_input = (
++                        dummy_input + condition_beta[expert_id] * dummy_feature
++                    )
++                zero_touch = zero_touch + expert(dummy_input).float().sum() * 0.0
++            continue
++        expert_input = hidden_valid.index_select(0, token_indices)
++        if condition_beta is not None:
++            expert_input = expert_input + condition_beta[expert_id] * (
++                condition_feature.index_select(0, token_indices)
++            )
++        expert_output = expert(expert_input)
++        output = output.index_copy(0, token_indices, expert_output)
++    return output + zero_touch.to(output.dtype)
++
++
++def confidence_gate(
++    probabilities: torch.Tensor,
++    route_ids: torch.Tensor,
++) -> torch.Tensor:
++    num_specialists = probabilities.shape[-1]
++    if num_specialists < 2:
++        raise ValueError("confidence gate requires at least two specialists")
++    chance = 1.0 / float(num_specialists)
++    top = probabilities.gather(1, route_ids.unsqueeze(-1))
++    return ((top - chance) / (1.0 - chance)).clamp(min=0.0, max=1.0)
++
++
++def shared_specialist_reference(
++    hidden_states: torch.Tensor,
++    dispatch_mask: torch.Tensor,
++    shared: nn.Module,
++    router: nn.Module,
++    specialists: Sequence[nn.Module],
++    mode: RouterMode,
++    *,
++    router_reads_shared: bool = False,
++    gate_mode: str = "confidence",
++    specialist_top_k: int = 1,
++    specialist_top_k_tau: float = 0.9,
++    condition_beta: torch.Tensor | None = None,
++    condition_feature: torch.Tensor | None = None,
++    specialist_conditioning: str = "none",
++    block_size: int | None = None,
++    rms_norm_eps: float | None = None,
++) -> TokenExDOutput:
++    if mode not in {"hard_ste", "hard_eval"}:
++        raise ValueError(f"unsupported router mode: {mode}")
++    if len(specialists) < 2:
++        raise ValueError("at least two specialists are required")
++
++    hidden_valid, flat_valid_indices = _gather_dispatch_valid(hidden_states, dispatch_mask)
++    num_specialists = len(specialists)
++    valid_count = hidden_valid.shape[0]
++    if specialist_conditioning not in {"none", "input_prev", "shared_prev"}:
++        raise ValueError(
++            f"unsupported specialist_conditioning: {specialist_conditioning!r}"
++        )
++    resolved_block_size = None if block_size is None else int(block_size)
++    if specialist_conditioning != "none":
++        if condition_beta is None:
++            raise ValueError(
++                "condition_beta is required when specialist_conditioning "
++                f"is {specialist_conditioning!r}"
++            )
++        if resolved_block_size is None or resolved_block_size <= 0:
++            raise ValueError(
++                "block_size must be a positive int when specialist_conditioning "
++                f"is {specialist_conditioning!r}"
++            )
++        if hidden_states.shape[1] % resolved_block_size != 0:
++            raise ValueError(
++                f"sequence length {hidden_states.shape[1]} must be a multiple of "
++                f"block_size {resolved_block_size} when specialist_conditioning="
++                f"{specialist_conditioning!r}"
++            )
++        if rms_norm_eps is None:
++            raise ValueError(
++                "rms_norm_eps is required when specialist_conditioning "
++                f"is {specialist_conditioning!r}"
++            )
++        expected_beta = (num_specialists, hidden_states.shape[-1])
++        if tuple(condition_beta.shape) != expected_beta:
++            raise ValueError(
++                "condition_beta must have shape "
++                f"[num_specialists, hidden_size] = {expected_beta}, "
++                f"got {tuple(condition_beta.shape)}"
++            )
++    elif condition_beta is not None and condition_feature is None:
++        raise ValueError(
++            "condition_beta requires specialist_conditioning != 'none' "
++            "or an already-prepared condition_feature"
++        )
++
++    if valid_count == 0:
++        zero_touch = hidden_states.new_zeros(())
++        dummy = hidden_states.reshape(-1, hidden_states.shape[-1])[:1].detach()
++        zero_touch = zero_touch + shared(dummy).float().sum() * 0.0
++        zero_touch = zero_touch + router(dummy).float().sum() * 0.0
++        for specialist in specialists:
++            zero_touch = zero_touch + specialist(dummy).float().sum() * 0.0
++        if condition_beta is not None:
++            zero_touch = zero_touch + (condition_beta * dummy).float().sum() * 0.0
++        expert_branch = torch.zeros_like(hidden_states) + zero_touch.to(hidden_states.dtype)
++        device = hidden_states.device
++        empty_logits = hidden_states.new_zeros((0, num_specialists), dtype=torch.float32)
++        local_sums = RouterLocalSums(
++            valid_count=torch.tensor(0, dtype=torch.int64, device=device),
++            hard_counts=torch.zeros(num_specialists, dtype=torch.float32, device=device),
++            probability_sums=torch.zeros(num_specialists, dtype=torch.float32, device=device),
++            z_loss_sum=empty_logits.sum(),
++            selected_probability_sum=torch.zeros((), dtype=torch.float32, device=device),
++            logit_squared_sum=torch.zeros((), dtype=torch.float32, device=device),
++        )
++        return TokenExDOutput(
++            expert_branch=expert_branch,
++            logits_valid=empty_logits,
++            probabilities_valid=empty_logits,
++            route_ids_valid=torch.zeros(0, dtype=torch.int64, device=device),
++            flat_valid_indices=flat_valid_indices,
++            local_sums=local_sums,
++        )
++
++    shared_valid = shared(hidden_valid)
++    router_feature = shared_valid if router_reads_shared else hidden_valid
++
++    logits = router(router_feature)
++    if logits.shape != (valid_count, num_specialists):
++        raise ValueError(
++            f"router must return [N, K] = {(valid_count, num_specialists)}, got {logits.shape}"
++        )
++    logits = logits.float()
++    logits = logits - logits.mean(dim=-1, keepdim=True)
++    probabilities = torch.softmax(logits, dim=-1)
++    route_ids = deterministic_min_tie_argmax(probabilities)
++    gate = confidence_gate(probabilities, route_ids)
++    if gate_mode == "softmax":
++        gate = probabilities.gather(1, route_ids.unsqueeze(-1))
++
++    prepared_feature = condition_feature
++    if condition_beta is not None and prepared_feature is None:
++        if resolved_block_size is None or rms_norm_eps is None:
++            raise ValueError(
++                "block_size and rms_norm_eps are required to assemble "
++                "specialist condition features"
++            )
++        prepared_feature = _prepare_specialist_condition_feature(
++            hidden_states,
++            dispatch_mask,
++            flat_valid_indices,
++            shared_valid if specialist_conditioning == "shared_prev" else None,
++            shared if specialist_conditioning == "shared_prev" else None,
++            specialist_conditioning,
++            resolved_block_size,
++            float(rms_norm_eps),
++        )
++    if prepared_feature is not None and prepared_feature.shape != hidden_valid.shape:
++        raise ValueError(
++            "condition_feature must match hidden_valid shape "
++            f"{tuple(hidden_valid.shape)}, got {tuple(prepared_feature.shape)}"
++        )
++
++    selected = _selected_expert_forward(
++        hidden_valid,
++        route_ids,
++        specialists,
++        ensure_all_expert_grads=mode == "hard_ste",
++        condition_feature=prepared_feature,
++        condition_beta=condition_beta if prepared_feature is not None else None,
++    )
++    if int(specialist_top_k) < 2:
++        correction = (gate.to(selected.dtype) * selected).to(shared_valid.dtype)
++    else:
++        top2_idx = torch.topk(probabilities, k=2, dim=-1).indices
++        k1 = route_ids
++        k2 = torch.where(
++            top2_idx[:, 0] != k1, top2_idx[:, 0], top2_idx[:, 1]
++        )
++        p1 = probabilities.gather(1, k1.unsqueeze(-1)).squeeze(-1)
++        p2 = probabilities.gather(1, k2.unsqueeze(-1)).squeeze(-1)
++        pair = p1 + p2
++        w1 = p1 / pair
++        w2 = p2 / pair
++        need2 = p1 <= float(specialist_top_k_tau)
++        w1 = torch.where(need2, w1, torch.ones_like(w1))
++        w2 = torch.where(need2, w2, torch.zeros_like(w2))
++        selected2 = _selected_expert_forward(
++            hidden_valid,
++            k2,
++            specialists,
++            ensure_all_expert_grads=False,
++            condition_feature=prepared_feature,
++            condition_beta=condition_beta if prepared_feature is not None else None,
++        )
++        correction = (
++            w1.unsqueeze(-1).to(shared_valid.dtype) * selected
++            + w2.unsqueeze(-1).to(shared_valid.dtype) * selected2
++        )
++
++    output_valid = shared_valid + correction
++
++    flat_output = torch.zeros_like(hidden_states.reshape(-1, hidden_states.shape[-1]))
++    flat_output = flat_output.index_copy(0, flat_valid_indices, output_valid)
++    expert_branch = flat_output.view_as(hidden_states)
++
++    hard_counts = torch.bincount(route_ids, minlength=num_specialists).to(torch.float32).detach()
++    local_sums = RouterLocalSums(
++        valid_count=torch.tensor(valid_count, dtype=torch.int64, device=hidden_states.device),
++        hard_counts=hard_counts,
++        probability_sums=probabilities.sum(dim=0),
++        z_loss_sum=torch.logsumexp(logits, dim=-1).square().sum(),
++        selected_probability_sum=probabilities.gather(1, route_ids.unsqueeze(-1)).sum(),
++        logit_squared_sum=logits.square().sum().detach(),
++    )
++    return TokenExDOutput(
++        expert_branch=expert_branch,
++        logits_valid=logits,
++        probabilities_valid=probabilities,
++        route_ids_valid=route_ids,
++        flat_valid_indices=flat_valid_indices,
++        local_sums=local_sums,
++    )
++
++
++def _validate_router_stat_shapes(
++    valid_counts: torch.Tensor,
++    hard_counts: torch.Tensor,
++    probability_sums: torch.Tensor,
++    z_loss_sums: torch.Tensor,
++) -> tuple:
++    if valid_counts.ndim != 1:
++        raise ValueError(f"valid_counts must have shape [L], got {valid_counts.shape}")
++    if hard_counts.ndim != 2:
++        raise ValueError(f"hard_counts must have shape [L, E], got {hard_counts.shape}")
++    if probability_sums.shape != hard_counts.shape:
++        raise ValueError(
++            "probability_sums must match hard_counts, got "
++            f"{probability_sums.shape} versus {hard_counts.shape}"
++        )
++    if z_loss_sums.shape != valid_counts.shape:
++        raise ValueError(
++            f"z_loss_sums must match valid_counts, got {z_loss_sums.shape} "
++            f"versus {valid_counts.shape}"
++        )
++    num_layers, num_experts = hard_counts.shape
++    if valid_counts.shape[0] != num_layers:
++        raise ValueError(f"valid_counts has {valid_counts.shape[0]} layers, expected {num_layers}")
++    if num_experts <= 0:
++        raise ValueError("router statistics must contain at least one expert")
++    devices = {
++        valid_counts.device,
++        hard_counts.device,
++        probability_sums.device,
++        z_loss_sums.device,
++    }
++    if len(devices) != 1:
++        raise ValueError(f"router statistics must share one device, got {devices}")
++    return num_layers, num_experts
++
++
++def _router_aux_from_global_sums(
++    *,
++    local_probability_sums: torch.Tensor,
++    local_z_loss_sums: torch.Tensor,
++    global_valid_counts: torch.Tensor,
++    global_hard_counts: torch.Tensor,
++    global_probability_sums: torch.Tensor,
++    global_z_loss_sums: torch.Tensor,
++    gradient_world_size: int,
++) -> tuple:
++
++    if gradient_world_size <= 0:
++        raise ValueError(f"gradient_world_size must be positive, got {gradient_world_size}")
++
++    valid = global_valid_counts.float()
++    hard = global_hard_counts.float().detach()
++    probabilities_global = global_probability_sums.float().detach()
++    z_global = global_z_loss_sums.float().detach()
++    nonempty = valid > 0
++    num_nonempty = nonempty.sum().to(torch.float32).clamp_min(1.0)
++    denominator = valid.clamp_min(1.0)
++    num_experts = hard.shape[-1]
++
++    balance_coefficients = num_experts * hard / denominator.square().unsqueeze(-1) / num_nonempty
++    balance_coefficients = balance_coefficients * nonempty.unsqueeze(-1)
++    balance_surrogate = (
++        float(gradient_world_size) * (balance_coefficients * local_probability_sums.float()).sum()
++    )
++    balance_value = (balance_coefficients * probabilities_global).sum()
++    balance_loss = balance_surrogate + (balance_value - balance_surrogate.detach())
++
++    total_valid = valid.sum()
++    z_denominator = total_valid.clamp_min(1.0)
++    z_surrogate = float(gradient_world_size) * local_z_loss_sums.float().sum() / z_denominator
++    z_value = z_global.sum() / z_denominator
++    z_loss = z_surrogate + (z_value - z_surrogate.detach())
++
++    any_valid = (total_valid > 0).to(balance_loss.dtype)
++    return balance_loss * any_valid, z_loss * any_valid
++
++
++def distributed_router_aux_losses(
++    valid_counts: torch.Tensor,
++    hard_counts: torch.Tensor,
++    probability_sums: torch.Tensor,
++    z_loss_sums: torch.Tensor,
++    process_group=None,
++    *,
++    selected_probability_sums: torch.Tensor | None = None,
++    logit_squared_sums: torch.Tensor | None = None,
++) -> RouterAuxLossOutput:
++
++    _validate_router_stat_shapes(valid_counts, hard_counts, probability_sums, z_loss_sums)
++    num_layers = valid_counts.shape[0]
++    num_experts = hard_counts.shape[1]
++    if selected_probability_sums is None:
++        selected_probability_sums = torch.zeros_like(z_loss_sums)
++    if logit_squared_sums is None:
++        logit_squared_sums = torch.zeros_like(z_loss_sums)
++    for name, value in (
++        ("selected_probability_sums", selected_probability_sums),
++        ("logit_squared_sums", logit_squared_sums),
++    ):
++        if value.shape != valid_counts.shape:
++            raise ValueError(
++                f"{name} must match valid_counts, got {value.shape} versus {valid_counts.shape}"
++            )
++        if value.device != valid_counts.device:
++            raise ValueError(
++                f"{name} must share the router-statistics device, got "
++                f"{value.device} versus {valid_counts.device}"
++            )
++
++    packed = torch.cat(
++        [
++            valid_counts.detach().float(),
++            hard_counts.detach().float().reshape(-1),
++            probability_sums.detach().float().reshape(-1),
++            z_loss_sums.detach().float(),
++            selected_probability_sums.detach().float(),
++            logit_squared_sums.detach().float(),
++        ]
++    ).clone()
++
++    if dist.is_available() and dist.is_initialized():
++        dist.all_reduce(packed, op=dist.ReduceOp.SUM, group=process_group)
++        world_size = dist.get_world_size(process_group)
++    else:
++        if process_group is not None:
++            raise RuntimeError("process_group was provided before torch.distributed initialisation")
++        world_size = 1
++
++    cursor = 0
++    global_valid_counts = packed[cursor : cursor + num_layers]
++    cursor += num_layers
++    count_elements = num_layers * num_experts
++    global_hard_counts = packed[cursor : cursor + count_elements].view(num_layers, num_experts)
++    cursor += count_elements
++    global_probability_sums = packed[cursor : cursor + count_elements].view(num_layers, num_experts)
++    cursor += count_elements
++    global_z_loss_sums = packed[cursor : cursor + num_layers]
++    cursor += num_layers
++    global_selected_probability_sums = packed[cursor : cursor + num_layers]
++    cursor += num_layers
++    global_logit_squared_sums = packed[cursor : cursor + num_layers]
++
++    balance_loss, z_loss = _router_aux_from_global_sums(
++        local_probability_sums=probability_sums,
++        local_z_loss_sums=z_loss_sums,
++        global_valid_counts=global_valid_counts,
++        global_hard_counts=global_hard_counts,
++        global_probability_sums=global_probability_sums,
++        global_z_loss_sums=global_z_loss_sums,
++        gradient_world_size=world_size,
++    )
++    return RouterAuxLossOutput(
++        balance_loss=balance_loss,
++        z_loss=z_loss,
++        global_valid_counts=global_valid_counts,
++        global_hard_counts=global_hard_counts,
++        global_probability_sums=global_probability_sums,
++        global_z_loss_sums=global_z_loss_sums,
++        global_selected_probability_sums=global_selected_probability_sums,
++        global_logit_squared_sums=global_logit_squared_sums,
++    )
++
++
++class Qwen3DFlash2ExDDecoderLayer(Qwen3DFlash2DecoderLayer):
++
++    def __init__(
++        self,
++        config: Qwen3Config,
++        layer_idx: int,
++        *,
++        block_size: int,
++        conv_kernel_size: int,
++        conv_group_size: int,
++        num_specialists: int = 4,
++        specialist_top_k: int = 2,
++        specialist_top_k_tau: float = 0.9,
++        specialist_gate_mode: str = "confidence",
++        router_reads_shared: bool = False,
++        router_init_std: float = 0.0015625,
++        specialist_conditioning: str = "none",
++    ) -> None:
++        super().__init__(
++            config=config,
++            layer_idx=layer_idx,
++            block_size=block_size,
++            conv_kernel_size=conv_kernel_size,
++            conv_group_size=conv_group_size,
++        )
++        self.shared_expert = self.mlp
++        del self.mlp
++        self.num_specialists = int(num_specialists)
++        self.specialists = nn.ModuleList(
++            [Qwen3MLP(config) for _ in range(self.num_specialists)]
++        )
++        self.token_router = FP32TokenRouter(
++            config.hidden_size,
++            self.num_specialists,
++            init_std=float(router_init_std),
++        )
++        self.router_reads_shared = bool(router_reads_shared)
++        self.specialist_top_k = int(specialist_top_k)
++        self.specialist_top_k_tau = float(specialist_top_k_tau)
++        self.specialist_gate_mode = str(specialist_gate_mode)
++        self.specialist_conditioning = str(specialist_conditioning)
++        if self.specialist_conditioning not in {"none", "input_prev", "shared_prev"}:
++            raise ValueError(
++                "specialist_conditioning must be one of "
++                "('none', 'input_prev', 'shared_prev'), got "
++                f"{self.specialist_conditioning!r}"
++            )
++        if self.specialist_conditioning == "none":
++            self.specialist_condition_beta = None
++        else:
++            self.specialist_condition_beta = nn.Parameter(
++                torch.zeros(self.num_specialists, config.hidden_size)
++            )
++
++    def forward(
++        self,
++        target_hidden: torch.Tensor | None = None,
++        hidden_states: torch.Tensor | None = None,
++        attention_mask: torch.Tensor | None = None,
++        position_ids: torch.LongTensor | None = None,
++        past_key_value: Cache | None = None,
++        output_attentions: bool | None = False,
++        use_cache: bool | None = False,
++        cache_position: torch.LongTensor | None = None,
++        position_embeddings: tuple[torch.Tensor, torch.Tensor] | None = None,
++        **kwargs: Unpack[FlashAttentionKwargs],
++    ) -> torch.Tensor:
++        assert hidden_states is not None
++        residual = hidden_states
++        hidden_states = self.input_layernorm(hidden_states)
++        hidden_states, output_kernel = self.attention_conv.prepare(hidden_states)
++        hidden_states = self.self_attn(
++            hidden_states=hidden_states,
++            target_hidden=target_hidden,
++            attention_mask=attention_mask,
++            position_ids=position_ids,
++            past_key_values=past_key_value,
++            output_attentions=output_attentions,
++            use_cache=use_cache,
++            cache_position=cache_position,
++            position_embeddings=position_embeddings,
++            **kwargs,
++        )[0]
++        hidden_states = self.attention_conv.finish(hidden_states, output_kernel)
++        hidden_states = residual + hidden_states
++
++        residual = hidden_states
++        hidden_states = self.post_attention_layernorm(hidden_states)
++        hidden_states, output_kernel = self.mlp_conv.prepare(hidden_states)
++        hidden_states = self._exd_mix(hidden_states)
++        hidden_states = self.mlp_conv.finish(hidden_states, output_kernel)
++        return residual + hidden_states
++
++    def _exd_mix(self, hidden_states: torch.Tensor) -> torch.Tensor:
++        parent = getattr(self, "_exd_parent", None)
++        dispatch_mask = None if parent is None else getattr(parent, "_exd_dispatch_mask", None)
++        if dispatch_mask is None:
++            dispatch_mask = torch.ones(
++                hidden_states.shape[:2], dtype=torch.bool, device=hidden_states.device
++            )
++        else:
++            dispatch_mask = dispatch_mask != 0
++            if dispatch_mask.shape != hidden_states.shape[:2]:
++                raise ValueError(
++                    "aligned_loss_mask must match hidden_states[:2], got "
++                    f"{tuple(dispatch_mask.shape)} versus {tuple(hidden_states.shape[:2])}"
++                )
++        mode = "hard_ste" if self.training else "hard_eval"
++        mix_kwargs = {}
++        if self.specialist_conditioning != "none":
++            mix_kwargs["condition_beta"] = self.specialist_condition_beta
++            mix_kwargs["specialist_conditioning"] = self.specialist_conditioning
++            mix_kwargs["block_size"] = int(self.mlp_conv.block_size)
++            mix_kwargs["rms_norm_eps"] = float(
++                self.post_attention_layernorm.variance_epsilon
++            )
++        routed = shared_specialist_reference(
++            hidden_states,
++            dispatch_mask,
++            self.shared_expert,
++            self.token_router,
++            self.specialists,
++            mode,
++            router_reads_shared=self.router_reads_shared,
++            gate_mode=self.specialist_gate_mode,
++            specialist_top_k=self.specialist_top_k,
++            specialist_top_k_tau=self.specialist_top_k_tau,
++            **mix_kwargs,
++        )
++        if parent is not None and hasattr(parent, "push_router_sums"):
++            parent.push_router_sums(routed.local_sums)
++        return routed.expert_branch
+--- a/src/speculators/train/checkpointer.py
++++ b/src/speculators/train/checkpointer.py
+@@ -268,6 +268,12 @@
+             return x.to(dtype)
+         return x
+ 
++    if isinstance(sd, dict):
++        return {
++            k: (v if (isinstance(v, torch.Tensor) and "token_router" in str(k))
++                else pytree.tree_map(convert_fn, v))
++            for k, v in sd.items()
++        }
+     return pytree.tree_map(convert_fn, sd)
+ 
+ 
+--- a/src/speculators/train/config/schema.py
++++ b/src/speculators/train/config/schema.py
+@@ -352,6 +352,16 @@
+         default="match_rms_adamw",
+         description="Muon LR adjustment. 'match_rms_adamw' matches AdamW's update RMS.",
+     )
++    router_lr_multiplier: float = Field(
++        default=5.0,
++        description="LR multiplier for parameters whose name contains 'token_router'. "
++        "Inert when the model has no such parameter.",
++    )
++    specialist_lr_multiplier: float = Field(
++        default=1.0,
++        description="LR multiplier for the Arbora expert parameters (name contains '.specialists.'); "
++        "1.0 keeps them in the base group.",
++    )
+ 
+ 
+ class SchedulerArgs(_Group):
+@@ -484,6 +494,42 @@
+         ge=0.0,
+         description="DFlash2: weight of the candidate-selector K-way CE term.",
+     )
++    selector_objective: Literal["ce", "tree"] = Field(
++        default="ce",
++        description="DFlash2: selector objective. 'ce' = teacher-forced K-way CE; 'tree' = tree loss over the "
++        "selector-scored serving tree plus --selector-tree-ce-weight x the CE.",
++    )
++    selector_tree_nodes: int = Field(
++        default=16,
++        ge=2,
++        description="DFlash2 tree loss: nodes of the serving tree (N - 1 drafted prefixes).",
++    )
++    selector_tree_temperature: float = Field(
++        default=1.0,
++        gt=0.0,
++        description="DFlash2 tree loss: temperature T in -log sigmoid((S_k - tau_k) / T).",
++    )
++    selector_tree_ce_weight: float = Field(
++        default=0.1,
++        ge=0.0,
++        description="DFlash2 tree loss: weight of the K-way CE added to the tree loss.",
++    )
++    selector_tree_tau: Literal["best_outside", "per_prefix"] = Field(
++        default="per_prefix",
++        description="DFlash2 tree loss: 'best_outside' = every target prefix is compared with the best prefix outside "
++        "the tree; 'per_prefix' = target prefix x_1..x_k is compared with the (N - k)-th best prefix that leaves the "
++        "target path at depth <= k (the score it has to beat to be in the tree).",
++    )
++    train_selector_only: bool = Field(
++        default=False,
++        description="DFlash2: train only the candidate selector (codebooks and hidden projection); the rest of the "
++        "draft is frozen, so its unary top-k candidates do not change. Also logs the tree metrics.",
++    )
++    balance_weight: float = Field(
++        default=0.001,
++        ge=0.0,
++        description="dflash2_exd (Arbora experts): weight of the token_router load-balance loss (inert for DFlash2).",
++    )
+ 
+ 
+ class DSparkArgs(_Group):
+--- a/src/speculators/train/distributed.py
++++ b/src/speculators/train/distributed.py
+@@ -208,9 +208,19 @@
+         reduce_dtype=torch.float32,
+     )
+ 
++    def _router_params(module):
++        found = {p for n, p in module.named_parameters() if "token_router" in n}
++        return found or None
++
+     for layer in model.layers:  # type: ignore[union-attr]
+-        fully_shard(layer, mp_policy=mp_policy)
++        fully_shard(layer, mp_policy=mp_policy, ignored_params=_router_params(layer))
++
++    fully_shard(model, mp_policy=mp_policy, ignored_params=_router_params(model))
+ 
+-    fully_shard(model, mp_policy=mp_policy)
++    routers = _router_params(model)
++    if routers:
++        dev = next(p.device for p in model.parameters() if p not in routers)
++        for p in routers:
++            p.data = p.data.to(dev)
+ 
+     return model
+--- a/src/speculators/train/optimizers.py
++++ b/src/speculators/train/optimizers.py
+@@ -23,12 +23,60 @@
+ # Names of parameters that are 2D but should still be optimized with AdamW rather than
+ # Muon, following the convention from Keller Jordan's Muon (embeddings and the output
+ # head and embedding-like codebooks are excluded from the orthogonalized update).
+-_ADAMW_NAME_HINTS = ("embed_tokens", "lm_head", "codebook")
++_ADAMW_NAME_HINTS = ("embed_tokens", "lm_head", "codebook", "token_router")
+ 
+ # Muon only orthogonalizes 2D weight matrices.
+ _MATRIX_NDIM = 2
+ 
+ 
++
++def _router_lr_multiplier(config) -> float:
++    return float(getattr(config, "router_lr_multiplier", 5.0))
++
++
++def _adamw_from_named(named_params, config):
++    router_params = [(n, p) for n, p in named_params if "token_router" in n]
++    if not router_params:
++        return torch.optim.AdamW(
++            named_params,
++            lr=config.lr,
++            weight_decay=config.weight_decay,
++        )
++    spec_mult = float(getattr(config, "specialist_lr_multiplier", 1.0))
++    specialist_params = [(n, p) for n, p in named_params if "token_router" not in n and ".specialists." in n]
++    other_params = [(n, p) for n, p in named_params if "token_router" not in n and (spec_mult == 1.0 or ".specialists." not in n)]
++    groups = []
++    if other_params:
++        groups.append({"params": other_params, "lr": config.lr})
++    if spec_mult != 1.0 and specialist_params:
++        groups.append({"params": specialist_params, "lr": config.lr * spec_mult})
++    logger.info("AdamW groups (n_params, lr): base %d @ %g, experts %d @ %g, token_router %d @ %g",
++                len(other_params), config.lr, len(specialist_params) if spec_mult != 1.0 else 0, config.lr * spec_mult,
++                len(router_params), config.lr * _router_lr_multiplier(config))
++    groups.append(
++        {
++            "params": router_params,
++            "lr": config.lr * _router_lr_multiplier(config),
++        }
++    )
++    return torch.optim.AdamW(groups, weight_decay=config.weight_decay)
++
++
++def _adamw_with_optional_router_group(model: Module, config) -> list[torch.optim.Optimizer]:
++    named = list(model.named_parameters())
++    if (getattr(config, "train_call_kwargs", None) or {}).get("train_selector_only"):
++        return [_adamw_from_named([(n, p) for n, p in named if p.requires_grad], config)]
++    if not any("token_router" in name for name, _param in named):
++        return [
++            torch.optim.AdamW(
++                model.named_parameters(),
++                lr=config.lr,
++                weight_decay=config.weight_decay,
++            )
++        ]
++    return [_adamw_from_named(named, config)]
++
++
+ def split_named_params_for_muon(
+     model: Module,
+ ) -> tuple[list[tuple[str, Tensor]], list[tuple[str, Tensor]]]:
+@@ -68,13 +116,7 @@
+         "adamw" returns a single optimizer; "muon" returns ``[Muon, AdamW]``.
+     """
+     if config.optimizer == "adamw":
+-        return [
+-            torch.optim.AdamW(
+-                model.named_parameters(),
+-                lr=config.lr,
+-                weight_decay=config.weight_decay,
+-            )
+-        ]
++        return _adamw_with_optional_router_group(model, config)
+ 
+     if config.optimizer == "muon":
+         muon_params, adamw_params = split_named_params_for_muon(model)
+@@ -97,13 +139,7 @@
+                 )
+             )
+         if adamw_params:
+-            optimizers.append(
+-                torch.optim.AdamW(
+-                    adamw_params,
+-                    lr=config.lr,
+-                    weight_decay=config.weight_decay,
+-                )
+-            )
++            optimizers.append(_adamw_from_named(adamw_params, config))
+         if not optimizers:
+             raise ValueError("No trainable parameters found to optimize.")
+         return optimizers
+--- a/src/speculators/train/trainer.py
++++ b/src/speculators/train/trainer.py
+@@ -123,6 +123,8 @@
+     log_freq: int = 1
+     fsdp_shard: bool = False
+     max_steps: int | None = None
++    router_lr_multiplier: float = 5.0
++    specialist_lr_multiplier: float = 1.0
+ 
+ 
+ def _resolve_scheduler_steps(
+@@ -163,6 +165,28 @@
+     return scheduler_warmup_steps, scheduler_total_steps
+ 
+ 
++
++def _clip_with_replicated_router(model, max_norm: float, is_distributed: bool) -> None:
++    named = list(model.named_parameters())
++    router = [p for n, p in named if "token_router" in n]
++    if not router:
++        torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm)
++        return
++    others = [p for n, p in named if "token_router" not in n]
++    for p in router:
++        if p.grad is None:
++            p.grad = torch.zeros_like(p)
++        if is_distributed:
++            dist.all_reduce(p.grad, op=dist.ReduceOp.AVG)
++    norm_o = torch.nn.utils.get_total_norm([p.grad for p in others if p.grad is not None], 2.0)
++    if hasattr(norm_o, "full_tensor"):
++        norm_o = norm_o.full_tensor()
++    norm_r = torch.nn.utils.get_total_norm([p.grad for p in router], 2.0)
++    total = torch.sqrt(norm_o.float() ** 2 + norm_r.float().to(norm_o.device) ** 2)
++    torch.nn.utils.clip_grads_with_norm_(others, max_norm, total)
++    torch.nn.utils.clip_grads_with_norm_(router, max_norm, total.to(router[0].grad.device))
++
++
+ class Trainer:
+     def __init__(
+         self,
+@@ -278,6 +302,16 @@
+                 )
+ 
+     def setup_model(self):
++        if (self.config.train_call_kwargs or {}).get("train_selector_only"):
++            for name, param in self.model.named_parameters():
++                param.requires_grad_(name.startswith("candidate_selector."))
++            trainable = [p for p in self.model.parameters() if p.requires_grad]
++            if not trainable:
++                raise ValueError("--train-selector-only: the model has no candidate_selector")
++            root_logger.info(
++                f"train_selector_only: {len(trainable)} trainable tensors, "
++                f"{sum(p.numel() for p in trainable)} parameters"
++            )
+         # Verify model is compatible with training infrastructure
+         SpeculatorModel.verify_training_compatible(self.model)
+ 
+@@ -467,7 +501,7 @@
+             timer.mark("fwd")
+             self._optimizers_zero_grad()
+             loss.backward()
+-            torch.nn.utils.clip_grad_norm_(self.model.parameters(), 1.0)
++            _clip_with_replicated_router(self.model, 1.0, self.is_distributed)
+ 
+             timer.mark("bwd")
+             self._optimizers_step()

@@ -1,0 +1,4406 @@
+--- a/sglang/_version.py
++++ b/sglang/_version.py
+@@ -18,7 +18,7 @@
+ commit_id: str | None
+ __commit_id__: str | None
+ 
+-__version__ = version = '0.5.23'
+-__version_tuple__ = version_tuple = (0, 5, 23)
++__version__ = version = '0.5.6.post3.dev9913+gf58665451'
++__version_tuple__ = version_tuple = (0, 5, 6, 'post3', 'dev9913', 'gf58665451')
+ 
+ __commit_id__ = commit_id = 'gf58665451'
+--- a/sglang/srt/layers/attention/flashattention_backend.py
++++ b/sglang/srt/layers/attention/flashattention_backend.py
+@@ -205,7 +205,7 @@
+             and model_runner.token_to_kv_pool.swa_layer_nums > 0
+         )
+ 
+-        self.topk = get_spec().speculative_eagle_topk or 0
++        self.topk = 2 if (__import__("os").environ.get("ARBORA_D2_TREE") == "1" and not model_runner.is_draft_worker) else (get_spec().speculative_eagle_topk or 0)
+         self.speculative_num_steps = speculative_num_steps
+         self.speculative_num_draft_tokens = get_spec().speculative_num_draft_tokens
+         if (
+--- a/sglang/srt/layers/attention/hybrid_linear_attn_backend.py
++++ b/sglang/srt/layers/attention/hybrid_linear_attn_backend.py
+@@ -60,7 +60,7 @@
+         super().__init__()
+         self.pad_slot_id = PAD_SLOT_ID
+         self.device = model_runner.device
+-        self.topk = get_spec().speculative_eagle_topk or 0
++        self.topk = 2 if __import__("os").environ.get("ARBORA_D2_TREE") == "1" else (get_spec().speculative_eagle_topk or 0)
+         self.is_draft_worker = model_runner.is_draft_worker
+         self.req_to_token_pool: HybridReqToTokenPool = model_runner.req_to_token_pool
+         self.token_to_kv_pool = model_runner.token_to_kv_pool
+--- a/sglang/srt/mem_cache/memory_pool.py
++++ b/sglang/srt/mem_cache/memory_pool.py
+@@ -130,6 +130,7 @@
+         and not is_cpu
+         and not is_kda
+         and (speculative_eagle_topk is None or speculative_eagle_topk <= 1)
++        and not __import__("os").environ.get("ARBORA_D2_TREE") == "1"
+     )
+ 
+ 
+@@ -5094,3 +5095,6 @@
+         # Use start_layer to handle pipeline parallelism where layer 0
+         # may not be present in this stage's buffer.
+         return self.main_pool.get_value_buffer(self.main_pool.start_layer).shape[-1]
++
++from sglang.srt.models import dflash2_multi_drafter as _d2m
++_d2m.install_pool(globals())
+--- a/sglang/srt/model_executor/model_runner_components/cuda_graph_setup.py
++++ b/sglang/srt/model_executor/model_runner_components/cuda_graph_setup.py
+@@ -581,3 +581,6 @@
+         memory_usage_gb=memory_usage_gb,
+         capture_time=capture_time,
+     )
++
++from sglang.srt.models import dflash2_multi_drafter as _d2m
++_d2m.install_graph(globals())
+--- a/sglang/srt/model_executor/runner/decode_cuda_graph_runner.py
++++ b/sglang/srt/model_executor/runner/decode_cuda_graph_runner.py
+@@ -1599,3 +1599,6 @@
+             spec_info.capture_hidden_mode = CaptureHiddenMode.NULL
+ 
+         return spec_info
++
++from sglang.srt.models import dflash2_multi_drafter as _d2m
++_d2m.install_graph(globals())
+--- a/sglang/srt/model_executor/runner/eager_runner.py
++++ b/sglang/srt/model_executor/runner/eager_runner.py
+@@ -462,3 +462,6 @@
+                 forward_batch,
+                 **kwargs,
+             )
++
++from sglang.srt.models import dflash2_multi_drafter as _d2m
++_d2m.install_graph(globals())
+--- a/sglang/srt/models/dflash.py
++++ b/sglang/srt/models/dflash.py
+@@ -1143,9 +1143,531 @@
+     """Alias for checkpoints declaring architectures=["MuseGlimmerAssistantModel"]."""
+ 
+ 
++from typing import NamedTuple, Sequence
++
++
++class ExDMLPOutput(NamedTuple):
++
++    hidden_states: torch.Tensor
++    route_ids: torch.Tensor
++    second_ids: torch.Tensor
++    top2_weights: torch.Tensor
++
++
++class FP32TokenRouter(nn.Linear):
++
++    def __init__(self, hidden_size: int, num_experts: int, init_std: float = 0.02):
++        if hidden_size <= 0:
++            raise ValueError(f"hidden_size must be positive, got {hidden_size}")
++        if num_experts <= 0:
++            raise ValueError(f"num_experts must be positive, got {num_experts}")
++        if init_std <= 0:
++            raise ValueError(f"init_std must be positive, got {init_std}")
++        super().__init__(hidden_size, num_experts, bias=True, dtype=torch.float32)
++        nn.init.normal_(self.weight, mean=0.0, std=init_std)
++        nn.init.zeros_(self.bias)
++
++    def _apply(self, fn):
++        super()._apply(fn)
++        self.weight.data = self.weight.data.float()
++        if self.weight.grad is not None:
++            self.weight.grad.data = self.weight.grad.data.float()
++        if self.bias is not None:
++            self.bias.data = self.bias.data.float()
++            if self.bias.grad is not None:
++                self.bias.grad.data = self.bias.grad.data.float()
++        return self
++
++    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
++        if hidden_states.shape[-1] != self.in_features:
++            raise ValueError(
++                f"router expected hidden size {self.in_features}, got {hidden_states.shape[-1]}"
++            )
++        weight = self.weight.float()
++        bias = None if self.bias is None else self.bias.float()
++        return F.linear(hidden_states.float(), weight, bias)
++
++
++def deterministic_min_tie_argmax(probabilities: torch.Tensor) -> torch.Tensor:
++
++    if probabilities.ndim != 2:
++        raise ValueError(f"probabilities must have shape [N, E], got {probabilities.shape}")
++    if probabilities.shape[-1] == 0:
++        raise ValueError("probabilities must contain at least one expert")
++    max_values = probabilities.max(dim=-1, keepdim=True).values
++    expert_ids = torch.arange(probabilities.shape[-1], device=probabilities.device)
++    candidates = torch.where(
++        probabilities == max_values,
++        expert_ids.unsqueeze(0),
++        torch.full_like(expert_ids.unsqueeze(0), probabilities.shape[-1]),
++    )
++    return candidates.min(dim=-1).values
++
++
++def confidence_gate(
++    probabilities: torch.Tensor,
++    route_ids: torch.Tensor,
++) -> torch.Tensor:
++
++    num_specialists = probabilities.shape[-1]
++    if num_specialists < 2:
++        raise ValueError("confidence gate requires at least two specialists")
++    chance = 1.0 / float(num_specialists)
++    top = probabilities.gather(1, route_ids.unsqueeze(-1))
++    return ((top - chance) / (1.0 - chance)).clamp(min=0.0, max=1.0)
++
++
++def _rms_no_gain(hidden: torch.Tensor, rms_norm_eps: float) -> torch.Tensor:
++    scale = torch.rsqrt(
++        hidden.float().square().mean(dim=-1, keepdim=True) + float(rms_norm_eps)
++    )
++    return hidden * scale.to(dtype=hidden.dtype)
++
++
++def _block_predecessor_rms(
++    source_flat: torch.Tensor,
++    block_size: int,
++    rms_norm_eps: float,
++) -> torch.Tensor:
++    tokens, width = source_flat.shape
++    blocks = source_flat.view(tokens // block_size, block_size, width)
++    prev = torch.cat(
++        (blocks.new_zeros(blocks.shape[0], 1, width), blocks[:, :-1, :]),
++        dim=1,
++    )
++    return _rms_no_gain(prev.reshape(tokens, width), rms_norm_eps)
++
++
++def exd_mlp_forward(
++    hidden_states: torch.Tensor,
++    shared: nn.Module,
++    router: nn.Module,
++    specialists: Sequence[nn.Module],
++    *,
++    router_reads_shared: bool = False,
++    gate_mode: str = "confidence",
++    specialist_top_k: int = 2,
++    specialist_top_k_tau: float = 0.9,
++    condition_beta=None,
++    specialist_conditioning: str = "none",
++    block_size=None,
++    rms_norm_eps=None,
++) -> ExDMLPOutput:
++    if len(specialists) < 2:
++        raise ValueError("at least two specialists are required")
++    if specialist_conditioning not in {"none", "input_prev", "shared_prev"}:
++        raise ValueError(
++            f"unsupported specialist_conditioning: {specialist_conditioning!r}"
++        )
++    leading = hidden_states.shape[:-1]
++    width = hidden_states.shape[-1]
++    hidden_valid = hidden_states.reshape(-1, width)
++    valid_count = hidden_valid.shape[0]
++
++    shared_valid = shared(hidden_valid)
++    router_feature = shared_valid if router_reads_shared else hidden_valid
++    logits = router(router_feature).float()
++    logits = logits - logits.mean(dim=-1, keepdim=True)
++    probabilities = torch.softmax(logits, dim=-1)
++    route_ids = deterministic_min_tie_argmax(probabilities)
++    gate = confidence_gate(probabilities, route_ids)
++    if gate_mode == "softmax":
++        gate = probabilities.gather(1, route_ids.unsqueeze(-1))
++
++    prepared_feature = None
++    if specialist_conditioning != "none":
++        if condition_beta is None:
++            raise ValueError(
++                "condition_beta is required when specialist_conditioning "
++                f"is {specialist_conditioning!r}"
++            )
++        if block_size is None or int(block_size) <= 0:
++            raise ValueError(
++                "block_size must be a positive int when specialist_conditioning "
++                f"is {specialist_conditioning!r}"
++            )
++        resolved_block_size = int(block_size)
++        seq = (
++            hidden_states.shape[-2]
++            if hidden_states.ndim >= 2
++            else hidden_valid.shape[0]
++        )
++        if seq % resolved_block_size != 0:
++            raise ValueError(
++                f"sequence length {seq} must be a multiple of block_size "
++                f"{resolved_block_size} when specialist_conditioning="
++                f"{specialist_conditioning!r}"
++            )
++        if hidden_valid.shape[0] % resolved_block_size != 0:
++            raise ValueError(
++                f"flattened token count {hidden_valid.shape[0]} must be a "
++                f"multiple of block_size {resolved_block_size} when "
++                f"specialist_conditioning={specialist_conditioning!r}"
++            )
++        if rms_norm_eps is None:
++            raise ValueError(
++                "rms_norm_eps is required when specialist_conditioning "
++                f"is {specialist_conditioning!r}"
++            )
++        expected_beta = (len(specialists), width)
++        if tuple(condition_beta.shape) != expected_beta:
++            raise ValueError(
++                f"condition_beta must have shape {expected_beta}, "
++                f"got {tuple(condition_beta.shape)}"
++            )
++        if specialist_conditioning == "input_prev":
++            source_flat = hidden_valid
++        else:
++            source_flat = shared_valid
++        prepared_feature = _block_predecessor_rms(
++            source_flat, resolved_block_size, float(rms_norm_eps)
++        )
++    elif condition_beta is not None:
++        raise ValueError(
++            "condition_beta requires specialist_conditioning != 'none'"
++        )
++
++    if prepared_feature is None:
++        stacked = torch.stack(
++            [expert(hidden_valid) for expert in specialists], dim=1
++        )
++    else:
++        stacked = torch.stack(
++            [
++                expert(hidden_valid + condition_beta[expert_id] * prepared_feature)
++                for expert_id, expert in enumerate(specialists)
++            ],
++            dim=1,
++        )
++    stacked_width = stacked.shape[-1]
++    selected = stacked.gather(
++        1, route_ids.view(-1, 1, 1).expand(-1, 1, stacked_width)
++    ).squeeze(1)
++    if int(specialist_top_k) < 2:
++        correction = (gate.to(selected.dtype) * selected).to(shared_valid.dtype)
++        second_ids = route_ids
++        ones = torch.ones(valid_count, device=hidden_valid.device, dtype=torch.float32)
++        top2_weights = torch.stack([ones, torch.zeros_like(ones)], dim=-1)
++    else:
++        top2_idx = torch.topk(probabilities, k=2, dim=-1).indices
++        k1 = route_ids
++        k2 = torch.where(top2_idx[:, 0] != k1, top2_idx[:, 0], top2_idx[:, 1])
++        p1 = probabilities.gather(1, k1.unsqueeze(-1)).squeeze(-1)
++        p2 = probabilities.gather(1, k2.unsqueeze(-1)).squeeze(-1)
++        pair = p1 + p2
++        w1 = p1 / pair
++        w2 = p2 / pair
++        need2 = p1 <= float(specialist_top_k_tau)
++        w1 = torch.where(need2, w1, torch.ones_like(w1))
++        w2 = torch.where(need2, w2, torch.zeros_like(w2))
++        selected2 = stacked.gather(
++            1, k2.view(-1, 1, 1).expand(-1, 1, stacked_width)
++        ).squeeze(1)
++        correction = (
++            w1.unsqueeze(-1).to(shared_valid.dtype) * selected
++            + w2.unsqueeze(-1).to(shared_valid.dtype) * selected2
++        )
++        second_ids = k2
++        top2_weights = torch.stack([w1, w2], dim=-1).to(torch.float32)
++
++    output_valid = shared_valid + correction
++    return ExDMLPOutput(
++        hidden_states=output_valid.view(*leading, width),
++        route_ids=route_ids,
++        second_ids=second_ids,
++        top2_weights=top2_weights,
++    )
++
++
++class DFlash2ExDDecoderLayer(DFlashDecoderLayer):
++
++    def __init__(
++        self,
++        config,
++        layer_id: int,
++        attention_conv: Optional[DFlashGroupedConv] = None,
++        mlp_conv: Optional[DFlashGroupedConv] = None,
++        quant_config=None,
++        prefix: str = "",
++    ) -> None:
++        super().__init__(
++            config=config,
++            layer_id=layer_id,
++            attention_conv=attention_conv,
++            mlp_conv=mlp_conv,
++            quant_config=quant_config,
++            prefix=prefix,
++        )
++        self.shared_expert = self.mlp
++        del self.mlp
++        self.num_specialists = int(getattr(config, "num_specialists", 4) or 4)
++        self.specialists = nn.ModuleList(
++            [
++                DFlashMLP(
++                    config=config,
++                    quant_config=quant_config,
++                    prefix=(
++                        f"{prefix}.specialists.{i}" if prefix else f"specialists.{i}"
++                    ),
++                )
++                for i in range(self.num_specialists)
++            ]
++        )
++        self.token_router = FP32TokenRouter(
++            int(config.hidden_size),
++            self.num_specialists,
++            init_std=float(getattr(config, "router_init_std", 0.0015625)),
++        )
++        self.router_reads_shared = bool(getattr(config, "router_reads_shared", False))
++        self.specialist_top_k = int(getattr(config, "specialist_top_k", 2))
++        self.specialist_top_k_tau = float(getattr(config, "specialist_top_k_tau", 0.9))
++        self.specialist_gate_mode = str(
++            getattr(config, "specialist_gate_mode", "confidence")
++        )
++        self.specialist_conditioning = str(
++            getattr(config, "specialist_conditioning", "none") or "none"
++        )
++        if self.specialist_conditioning not in {"none", "input_prev", "shared_prev"}:
++            raise ValueError(
++                "specialist_conditioning must be one of "
++                "('none', 'input_prev', 'shared_prev'), got "
++                f"{self.specialist_conditioning!r}"
++            )
++        if self.specialist_conditioning == "none":
++            self.specialist_condition_beta = None
++        else:
++            self.specialist_condition_beta = nn.Parameter(
++                torch.zeros(self.num_specialists, int(config.hidden_size))
++            )
++
++    def forward(
++        self,
++        positions: torch.Tensor,
++        hidden_states: torch.Tensor,
++        forward_batch: ForwardBatch,
++        residual: Optional[torch.Tensor],
++    ) -> Tuple[torch.Tensor, torch.Tensor]:
++        if hidden_states.numel() == 0:
++            if residual is None:
++                residual = hidden_states
++            return hidden_states, residual
++
++        if residual is None:
++            residual = hidden_states
++            hidden_states = self.input_layernorm(hidden_states)
++        else:
++            hidden_states, residual = self.input_layernorm(hidden_states, residual)
++
++        attention_kernel = None
++        if self.attention_conv is not None:
++            hidden_states, attention_kernel = self.attention_conv.prepare(hidden_states)
++
++        attn_out = self.self_attn(
++            positions=positions,
++            hidden_states=hidden_states,
++            forward_batch=forward_batch,
++        )
++        if attention_kernel is not None:
++            attn_out = self.attention_conv.finish(attn_out, attention_kernel)
++
++        hidden_states, residual = self.post_attention_layernorm(attn_out, residual)
++
++        mlp_kernel = None
++        if self.mlp_conv is not None:
++            hidden_states, mlp_kernel = self.mlp_conv.prepare(hidden_states)
++        mix_kwargs = {}
++        if self.specialist_conditioning != "none":
++            mix_kwargs["condition_beta"] = self.specialist_condition_beta
++            mix_kwargs["specialist_conditioning"] = self.specialist_conditioning
++            mix_kwargs["block_size"] = int(self.mlp_conv.block_size)
++            mix_kwargs["rms_norm_eps"] = float(
++                self.post_attention_layernorm.variance_epsilon
++            )
++        hidden_states = exd_mlp_forward(
++            hidden_states,
++            self.shared_expert,
++            self.token_router,
++            self.specialists,
++            router_reads_shared=self.router_reads_shared,
++            gate_mode=self.specialist_gate_mode,
++            specialist_top_k=self.specialist_top_k,
++            specialist_top_k_tau=self.specialist_top_k_tau,
++            **mix_kwargs,
++        ).hidden_states
++        if mlp_kernel is not None:
++            hidden_states = self.mlp_conv.finish(hidden_states, mlp_kernel)
++        return hidden_states, residual
++
++
++class DFlash2ExDDraftModel(DFlash2DraftModel):
++
++    decoder_layer_cls = DFlash2ExDDecoderLayer
++
++    def load_weights(self, weights: Iterable[Tuple[str, torch.Tensor]]) -> None:
++        stacked_params_mapping = [
++            ("qkv_proj", "q_proj", "q"),
++            ("qkv_proj", "k_proj", "k"),
++            ("qkv_proj", "v_proj", "v"),
++            ("gate_up_proj", "gate_proj", 0),
++            ("gate_up_proj", "up_proj", 1),
++        ]
++        params_dict = dict(self.named_parameters())
++        loaded: set = set()
++        _VENDOR_ENCODER_ALIASES = {
++            "encoder.fc.weight": "fc.weight",
++            "encoder.output_norm_enc.weight": "hidden_norm.weight",
++        }
++
++        def resolve_param_name(name: str) -> Optional[str]:
++            if name in params_dict:
++                return name
++            if name.startswith("model."):
++                stripped_name = name[len("model.") :]
++                if stripped_name in params_dict:
++                    return stripped_name
++            else:
++                prefixed_name = f"model.{name}"
++                if prefixed_name in params_dict:
++                    return prefixed_name
++            aliased_name = _VENDOR_ENCODER_ALIASES.get(name)
++            if aliased_name is not None and aliased_name in params_dict:
++                return aliased_name
++            return None
++
++        def skippable_nonparam(name: str) -> bool:
++            if "t2d" in name or "d2t" in name:
++                return True
++            if "embed_tokens" in name or "lm_head" in name:
++                return True
++            return False
++
++        for name, loaded_weight in weights:
++            orig_name = name
++            stacked_hit = False
++            for param_name, weight_name, shard_id in stacked_params_mapping:
++                if f".{weight_name}." not in name:
++                    continue
++                stacked_hit = True
++                mapped_name = name.replace(weight_name, param_name)
++                resolved_name = resolve_param_name(mapped_name)
++                if resolved_name is None:
++                    raise ValueError(
++                        f"ExD DFlash2 checkpoint has unknown key {orig_name!r} "
++                        f"(resolved {mapped_name!r}); stock SGLang would drop it silently"
++                    )
++                param = params_dict[resolved_name]
++                weight_loader = getattr(param, "weight_loader", default_weight_loader)
++                weight_loader(param, loaded_weight, shard_id)
++                loaded.add(resolved_name)
++                break
++            if stacked_hit:
++                continue
++
++            resolved_name = resolve_param_name(name)
++            if resolved_name is None:
++                if skippable_nonparam(orig_name):
++                    continue
++                raise ValueError(
++                    f"ExD DFlash2 checkpoint has unknown key {orig_name!r} "
++                    f"(resolved {name!r}); stock SGLang would drop it silently"
++                )
++            param = params_dict[resolved_name]
++            if resolved_name.endswith("fc.weight"):
++                if self.is_nemotron_35_draft:
++                    expected_shape = (
++                        int(self.config.hidden_size),
++                        int(self.num_context_features * self.config.hidden_size),
++                    )
++                    loaded_shape = _logical_linear_weight_shape(
++                        param,
++                        loaded_weight,
++                        output_features=expected_shape[0],
++                    )
++                    shape_matches = loaded_shape == expected_shape or (
++                        getattr(param, "pack_factor", None) is None
++                        and tuple(loaded_weight.shape) == tuple(param.shape)
++                    )
++                else:
++                    expected_shape = tuple(param.shape)
++                    loaded_shape = tuple(loaded_weight.shape)
++                    shape_matches = loaded_shape == expected_shape
++                if not shape_matches:
++                    raise ValueError(
++                        "DFLASH fc.weight shape mismatch. This usually means the draft checkpoint's "
++                        "number of context features (K) does not match this config. "
++                        f"Expected fc.weight.shape={expected_shape} "
++                        f"(num_context_features={self.num_context_features}, hidden_size={int(self.config.hidden_size)}), "
++                        f"but got {loaded_shape} for weight '{name}'."
++                    )
++            weight_loader = getattr(param, "weight_loader", default_weight_loader)
++            weight_loader(param, loaded_weight)
++            loaded.add(resolved_name)
++
++        optional = {
++            n
++            for n in params_dict
++            if n == "embed_tokens.weight" or n.endswith(".embed_tokens.weight")
++        }
++        missing = set(params_dict) - loaded - optional
++        if missing:
++            raise ValueError(
++                "ExD DFlash2 checkpoint did not load parameters "
++                f"{sorted(missing)}; those would stay at init and silently change serving AL"
++            )
++
++        for layer in self.layers:
++            router = getattr(layer, "token_router", None)
++            if router is not None:
++                router.weight.data = router.weight.data.float()
++                if router.bias is not None:
++                    router.bias.data = router.bias.data.float()
++
++
+ EntryClass = [
+     DFlashDraftModel,
+     DFlashLagunaForCausalLM,
+     MuseGlimmerAssistantModel,
+     DFlash2DraftModel,
++    DFlash2ExDDraftModel,
+ ]
++
++from sglang.srt.models import dflash2_exd_fast as _d2_fast
++_d2_fast.install(globals())
++
++
++import copy as _d2_sw_copy
++
++_d2_sw_mlp_cls = DFlashMLP
++_d2_sw_exd_layer_init = DFlash2ExDDecoderLayer.__init__
++
++
++def _d2_sw_layer_init(self, config, *args, **kwargs):
++    width = int(getattr(config, "specialist_intermediate_size", 0) or 0)
++    if width <= 0 or width == int(config.intermediate_size):
++        return _d2_sw_exd_layer_init(self, config, *args, **kwargs)
++    narrow = _d2_sw_copy.copy(config)
++    narrow.intermediate_size = width
++
++    def build_mlp(config, quant_config=None, prefix=""):
++        if prefix.startswith("specialists.") or ".specialists." in prefix:
++            config = narrow
++        return _d2_sw_mlp_cls(config=config, quant_config=quant_config, prefix=prefix)
++
++    module = globals()
++    module["DFlashMLP"] = build_mlp
++    try:
++        _d2_sw_exd_layer_init(self, config, *args, **kwargs)
++    finally:
++        module["DFlashMLP"] = _d2_sw_mlp_cls
++    assert int(self.shared_expert.down_proj.input_size) == int(config.intermediate_size)
++    for expert in self.specialists:
++        assert int(expert.down_proj.input_size) == width, "expert width not applied"
++
++
++DFlash2ExDDecoderLayer.__init__ = _d2_sw_layer_init
++
++from sglang.srt.models import dflash2_multi_drafter as _d2m
++_d2m.install_model(globals())
++
++from sglang.srt.models import dflash2_multi_fast as _d2mf
++_d2mf.install_model(globals())
+--- a/sglang/srt/models/dflash2_conv_add_norm.py
++++ b/sglang/srt/models/dflash2_conv_add_norm.py
+@@ -0,0 +1,54 @@
++import torch
++import triton
++import triton.language as tl
++
++
++@triton.jit
++def _conv_add_norm_kernel(x_ptr, d_ptr, base_ptr, res_ptr, w_ptr, y_ptr, rout_ptr, eps, H, sx, sd, sr, sy,
++                          TAPS: tl.constexpr, G: tl.constexpr, GS: tl.constexpr, BLOCK: tl.constexpr,
++                          HP: tl.constexpr, CONV: tl.constexpr, NORM_BF16: tl.constexpr = False):
++    t = tl.program_id(0)
++    rh = tl.arange(0, HP)
++    hm = rh < H
++    x = tl.load(x_ptr + t * sx + rh, mask=hm, other=0.0).to(tl.float32)
++    if CONV:
++        grp = rh // GS
++        pos = t % BLOCK
++        b0 = tl.load(base_ptr + rh, mask=hm, other=0.0).to(tl.float32)
++        d0 = tl.load(d_ptr + t * sd + grp, mask=hm, other=0.0).to(tl.float32)
++        out = (b0 + d0) * x
++        for j in range(1, TAPS):
++            bj = tl.load(base_ptr + j * H + rh, mask=hm, other=0.0).to(tl.float32)
++            dj = tl.load(d_ptr + t * sd + j * G + grp, mask=hm, other=0.0).to(tl.float32)
++            ok = pos >= j
++            xp = tl.load(x_ptr + (t - j) * sx + rh, mask=hm & ok, other=0.0).to(tl.float32)
++            out = out + tl.where(ok, (bj + dj) * xp, 0.0)
++        out = out.to(tl.bfloat16).to(tl.float32)
++    else:
++        out = x
++    r = tl.load(res_ptr + t * sr + rh, mask=hm, other=0.0).to(tl.float32)
++    s = out + r
++    tl.store(rout_ptr + t * sr + rh, s.to(tl.bfloat16), mask=hm)
++    if NORM_BF16:
++        s = s.to(tl.bfloat16).to(tl.float32)
++    var = tl.sum(tl.where(hm, s * s, 0.0), 0) / H
++    w = tl.load(w_ptr + rh, mask=hm, other=0.0).to(tl.float32)
++    y = s * tl.rsqrt(var + eps) * w
++    tl.store(y_ptr + t * sy + rh, y.to(tl.bfloat16), mask=hm)
++
++
++def conv_add_norm(x, residual, norm, conv=None, delta=None, norm_bf16=False):
++    t, h = x.shape
++    y = torch.empty_like(x)
++    rout = torch.empty_like(residual)
++    if conv is not None:
++        d = delta
++        assert d.stride(-1) == 1 and d.stride(-2) == int(conv.num_groups), d.stride()
++        base = conv.base_kernel[1]
++        taps, g, gs, blk = int(conv.taps), int(conv.num_groups), int(conv.group_size), int(conv.block_size)
++    else:
++        d, base, taps, g, gs, blk = x, x, 1, 1, 1, 1
++    _conv_add_norm_kernel[(t,)](x, d, base, residual, norm.weight, y, rout, float(norm.variance_epsilon), h,
++                                x.stride(0), d.stride(0), residual.stride(0), y.stride(0), TAPS=taps, G=g, GS=gs,
++                                BLOCK=blk, HP=triton.next_power_of_2(h), CONV=conv is not None, NORM_BF16=norm_bf16, num_warps=8)
++    return y, rout
+--- a/sglang/srt/models/dflash2_draft_attn.py
++++ b/sglang/srt/models/dflash2_draft_attn.py
+@@ -0,0 +1,106 @@
++import torch
++import triton
++import triton.language as tl
++
++
++@triton.jit
++def _attn_split(q_ptr, k_ptr, v_ptr, rt_ptr, rpi_ptr, seq_ptr, po_ptr, pm_ptr, pl_ptr, scale, sq, sk, sv, srt,
++                QH: tl.constexpr, KVH: tl.constexpr, D: tl.constexpr, NB: tl.constexpr, WL: tl.constexpr,
++                SPLIT: tl.constexpr, NS: tl.constexpr, BK: tl.constexpr):
++    blk = tl.program_id(0)
++    h = tl.program_id(1)
++    sp = tl.program_id(2)
++    G: tl.constexpr = QH // KVH
++    ROWS: tl.constexpr = G * NB
++    rr = tl.arange(0, ROWS)
++    qh = h * G + rr // NB
++    tok = rr % NB
++    rd = tl.arange(0, D)
++    seq = tl.load(seq_ptr + blk).to(tl.int64)
++    lk = seq + NB
++    row = tl.load(rpi_ptr + blk).to(tl.int64)
++    q = tl.load(q_ptr + (blk * NB + tok)[:, None] * sq + qh[:, None] * D + rd[None, :])
++    if WL >= 0:
++        lo_all = tl.maximum(seq - WL, 0)
++    else:
++        lo_all = seq * 0
++    per = tl.cdiv(tl.cdiv(lk - lo_all, NS), BK) * BK
++    start = lo_all + sp * per
++    end = tl.minimum(start + per, lk)
++    m = tl.full([ROWS], float("-inf"), tl.float32)
++    l = tl.zeros([ROWS], tl.float32)
++    acc = tl.zeros([ROWS, D], tl.float32)
++    qpos = seq + tok
++    for j0 in range(start, end, BK):
++        j = j0 + tl.arange(0, BK)
++        jm = j < end
++        slot = tl.load(rt_ptr + row * srt + j, mask=jm, other=0).to(tl.int64)
++        kk = tl.load(k_ptr + slot[:, None] * sk + h * D + rd[None, :], mask=jm[:, None], other=0.0)
++        s = tl.dot(q, tl.trans(kk)) * scale
++        if WL >= 0:
++            ok = jm[None, :] & (j[None, :] >= qpos[:, None] - WL)
++        else:
++            ok = jm[None, :] & (qpos[:, None] >= 0)
++        s = tl.where(ok, s, float("-inf"))
++        mn = tl.maximum(m, tl.max(s, 1))
++        mn_safe = tl.where(mn == float("-inf"), 0.0, mn)
++        p = tl.exp(s - mn_safe[:, None])
++        alpha = tl.exp(m - mn_safe)
++        l = l * alpha + tl.sum(p, 1)
++        vv = tl.load(v_ptr + slot[:, None] * sv + h * D + rd[None, :], mask=jm[:, None], other=0.0)
++        acc = acc * alpha[:, None] + tl.dot(p.to(tl.bfloat16), vv)
++        m = mn
++    o = (blk * KVH + h) * NS + sp
++    tl.store(po_ptr + (o * ROWS + rr)[:, None] * D + rd[None, :], acc)
++    tl.store(pm_ptr + o * ROWS + rr, m)
++    tl.store(pl_ptr + o * ROWS + rr, l)
++
++
++@triton.jit
++def _attn_combine(po_ptr, pm_ptr, pl_ptr, out_ptr, so, QH: tl.constexpr, KVH: tl.constexpr, D: tl.constexpr,
++                  NB: tl.constexpr, NS: tl.constexpr, NSP: tl.constexpr):
++    blk = tl.program_id(0)
++    h = tl.program_id(1)
++    r = tl.program_id(2)
++    G: tl.constexpr = QH // KVH
++    ROWS: tl.constexpr = G * NB
++    qh = h * G + r // NB
++    tok = r % NB
++    rs = tl.arange(0, NSP)
++    rd = tl.arange(0, D)
++    o = (blk * KVH + h) * NS + rs
++    sm = rs < NS
++    m = tl.load(pm_ptr + o * ROWS + r, mask=sm, other=float("-inf"))
++    l = tl.load(pl_ptr + o * ROWS + r, mask=sm, other=0.0)
++    mm = tl.max(m, 0)
++    w = tl.where(m == float("-inf"), 0.0, tl.exp(m - mm))
++    acc = tl.load(po_ptr + (o * ROWS + r)[:, None] * D + rd[None, :], mask=sm[:, None], other=0.0)
++    num = tl.sum(acc * w[:, None], 0)
++    den = tl.sum(l * w, 0)
++    tl.store(out_ptr + (blk * NB + tok) * so + qh * D + rd, (num / den).to(tl.bfloat16))
++
++
++_BUF = {}
++
++
++def draft_attention(q, k_buf, v_buf, req_to_token, req_pool_indices, seq_lens, scale, qh, kvh, d, nb, w_left,
++                    split=0, bk=64, ns=8):
++    blocks = int(req_pool_indices.shape[0])
++    rows = (qh // kvh) * nb
++    key = (q.device.index, blocks, kvh, ns, rows, d)
++    b = _BUF.get(key)
++    if b is None:
++        b = (torch.empty(blocks * kvh * ns * rows * d, dtype=torch.float32, device=q.device),
++             torch.empty(blocks * kvh * ns * rows, dtype=torch.float32, device=q.device),
++             torch.empty(blocks * kvh * ns * rows, dtype=torch.float32, device=q.device))
++        _BUF[key] = b
++    po, pm, pl = b
++    out = torch.empty_like(q)
++    kb = k_buf.view(k_buf.shape[0], -1)
++    vb = v_buf.view(v_buf.shape[0], -1)
++    _attn_split[(blocks, kvh, ns)](q, kb, vb, req_to_token, req_pool_indices, seq_lens, po, pm, pl, float(scale),
++                                   q.stride(0), kb.stride(0), vb.stride(0), req_to_token.stride(0),
++                                   QH=qh, KVH=kvh, D=d, NB=nb, WL=w_left, SPLIT=0, NS=ns, BK=bk, num_warps=4)
++    _attn_combine[(blocks, kvh, rows)](po, pm, pl, out, out.stride(0), QH=qh, KVH=kvh, D=d, NB=nb, NS=ns,
++                                       NSP=triton.next_power_of_2(ns), num_warps=4)
++    return out
+--- a/sglang/srt/models/dflash2_exd_fast.py
++++ b/sglang/srt/models/dflash2_exd_fast.py
+@@ -0,0 +1,489 @@
++from __future__ import annotations
++
++import logging
++import os
++
++import torch
++import torch.nn.functional as F
++import triton
++import triton.language as tl
++
++logger = logging.getLogger(__name__)
++
++_FAST = os.environ.get("ARBORA_D2_FAST", "0") == "1"
++_STREAM = os.environ.get("ARBORA_D2_STREAM", "0") == "1"
++_S2F = os.environ.get("ARBORA_D2_S2F", "0") == "1"
++_MLP_INT4 = os.environ.get("ARBORA_D2_MLP_INT4", "0") == "1"
++_MLP_INT4_MAX_ROWS = int(os.environ.get("ARBORA_D2_MLP_INT4_MAX_ROWS", "128"))
++_ATOMIC = os.environ.get("ARBORA_D2_MARLIN_ATOMIC", "1") == "1"
++_BLOCK_H = int(os.environ.get("ARBORA_D2_ROUTER_BLOCK_H", "64"))
++_ROUTER_FIRST = os.environ.get("ARBORA_D2_ROUTER_FIRST", "0") == "1"
++_BLOCK_CAP = int(os.environ.get("ARBORA_D2_BLOCK_CAP", "0"))
++_QUANT_CLIP = os.environ.get("ARBORA_D2_QUANT_CLIP", "0") == "1"
++_ROUTE_STATS = os.environ.get("ARBORA_D2_ROUTE_STATS", "").strip()
++_FAST_MAX_ROWS = 32
++_GROUP = 128
++
++
++@triton.jit
++def _d2_router_partial_kernel(x_ptr, w_ptr, b_ptr, out_ptr, M, K, H, stride_xm, stride_wk, stride_os, stride_om,
++                              BLOCK_M: tl.constexpr, BLOCK_K: tl.constexpr, BLOCK_H: tl.constexpr):
++    sp = tl.program_id(0)
++    rows = tl.arange(0, BLOCK_M)
++    cols = tl.arange(0, BLOCK_K)
++    hs = sp * BLOCK_H + tl.arange(0, BLOCK_H)
++    rmask = rows < M
++    cmask = cols < K
++    hmask = hs < H
++    x = tl.load(x_ptr + rows[:, None] * stride_xm + hs[None, :], mask=rmask[:, None] & hmask[None, :], other=0.0).to(tl.float32)
++    w = tl.load(w_ptr + cols[:, None] * stride_wk + hs[None, :], mask=cmask[:, None] & hmask[None, :], other=0.0)
++    acc = tl.sum(x[:, None, :] * w[None, :, :], axis=2)
++    if sp == 0:
++        acc += tl.load(b_ptr + cols, mask=cmask, other=0.0)[None, :]
++    tl.store(out_ptr + sp * stride_os + rows[:, None] * stride_om + cols[None, :], acc, mask=rmask[:, None] & cmask[None, :])
++
++
++@triton.jit
++def _d2_router_pack_kernel(part_ptr, ids_ptr, weights_ptr, route_ptr, M, K, tau, stride_ps, stride_pm,
++                           sorted_ptr, eid_ptr, npost_ptr,
++                           BLOCK_M: tl.constexpr, BLOCK_K: tl.constexpr, NSPLIT: tl.constexpr,
++                           CAP: tl.constexpr, NB: tl.constexpr, BM: tl.constexpr, SLOT2_FREE: tl.constexpr,
++                           BLOCK_CAP: tl.constexpr):
++    rows = tl.arange(0, BLOCK_M)
++    cols = tl.arange(0, BLOCK_K)
++    rmask = rows < M
++    cmask = cols < K
++    mask = rmask[:, None] & cmask[None, :]
++    x = tl.zeros((BLOCK_M, BLOCK_K), dtype=tl.float32)
++    for sp in tl.static_range(NSPLIT):
++        x += tl.load(part_ptr + sp * stride_ps + rows[:, None] * stride_pm + cols[None, :], mask=mask, other=0.0)
++    x = tl.where(mask, x, float("-inf"))
++    mx = tl.max(x, axis=1)
++    e = tl.exp(x - mx[:, None])
++    e = tl.where(cmask[None, :], e, 0.0)
++    p = e / tl.sum(e, axis=1)[:, None]
++    p = tl.where(cmask[None, :], p, -1.0)
++    k1 = tl.argmax(p, axis=1)
++    if BLOCK_CAP > 0:
++        blk0 = rows // 16
++        same0 = (blk0[:, None] == blk0[None, :]) & rmask[None, :]
++        onehot = (k1[None, :, None] == cols[None, None, :]).to(tl.int32)
++        votes = tl.sum(tl.where(same0[:, :, None], onehot, 0), axis=1)
++        votes = tl.where(cmask[None, :], votes, -1)
++        ahead = (votes[:, :, None] < votes[:, None, :]) | ((votes[:, :, None] == votes[:, None, :]) & (cols[None, :, None] > cols[None, None, :]))
++        rank = tl.sum(tl.where(ahead & cmask[None, None, :], 1, 0), axis=2)
++        kept = (rank < BLOCK_CAP) & cmask[None, :]
++        xk = tl.where(kept, x, float("-inf"))
++        mxk = tl.max(xk, axis=1)
++        ek = tl.where(kept, tl.exp(xk - mxk[:, None]), 0.0)
++        p = ek / tl.sum(ek, axis=1)[:, None]
++        p = tl.where(kept, p, -1.0)
++        k1 = tl.argmax(p, axis=1)
++    p1 = tl.max(p, axis=1)
++    p_rest = tl.where(cols[None, :] == k1[:, None], -1.0, p)
++    if SLOT2_FREE:
++        blk = rows // 16
++        same_blk = (blk[:, None] == blk[None, :]) & rmask[None, :]
++        onehot1 = (k1[None, :, None] == cols[None, None, :]).to(tl.int32)
++        loaded = tl.sum(tl.where(same_blk[:, :, None], onehot1, 0), axis=1)
++        p_rest = tl.where(loaded > 0, p_rest, -1.0)
++    k2 = tl.argmax(p_rest, axis=1)
++    p2 = tl.max(p_rest, axis=1)
++    pair = p1 + p2
++    need2 = (p1 <= tau) & (p2 > 0.0)
++    w1 = tl.where(need2, p1 / pair, 1.0)
++    w2 = tl.where(need2, p2 / pair, 0.0)
++    k2s = tl.where(need2, k2, k1)
++    tl.store(ids_ptr + rows * 2 + 0, k1.to(tl.int32), mask=rmask)
++    tl.store(ids_ptr + rows * 2 + 1, k2s.to(tl.int32), mask=rmask)
++    tl.store(weights_ptr + rows * 2 + 0, w1, mask=rmask)
++    tl.store(weights_ptr + rows * 2 + 1, w2, mask=rmask)
++    tl.store(route_ptr + rows, k1.to(tl.int64), mask=rmask)
++    e_a = tl.where(rmask, k1, -1)
++    e_b = tl.where(rmask & need2, k2s, -1)
++    e_of = tl.reshape(tl.join(e_a, e_b), (2 * BLOCK_M,))
++    sl = tl.arange(0, 2 * BLOCK_M)
++    valid = e_of >= 0
++    cnt = tl.sum(tl.where((e_of[None, :] == cols[:, None]) & valid[None, :], 1, 0), axis=1)
++    nblk = tl.where(cmask, (cnt + BM - 1) // BM, 0)
++    off_blk = tl.cumsum(nblk, axis=0) - nblk
++    same = (e_of[None, :] == e_of[:, None]) & valid[None, :] & valid[:, None] & (sl[None, :] < sl[:, None])
++    rank = tl.sum(tl.where(same, 1, 0), axis=1)
++    my_off = tl.sum(tl.where(e_of[:, None] == cols[None, :], off_blk[None, :], 0), axis=1)
++    pos = tl.where(valid, my_off * BM + rank, -1)
++    po = tl.arange(0, CAP)
++    hit = tl.sum(tl.where(pos[None, :] == po[:, None], sl[None, :] + 1, 0), axis=1)
++    tl.store(sorted_ptr + po, tl.where(hit > 0, hit - 1, 2 * M).to(tl.int32))
++    bo = tl.arange(0, NB)
++    b_e = tl.sum(tl.where((bo[:, None] >= off_blk[None, :]) & (bo[:, None] < (off_blk + nblk)[None, :]) & cmask[None, :], cols[None, :], 0), axis=1)
++    tl.store(eid_ptr + bo, b_e.to(tl.int32))
++    tl.store(npost_ptr, (tl.sum(nblk, axis=0) * BM).to(tl.int32))
++
++
++@triton.jit
++def _d2_silu_mul_kernel(x_ptr, y_ptr, N, stride_x, stride_y, BLOCK: tl.constexpr):
++    r = tl.program_id(0)
++    pid = tl.program_id(1)
++    cols = pid * BLOCK + tl.arange(0, BLOCK)
++    m = cols < N
++    g = tl.load(x_ptr + r * stride_x + cols, mask=m, other=0.0).to(tl.float32)
++    u = tl.load(x_ptr + r * stride_x + N + cols, mask=m, other=0.0).to(tl.float32)
++    tl.store(y_ptr + r * stride_y + cols, (g * tl.sigmoid(g) * u).to(y_ptr.dtype.element_ty), mask=m)
++
++
++@triton.jit
++def _d2_sum_add_kernel(p_ptr, w_ptr, add_ptr, out_ptr, N, stride_pm, stride_ps, stride_am, stride_om,
++                       BLOCK_N: tl.constexpr, TOPK: tl.constexpr):
++    pid_m = tl.program_id(0)
++    pid_n = tl.program_id(1)
++    offs = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
++    nmask = offs < N
++    acc = tl.load(add_ptr + pid_m * stride_am + offs, mask=nmask, other=0.0).to(tl.float32)
++    for slot in tl.static_range(TOPK):
++        wgt = tl.load(w_ptr + pid_m * TOPK + slot)
++        acc += tl.load(p_ptr + pid_m * stride_pm + slot * stride_ps + offs, mask=nmask & (wgt != 0.0), other=0.0).to(tl.float32)
++    tl.store(out_ptr + pid_m * stride_om + offs, acc.to(tl.bfloat16), mask=nmask)
++
++
++def _silu_mul(x2n: torch.Tensor, out: torch.Tensor) -> torch.Tensor:
++    rows, two_n = x2n.shape
++    n = two_n // 2
++    _d2_silu_mul_kernel[(rows, triton.cdiv(n, 2048))](x2n, out, n, x2n.stride(0), out.stride(0), BLOCK=2048, num_warps=4)
++    return out
++
++
++def _router_top2_pack(hidden: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor, tau: float, bm: int = 16):
++    M, H = hidden.shape
++    K = weight.shape[0]
++    assert M <= _FAST_MAX_ROWS, M
++    BLOCK_K = max(2, triton.next_power_of_2(K))
++    BM_P = max(16, triton.next_power_of_2(M))
++    BLOCK_H = min(_BLOCK_H, max(32, 32768 // (BM_P * BLOCK_K)))
++    ns = triton.cdiv(H, BLOCK_H)
++    part = torch.empty((ns, M, BLOCK_K), dtype=torch.float32, device=hidden.device)
++    _d2_router_partial_kernel[(ns,)](hidden, weight, bias, part, M, K, H, hidden.stride(0), weight.stride(0), part.stride(0), part.stride(1),
++                                     BLOCK_M=BM_P, BLOCK_K=BLOCK_K, BLOCK_H=BLOCK_H, num_warps=8)
++    ids = torch.empty((M, 2), dtype=torch.int32, device=hidden.device)
++    wts = torch.empty((M, 2), dtype=torch.float32, device=hidden.device)
++    route = torch.empty((M,), dtype=torch.int64, device=hidden.device)
++    S = 2 * M
++    cap = S * bm if S < K + 1 else S + (K + 1) * (bm - 1)
++    CAP = triton.next_power_of_2(cap)
++    nb = triton.cdiv(cap, bm)
++    NB = triton.next_power_of_2(nb)
++    sorted_ids = torch.empty((CAP,), dtype=torch.int32, device=hidden.device)
++    eids = torch.empty((NB,), dtype=torch.int32, device=hidden.device)
++    npost = torch.empty((1,), dtype=torch.int32, device=hidden.device)
++    _d2_router_pack_kernel[(1,)](part, ids, wts, route, M, K, float(tau), part.stride(0), part.stride(1), sorted_ids, eids, npost,
++                                 BLOCK_M=BM_P, BLOCK_K=BLOCK_K, NSPLIT=ns, CAP=CAP, NB=NB, BM=bm,
++                                 SLOT2_FREE=1 if _S2F else 0, BLOCK_CAP=_BLOCK_CAP, num_warps=4)
++    return ids, wts, route, (sorted_ids[:cap], eids[:nb], npost)
++
++
++def _quantize_group_symmetric(w: torch.Tensor, bits: int, group: int):
++    E, N, K = w.shape
++    assert K % group == 0, (K, group)
++    if E > 1:
++        qs, ss = zip(*[_quantize_group_symmetric(w[e:e + 1], bits, group) for e in range(E)])
++        return torch.cat(qs, 0).contiguous(), torch.cat(ss, 0).contiguous()
++    wf = w.float().reshape(E, N, K // group, group)
++    amax = wf.abs().amax(dim=-1, keepdim=True)
++    assert bits == 4
++    scale = (amax / 7.0).clamp(min=1e-8)
++    if _QUANT_CLIP:
++        best_err = None
++        for r in (1.0, 0.95, 0.9, 0.85, 0.8, 0.75, 0.7):
++            sc = (amax * (r / 7.0)).clamp(min=1e-8).to(torch.bfloat16).float()
++            err = ((torch.round(wf / sc).clamp(-7.0, 7.0) * sc - wf) ** 2).sum(-1, keepdim=True)
++            if best_err is None:
++                best_err, scale = err, sc
++            else:
++                better = err < best_err
++                best_err = torch.where(better, err, best_err)
++                scale = torch.where(better, sc, scale)
++            del err
++    q = (torch.round(wf / scale).clamp(-7.0, 7.0) + 8).to(torch.uint8).reshape(E, N, K)
++    q = (q[..., 0::2] | (q[..., 1::2] << 4)).contiguous()
++    return q, scale.squeeze(-1).to(torch.bfloat16).contiguous()
++
++
++def _unpack_int4_nibbles(q_packed: torch.Tensor) -> torch.Tensor:
++    lo = q_packed & 0xF
++    hi = (q_packed >> 4) & 0xF
++    return torch.stack((lo, hi), dim=-1).reshape(q_packed.shape[0], q_packed.shape[1], -1)
++
++
++def _pack_gptq_from_nibbles(q_nk: torch.Tensor, bits: int) -> torch.Tensor:
++    E, N, K = q_nk.shape
++    pack = 32 // bits
++    q_kn = q_nk.permute(0, 2, 1).contiguous().to(torch.int32).view(E, K // pack, pack, N)
++    out = torch.zeros((E, K // pack, N), dtype=torch.int32, device=q_nk.device)
++    for j in range(pack):
++        out |= q_kn[:, :, j, :] << (bits * j)
++    return out
++
++
++def _moe_repack(q: torch.Tensor, size_k: int, size_n: int) -> torch.Tensor:
++    from sglang.kernels.ops.quantization.gptq_marlin_repack import gptq_marlin_repack
++
++    empty = torch.empty(0, dtype=torch.int32, device=q.device)
++    out = torch.empty((q.shape[0], size_k // 16, size_n * 2), dtype=q.dtype, device=q.device)
++    for e in range(q.shape[0]):
++        out[e] = gptq_marlin_repack(q[e].contiguous(), empty, size_k, size_n, 4)
++    return out
++
++
++def _build_marlin_experts(w13: torch.Tensor, wd: torch.Tensor):
++    from sglang.srt.layers.quantization.marlin_utils import marlin_moe_permute_scales
++
++    E = w13.shape[0]
++    if E > 1:
++        parts = [_build_marlin_experts(w13[e:e + 1], wd[e:e + 1]) for e in range(E)]
++        return tuple(torch.cat([p[i] for p in parts], 0).contiguous() for i in range(4))
++    q13, s13 = _quantize_group_symmetric(w13, 4, _GROUP)
++    qd, sd = _quantize_group_symmetric(wd, 4, _GROUP)
++    c13, cd = _unpack_int4_nibbles(q13), _unpack_int4_nibbles(qd)
++    K13, N13 = c13.shape[2], c13.shape[1]
++    Kd, Nd = cd.shape[2], cd.shape[1]
++    w13m = _moe_repack(_pack_gptq_from_nibbles(c13, 4), K13, N13)
++    wdm = _moe_repack(_pack_gptq_from_nibbles(cd, 4), Kd, Nd)
++    s13m = marlin_moe_permute_scales(s13.permute(0, 2, 1).contiguous(), K13, N13, _GROUP)
++    sdm = marlin_moe_permute_scales(sd.permute(0, 2, 1).contiguous(), Kd, Nd, _GROUP)
++    return w13m.contiguous(), s13m.contiguous(), wdm.contiguous(), sdm.contiguous()
++
++
++class _D2MarlinDenseMLP:
++
++    def __init__(self, w13: torch.Tensor, wdown: torch.Tensor, max_rows: int):
++        from sglang.kernels.ops.quantization.gptq_marlin_repack import gptq_marlin_repack
++        from sglang.srt.layers.moe.fused_moe_triton.fused_marlin_moe import get_scalar_type
++        from sglang.srt.layers.quantization.marlin_utils import marlin_permute_scales
++
++        dev = w13.device
++        self.w13_bf16, self.wdown_bf16, self.max_rows = w13, wdown, max_rows
++        self.N13, self.K13 = w13.shape
++        self.Nd, self.Kd = wdown.shape
++        q13, s13 = _quantize_group_symmetric(w13[None], 4, _GROUP)
++        qd, sd = _quantize_group_symmetric(wdown[None], 4, _GROUP)
++        g13 = _pack_gptq_from_nibbles(_unpack_int4_nibbles(q13), 4)[0]
++        gd = _pack_gptq_from_nibbles(_unpack_int4_nibbles(qd), 4)[0]
++        empty = torch.empty(0, dtype=torch.int32, device=dev)
++        self.w13m = gptq_marlin_repack(g13.contiguous(), empty, self.K13, self.N13, 4)
++        self.wdm = gptq_marlin_repack(gd.contiguous(), empty, self.Kd, self.Nd, 4)
++        self.s13m = marlin_permute_scales(s13[0].t().contiguous(), self.K13, self.N13, _GROUP)
++        self.sdm = marlin_permute_scales(sd[0].t().contiguous(), self.Kd, self.Nd, _GROUP)
++        self.st = get_scalar_type(4, False, s13)
++        sms = torch.cuda.get_device_properties(dev).multi_processor_count
++        self.ws = torch.zeros(sms * 4 * 4, dtype=torch.int, device=dev)
++
++    def __call__(self, x: torch.Tensor) -> torch.Tensor:
++        from sglang.kernels.ops.quantization.gptq_marlin import gptq_marlin_gemm
++
++        M = x.shape[0]
++        if M > self.max_rows:
++            gu = F.linear(x, self.w13_bf16)
++            a = _silu_mul(gu, torch.empty((M, self.N13 // 2), dtype=x.dtype, device=x.device))
++            return F.linear(a, self.wdown_bf16)
++        g = gptq_marlin_gemm(x, None, self.w13m, self.s13m, None, None, None, None, self.ws, self.st, M, self.N13, self.K13, True, False, True, False)
++        a = _silu_mul(g, torch.empty((M, self.N13 // 2), dtype=x.dtype, device=x.device))
++        return gptq_marlin_gemm(a, None, self.wdm, self.sdm, None, None, None, None, self.ws, self.st, M, self.Nd, self.Kd, True, False, True, False)
++
++
++_MARLIN_WS: dict = {}
++
++
++def _marlin_moe_slots(flat, w13m, s13m, wdm, sdm, wts, ids, align, bm: int = 16):
++    from sglang.kernels.ops.moe.moe_wna16_marlin import moe_wna16_marlin_gemm
++    from sglang.srt.layers.moe.fused_moe_triton.fused_marlin_moe import get_scalar_type
++
++    M, K = flat.shape
++    N = wdm.shape[1] * 16
++    Hout = sdm.shape[2]
++    topk = ids.shape[1]
++    sorted_ids, eids, npost = align
++    key = (flat.device.index, bm, sorted_ids.shape[0], N, K)
++    ws = _MARLIN_WS.get(key)
++    if ws is None:
++        sms = torch.cuda.get_device_properties(flat.device).multi_processor_count
++        ws = torch.zeros(min((max(2 * N, K) // 64) * (sorted_ids.size(0) // bm), sms * 4), dtype=torch.int, device=flat.device)
++        _MARLIN_WS[key] = ws
++    st = get_scalar_type(4, False, s13m)
++    c1 = torch.empty((M * topk, 2 * N), device=flat.device, dtype=flat.dtype)
++    c2 = torch.empty((M * topk, N), device=flat.device, dtype=flat.dtype)
++    c3 = torch.empty((M * topk, Hout), device=flat.device, dtype=flat.dtype)
++    c1 = moe_wna16_marlin_gemm(flat, c1, w13m, None, s13m, None, None, None, None, ws, sorted_ids, eids, npost, wts,
++                               moe_block_size=bm, top_k=topk, mul_topk_weights=False, is_ep=False, b_q_type=st,
++                               size_m=M, size_n=2 * N, size_k=K, is_k_full=True, use_atomic_add=_ATOMIC,
++                               use_fp32_reduce=True, is_zp_float=False)
++    _silu_mul(c1.view(-1, 2 * N), c2)
++    c3 = moe_wna16_marlin_gemm(c2, c3, wdm, None, sdm, None, None, None, None, ws, sorted_ids, eids, npost, wts,
++                               moe_block_size=bm, top_k=1, mul_topk_weights=True, is_ep=False, b_q_type=st,
++                               size_m=M * topk, size_n=Hout, size_k=N, is_k_full=True, use_atomic_add=_ATOMIC,
++                               use_fp32_reduce=True, is_zp_float=False)
++    return c3.view(M, topk, Hout)
++
++
++def _sum_add(slots: torch.Tensor, wts: torch.Tensor, add: torch.Tensor) -> torch.Tensor:
++    M, topk, H = slots.shape
++    out = torch.empty((M, H), dtype=add.dtype, device=add.device)
++    _d2_sum_add_kernel[(M, triton.cdiv(H, 1024))](slots, wts, add, out, H, slots.stride(0), slots.stride(1), add.stride(0), out.stride(0),
++                                                  BLOCK_N=1024, TOPK=topk, num_warps=4)
++    return out
++
++
++def install(ns: dict) -> None:
++    if not (_FAST or _MLP_INT4):
++        return
++    from sglang.srt.distributed.communication_op import tensor_model_parallel_all_reduce
++    from sglang.srt.runtime_context import get_parallel
++
++    DFlashMLP = ns["DFlashMLP"]
++    DFlashDraftModel = ns["DFlashDraftModel"]
++    ExDDraft = ns.get("DFlash2ExDDraftModel")
++    ExDMLPOutput = ns.get("ExDMLPOutput")
++    orig_exd_forward = ns.get("exd_mlp_forward")
++
++    def _tp() -> int:
++        return int(get_parallel().tp_size)
++
++    def _reduce(x: torch.Tensor) -> torch.Tensor:
++        return tensor_model_parallel_all_reduce(x) if _tp() > 1 else x
++
++    orig_mlp_forward = DFlashMLP.forward
++
++    def mlp_forward(self, x: torch.Tensor) -> torch.Tensor:
++        q = getattr(self, "_d2_int4", None)
++        if q is None or x.reshape(-1, x.shape[-1]).shape[0] > _MLP_INT4_MAX_ROWS:
++            return orig_mlp_forward(self, x)
++        flat = x.reshape(-1, x.shape[-1])
++        return _reduce(q(flat)).view(*x.shape[:-1], -1)
++
++    if _MLP_INT4:
++        DFlashMLP.forward = mlp_forward
++
++    def fast_exd_forward(hidden_states, shared, router, specialists, **kw):
++        st = getattr(router, "_d2_fast", None)
++        leading, width = hidden_states.shape[:-1], hidden_states.shape[-1]
++        flat = hidden_states.reshape(-1, width)
++        if (st is None or flat.shape[0] > _FAST_MAX_ROWS or kw.get("router_reads_shared", False)
++                or int(kw.get("specialist_top_k", 2)) < 2 or kw.get("specialist_conditioning", "none") != "none"):
++            return orig_exd_forward(hidden_states, shared, router, specialists, **kw)
++        flat = flat.contiguous()
++        tau = float(kw.get("specialist_top_k_tau", 0.9))
++        w13m, s13m, wdm, sdm = st
++
++        routed = _router_top2_pack(flat, router.weight, router.bias, tau) if (_STREAM and _ROUTER_FIRST) else None
++
++        def expert_chain():
++            ids, wts, route, align = routed if routed is not None else _router_top2_pack(flat, router.weight, router.bias, tau)
++            return ids, wts, route, _marlin_moe_slots(flat, w13m, s13m, wdm, sdm, wts, ids, align)
++
++        def shared_chain():
++            q = getattr(shared, "_d2_int4", None)
++            if q is not None:
++                return q(flat)
++            gu = F.linear(flat, shared.gate_up_proj.weight)
++            a = _silu_mul(gu, torch.empty((flat.shape[0], gu.shape[1] // 2), dtype=flat.dtype, device=flat.device))
++            return F.linear(a, shared.down_proj.weight)
++
++        if _STREAM:
++            side = getattr(router, "_d2_side_stream", None)
++            if side is None:
++                side = torch.cuda.Stream(device=flat.device)
++                router._d2_side_stream = side
++            main = torch.cuda.current_stream(flat.device)
++            fork = torch.cuda.Event()
++            fork.record(main)
++            with torch.cuda.stream(side):
++                side.wait_event(fork)
++                ids, wts, route, slots = expert_chain()
++                join = torch.cuda.Event()
++                join.record(side)
++            shared_part = shared_chain()
++            main.wait_event(join)
++            if not torch.cuda.is_current_stream_capturing():
++                for t in (ids, wts, route, slots):
++                    t.record_stream(main)
++        else:
++            ids, wts, route, slots = expert_chain()
++            shared_part = shared_chain()
++        if _ROUTE_STATS and not torch.cuda.is_current_stream_capturing():
++            _route_stats(router, ids, wts)
++        out = _reduce(_sum_add(slots, wts, shared_part))
++        return ExDMLPOutput(hidden_states=out.view(*leading, width), route_ids=route, second_ids=ids[:, 1], top2_weights=wts)
++
++    if _FAST and orig_exd_forward is not None:
++        ns["exd_mlp_forward"] = fast_exd_forward
++
++    stats: dict = {}
++
++    def _route_stats(router, ids, wts):
++        import json
++        layer = int(getattr(router, "_d2_layer", -1))
++        M = ids.shape[0]
++        if M % 16:
++            return
++        k1 = ids[:, 0].long().view(-1, 16)
++        k2 = ids[:, 1].long().view(-1, 16)
++        use2 = (wts[:, 1] > 0).view(-1, 16)
++        E = int(router.weight.shape[0])
++        oh1 = F.one_hot(k1, E).bool()
++        oh2 = F.one_hot(k2, E).bool() & use2[..., None]
++        touched = (oh1 | oh2).any(1).sum(-1)
++        top1 = oh1.any(1).sum(-1)
++        st = stats.setdefault(layer, {"blocks": 0, "touched": 0, "top1_distinct": 0, "second_slots": 0, "tokens": 0,
++                                      "touched_hist": [0] * (E + 1)})
++        st["blocks"] += int(k1.shape[0])
++        st["touched"] += int(touched.sum())
++        st["top1_distinct"] += int(top1.sum())
++        st["second_slots"] += int(use2.sum())
++        st["tokens"] += int(M)
++        for v in touched.tolist():
++            st["touched_hist"][v] += 1
++        stats["_calls"] = stats.get("_calls", 0) + 1
++        rank0 = (not torch.distributed.is_initialized()) or torch.distributed.get_rank() == 0
++        if rank0 and stats["_calls"] % 200 == 0:
++            os.makedirs(_ROUTE_STATS, exist_ok=True)
++            summary = {str(k): dict(v, touched_mean=v["touched"] / max(1, v["blocks"]),
++                                    top1_distinct_mean=v["top1_distinct"] / max(1, v["blocks"]),
++                                    second_share=v["second_slots"] / max(1, v["tokens"]))
++                       for k, v in stats.items() if k != "_calls"}
++            with open(os.path.join(_ROUTE_STATS, "route_stats.json.tmp"), "w") as fh:
++                json.dump(summary, fh, indent=1, sort_keys=True)
++            os.replace(os.path.join(_ROUTE_STATS, "route_stats.json.tmp"), os.path.join(_ROUTE_STATS, "route_stats.json"))
++
++    def post_load(model) -> None:
++        if getattr(model, "_d2_fast_built", False):
++            return
++        model._d2_fast_built = True
++        for li, layer in enumerate(model.layers):
++            if getattr(layer, "token_router", None) is not None:
++                layer.token_router._d2_layer = li
++            mlp = getattr(layer, "mlp", None) or getattr(layer, "shared_expert", None)
++            if _MLP_INT4 and mlp is not None:
++                mlp._d2_int4 = _D2MarlinDenseMLP(mlp.gate_up_proj.weight.data, mlp.down_proj.weight.data, _MLP_INT4_MAX_ROWS)
++            specs = getattr(layer, "specialists", None)
++            if _FAST and specs is not None:
++                w13 = torch.stack([s.gate_up_proj.weight.data for s in specs]).contiguous()
++                wd = torch.stack([s.down_proj.weight.data for s in specs]).contiguous()
++                layer.token_router._d2_fast = _build_marlin_experts(w13, wd)
++                del w13, wd
++                torch.cuda.empty_cache()
++            logger.info("DFlash2 fast path layer built: int4 backbone=%s marlin experts=%s", _MLP_INT4 and mlp is not None,
++                        _FAST and specs is not None)
++        logger.info("DFlash2 fast path ready: fast=%s stream=%s router_first=%s s2f=%s block_cap=%d quant_clip=%s mlp_int4=%s atomic=%s route_stats=%s tp=%d",
++                    _FAST, _STREAM, _ROUTER_FIRST, _S2F, _BLOCK_CAP, _QUANT_CLIP, _MLP_INT4, _ATOMIC, _ROUTE_STATS or "-", _tp())
++
++    def wrap_load(cls):
++        orig = cls.load_weights
++
++        def load_weights(self, weights, _orig=orig):
++            out = _orig(self, weights)
++            post_load(self)
++            return out
++
++        cls.load_weights = load_weights
++
++    wrap_load(DFlashDraftModel)
++    if ExDDraft is not None and "load_weights" in ExDDraft.__dict__:
++        wrap_load(ExDDraft)
+--- a/sglang/srt/models/dflash2_gconv.py
++++ b/sglang/srt/models/dflash2_gconv.py
+@@ -0,0 +1,43 @@
++import torch
++import triton
++import triton.language as tl
++
++
++@triton.jit
++def _gconv_kernel(x_ptr, d_ptr, base_ptr, out_ptr, H, sx, sdt, sdj, so, TAPS: tl.constexpr, GS: tl.constexpr,
++                  BLOCK: tl.constexpr, BH: tl.constexpr):
++    t = tl.program_id(0)
++    hb = tl.program_id(1)
++    rh = hb * BH + tl.arange(0, BH)
++    hm = rh < H
++    grp = rh // GS
++    pos = t % BLOCK
++    x0 = tl.load(x_ptr + t * sx + rh, mask=hm, other=0.0).to(tl.float32)
++    b0 = tl.load(base_ptr + rh, mask=hm, other=0.0).to(tl.float32)
++    d0 = tl.load(d_ptr + t * sdt + grp, mask=hm, other=0.0).to(tl.float32)
++    out = (b0 + d0) * x0
++    for j in range(1, TAPS):
++        ok = pos >= j
++        bj = tl.load(base_ptr + j * H + rh, mask=hm, other=0.0).to(tl.float32)
++        dj = tl.load(d_ptr + t * sdt + j * sdj + grp, mask=hm, other=0.0).to(tl.float32)
++        xp = tl.load(x_ptr + (t - j) * sx + rh, mask=hm & ok, other=0.0).to(tl.float32)
++        out = out + tl.where(ok, (bj + dj) * xp, 0.0)
++    tl.store(out_ptr + t * so + rh, out.to(out_ptr.dtype.element_ty), mask=hm)
++
++
++def grouped_conv(x, delta, base, block_size, group_size, taps, bh=1024):
++    t, h = x.shape
++    assert x.stride(1) == 1 and delta.stride(-1) == 1, (x.stride(), delta.stride())
++    out = torch.empty_like(x)
++    _gconv_kernel[(t, triton.cdiv(h, bh))](x, delta, base, out, h, x.stride(0), delta.stride(0), delta.stride(1),
++                                           out.stride(0), TAPS=taps, GS=group_size, BLOCK=block_size, BH=bh, num_warps=4)
++    return out
++
++
++def prepare(conv, x):
++    c = conv.kernel_projection(x).reshape(x.shape[0], 2, conv.taps, conv.num_groups)
++    return grouped_conv(x, c[:, 0], conv.base_kernel[0], conv.block_size, conv.group_size, conv.taps), c[:, 1]
++
++
++def finish(conv, x, delta):
++    return grouped_conv(x, delta, conv.base_kernel[1], conv.block_size, conv.group_size, conv.taps)
+--- a/sglang/srt/models/dflash2_multi_drafter.py
++++ b/sglang/srt/models/dflash2_multi_drafter.py
+@@ -0,0 +1,393 @@
++import math
++import os
++
++import torch
++
++_RAW = os.environ.get("ARBORA_D2_DRAFTERS", "").strip()
++ON = bool(_RAW) and os.environ.get("ARBORA_D2_TREE", "0") == "1"
++P = int(_RAW) if _RAW else 1
++NO_DRAFTER0 = os.environ.get("ARBORA_D2_NO_DRAFTER0", "0") == "1"
++_NF = P if NO_DRAFTER0 else P - 1
++_EXP_RAW = os.environ.get("ARBORA_D2_DRAFTER_EXPERTS", "").strip()
++EXPERTS = tuple(int(x) for x in _EXP_RAW.split(",") if x.strip()) if _EXP_RAW else tuple(range(max(_NF, 0)))
++if ON:
++    if not 1 <= P <= 9:
++        raise ValueError(f"ARBORA_D2_DRAFTERS={P}: must be 1..9")
++    if len(EXPERTS) != _NF or len(set(EXPERTS)) != len(EXPERTS):
++        raise ValueError(f"ARBORA_D2_DRAFTER_EXPERTS={EXPERTS}: needs {_NF} distinct experts for {P} drafters")
++
++
++def forced_experts():
++    return tuple(EXPERTS) if NO_DRAFTER0 else (-1,) + tuple(EXPERTS)
++BLOCK = 16
++
++
++def node_paths(tokens, parent, depth, g):
++    r, m = tokens.shape
++    dev = tokens.device
++    path = torch.full((r, m, g), -1, dtype=torch.int64, device=dev)
++    cur = torch.arange(m, device=dev).expand(r, m).clone()
++    alive = torch.ones((r, m), dtype=torch.bool, device=dev)
++    slot = torch.arange(g, device=dev)
++    for _ in range(g):
++        tok = tokens.gather(1, cur).to(torch.int64)
++        d = depth.gather(1, cur).to(torch.int64) - 1
++        hit = (slot[None, None, :] == d[:, :, None]) & alive[:, :, None]
++        path = torch.where(hit, tok[:, :, None], path)
++        par = parent.gather(1, cur).to(torch.int64)
++        alive = alive & (par >= 0)
++        cur = torch.where(par >= 0, par, cur)
++    return path
++
++
++def merge_drafter_trees(tokens, parent, depth, score, m, g=None):
++    b, p, mm = tokens.shape
++    g = int(g if g is not None else int(depth.max()) if depth.numel() else 1)
++    dev = tokens.device
++    u = p * mm
++    path = node_paths(tokens.reshape(b * p, mm), parent.reshape(b * p, mm), depth.reshape(b * p, mm), g).view(b, u, g)
++    s = score.reshape(b, u).float()
++    dep = depth.reshape(b, u).to(torch.int64)
++    same = (path[:, :, None, :] == path[:, None, :, :]).all(-1)
++    idx = torch.arange(u, device=dev)
++    rep = torch.where(same, idx[None, None, :], torch.full_like(idx, u)[None, None, :]).min(-1).values
++    unique = rep == idx[None, :]
++    neg = torch.full_like(s, float("-inf"))
++    merged = torch.logsumexp(torch.where(same, s[:, None, :], neg[:, None, :]), dim=-1) - math.log(p)
++    key = torch.where(unique, merged - (dep - 1).to(merged.dtype) * 1e-5, neg)
++    _, top = key.topk(m, dim=-1)
++    top_s = merged.gather(1, top)
++    top_d = dep.gather(1, top)
++    order = (top_d.to(top_s.dtype) * 1e4 - top_s).argsort(dim=-1)
++    top, top_s, top_d = top.gather(1, order), top_s.gather(1, order), top_d.gather(1, order)
++    local_par = parent.reshape(b, u).to(torch.int64).gather(1, top)
++    par_global = (top // mm) * mm + local_par.clamp(min=0)
++    par_rep = rep.gather(1, par_global)
++    match = par_rep[:, :, None] == top[:, None, :]
++    par = torch.where(local_par < 0, torch.full_like(local_par, -1), match.to(torch.float32).argmax(-1))
++    tok = tokens.reshape(b, u).to(torch.int64).gather(1, top)
++    return tok, par, top_d, top_s
++
++
++def drafter_of_rows(n_rows, block, p, device):
++    return (torch.arange(n_rows, device=device) // int(block)) % int(p)
++
++
++def expand_rows(x, bs, p):
++    if x is None:
++        return None
++    return x.reshape(bs, -1, *x.shape[1:]).repeat_interleave(p, dim=0).reshape(-1, *x.shape[1:])
++
++
++def write_shadow_rows(req_to_token, orig_rows, shadow_rows, prefix_lens, shadow_locs, width):
++    bs, q = shadow_rows.shape
++    n = shadow_locs.shape[-1]
++    o = orig_rows.to(torch.int64)
++    sh = shadow_rows.to(torch.int64)
++    src = req_to_token[o, :width]
++    req_to_token[sh.reshape(-1), :width] = src.repeat_interleave(q, dim=0)
++    cols = prefix_lens.to(torch.int64)[:, None, None] + torch.arange(n, device=req_to_token.device)[None, None, :]
++    req_to_token[sh[:, :, None].expand(bs, q, n), cols.expand(bs, q, n)] = shadow_locs.to(req_to_token.dtype)
++
++
++def install_model(ns):
++    if not ON:
++        return
++    argmax_min = ns["deterministic_min_tie_argmax"]
++    conf_gate = ns["confidence_gate"]
++    Out = ns["ExDMLPOutput"]
++
++    def routed(x, sh, router, specialists, router_reads_shared, gate_mode, specialist_top_k, specialist_top_k_tau):
++        n = x.shape[0]
++        logits = router(sh if router_reads_shared else x).float()
++        logits = logits - logits.mean(dim=-1, keepdim=True)
++        prob = torch.softmax(logits, dim=-1)
++        k1 = argmax_min(prob)
++        stacked = torch.stack([e(x) for e in specialists], dim=1)
++        if int(specialist_top_k) < 2:
++            gate = conf_gate(prob, k1) if gate_mode != "softmax" else prob.gather(1, k1[:, None])
++            w1 = gate[:, 0].float()
++            k2, w2 = k1, torch.zeros_like(w1)
++        else:
++            t2 = torch.topk(prob, k=2, dim=-1).indices
++            k2 = torch.where(t2[:, 0] != k1, t2[:, 0], t2[:, 1])
++            p1, p2 = prob.gather(1, k1[:, None])[:, 0], prob.gather(1, k2[:, None])[:, 0]
++            need2 = p1 <= float(specialist_top_k_tau)
++            w1 = torch.where(need2, p1 / (p1 + p2), torch.ones_like(p1))
++            w2 = torch.where(need2, p2 / (p1 + p2), torch.zeros_like(p2))
++        return stacked, k1, k2, w1, w2
++
++    def forced(hidden_states, shared, router, specialists, *, router_reads_shared=False, gate_mode="confidence",
++               specialist_top_k=2, specialist_top_k_tau=0.9, condition_beta=None, specialist_conditioning="none",
++               block_size=None, rms_norm_eps=None):
++        if specialist_conditioning != "none":
++            raise RuntimeError("ARBORA_D2_DRAFTERS: specialist_conditioning is not supported")
++        fe_of = forced_experts()
++        if EXPERTS and max(EXPERTS) >= len(specialists):
++            raise ValueError(f"ARBORA_D2_DRAFTER_EXPERTS={EXPERTS}: the draft has {len(specialists)} experts")
++        leading, width = hidden_states.shape[:-1], hidden_states.shape[-1]
++        x = hidden_states.reshape(-1, width)
++        n = x.shape[0]
++        sh = shared(x)
++        rkw = (router_reads_shared, gate_mode, specialist_top_k, specialist_top_k_tau)
++        if (P > 1 or NO_DRAFTER0) and n % (P * BLOCK) == 0:
++            xv, shv = x.view(-1, P, BLOCK, width), sh.view(-1, P, BLOCK, width)
++            outs, k1s, k2s, ws = [], [], [], []
++            for d, e in enumerate(fe_of):
++                xd = xv[:, d].reshape(-1, width)
++                shd = shv[:, d].reshape(-1, width)
++                if e < 0:
++                    stacked, k1, k2, w1, w2 = routed(xd, shd, router, specialists, *rkw)
++                    ar = torch.arange(xd.shape[0], device=x.device)
++                    corr = w1[:, None].to(sh.dtype) * stacked[ar, k1] + w2[:, None].to(sh.dtype) * stacked[ar, k2]
++                else:
++                    corr = specialists[e](xd)
++                    k1 = torch.full((xd.shape[0],), e, dtype=torch.int64, device=x.device)
++                    k2, w1, w2 = k1, torch.ones(xd.shape[0], device=x.device), torch.zeros(xd.shape[0], device=x.device)
++                outs.append((shd + corr.to(sh.dtype)).view(-1, BLOCK, width))
++                k1s.append(k1.view(-1, BLOCK))
++                k2s.append(k2.view(-1, BLOCK))
++                ws.append(torch.stack([w1, w2], dim=-1).float().view(-1, BLOCK, 2))
++            out = torch.stack(outs, dim=1).reshape(n, width)
++            k1 = torch.stack(k1s, dim=1).reshape(n)
++            k2 = torch.stack(k2s, dim=1).reshape(n)
++            w = torch.stack(ws, dim=1).reshape(n, 2)
++            return Out(hidden_states=out.view(*leading, width), route_ids=k1, second_ids=k2, top2_weights=w)
++        stacked, k1, k2, w1, w2 = routed(x, sh, router, specialists, *rkw)
++        if (P > 1 or NO_DRAFTER0) and n % BLOCK == 0:
++            d = drafter_of_rows(n, BLOCK, P, x.device)
++            fe = torch.full_like(k1, -1)
++            for j, e in enumerate(fe_of):
++                if e >= 0:
++                    fe = torch.where(d == j, torch.full_like(fe, e), fe)
++            forced_row = fe >= 0
++            k1 = torch.where(forced_row, fe, k1)
++            k2 = torch.where(forced_row, fe, k2)
++            w1 = torch.where(forced_row, torch.ones_like(w1), w1)
++            w2 = torch.where(forced_row, torch.zeros_like(w2), w2)
++        ar = torch.arange(n, device=x.device)
++        corr = w1[:, None].to(sh.dtype) * stacked[ar, k1] + w2[:, None].to(sh.dtype) * stacked[ar, k2]
++        out = sh + corr
++        return Out(hidden_states=out.view(*leading, width), route_ids=k1, second_ids=k2,
++                   top2_weights=torch.stack([w1, w2], dim=-1).float())
++
++    ns["exd_mlp_forward"] = forced
++
++
++def build_merged_into(buf, cand, sc, groups, lp=None):
++    from sglang.srt.speculative import dflash2_tree as T
++    from sglang.srt.speculative.dflash2_tree_build import build_tree
++
++    gamma = int(cand.shape[1])
++    tok, par, dep, sco = build_tree(cand, sc, gamma, lp=lp)
++    t, p, d, _ = merge_drafter_trees(tok.view(groups, P, gamma), par.view(groups, P, gamma),
++                                     dep.view(groups, P, gamma), sco.view(groups, P, gamma), gamma, g=gamma)
++    parent, depth, anc, nxt, sib = T._tree_arrays(groups, gamma + 1, p, d, cand.device)
++    buf["tokens"][:groups].copy_(t)
++    buf["parent"][:groups].copy_(parent)
++    buf["depth"][:groups].copy_(depth)
++    buf["anc"][:groups].copy_(anc)
++    buf["next_token"][:groups].copy_(nxt)
++    buf["next_sibling"][:groups].copy_(sib)
++
++
++def install_pool(ns):
++    if not ON or P == 1:
++        return
++    cls = ns["ReqToTokenPool"]
++    init0 = cls.__init__
++
++    def init(self, *a, **k):
++        init0(self, *a, **k)
++        rt = self.req_to_token
++        extra = (P - 1) * int(self.size)
++        self.req_to_token = torch.cat(
++            [rt, torch.zeros((extra, rt.shape[1]), dtype=rt.dtype, device=rt.device)], 0)
++        self._d2m_first_row = int(rt.shape[0])
++        self._d2m_extra_rows = extra
++
++    cls.__init__ = init
++
++
++def _draft_capture_bs(get_bs):
++
++    def wrapped(model_runner, captured_req_width=1):
++        cap, comp = get_bs(model_runner, captured_req_width)
++        if not ON or P == 1 or not getattr(model_runner, "is_draft_worker", False):
++            return cap, comp
++        return sorted({b * P for b in cap}), sorted({b * P for b in comp})
++
++    return wrapped
++
++
++class _CappedLogits:
++
++    def __init__(self, real):
++        self._real = real
++
++    def __getattr__(self, name):
++        return getattr(self._real, name)
++
++    def get_logits_buffer(self, vocab_size, *, rows):
++        return self._real.get_logits_buffer(vocab_size, rows=min(int(rows), int(self._real.max_rows)))
++
++
++def install_graph(ns):
++    if not ON or P == 1:
++        return
++    if "get_batch_sizes_to_capture" in ns and ("DecodeCudaGraphRunner" in ns or "capture_decode_graph" in ns):
++        ns["get_batch_sizes_to_capture"] = _draft_capture_bs(ns["get_batch_sizes_to_capture"])
++    if "DecodeCudaGraphRunner" in ns:
++        dcls = ns["DecodeCudaGraphRunner"]
++        dinit0 = dcls.__init__
++
++        def dinit(self, model_runner, *a, **k):
++            real = getattr(model_runner, "graph_shared_output", None)
++            if not getattr(model_runner, "is_draft_worker", False) or real is None:
++                return dinit0(self, model_runner, *a, **k)
++            model_runner.graph_shared_output = _CappedLogits(real)
++            try:
++                dinit0(self, model_runner, *a, **k)
++            finally:
++                model_runner.graph_shared_output = real
++
++        dcls.__init__ = dinit
++    if "EagerRunner" in ns:
++        cls = ns["EagerRunner"]
++        init0 = cls.__init__
++
++        def init(self, model_runner, *a, **k):
++            if not getattr(model_runner, "is_draft_worker", False) or model_runner.max_running_requests is None:
++                return init0(self, model_runner, *a, **k)
++            mrr = model_runner.max_running_requests
++            model_runner.max_running_requests = int(mrr) * P
++            try:
++                init0(self, model_runner, *a, **k)
++            finally:
++                model_runner.max_running_requests = mrr
++
++        cls.__init__ = init
++
++
++def _shadow_rows(w, need, dev):
++    t = getattr(w, "_d2m_rows_t", None)
++    if t is None:
++        pool = w.model_runner.req_to_token_pool
++        first = getattr(pool, "_d2m_first_row", None)
++        if first is None:
++            raise RuntimeError("ARBORA_D2_DRAFTERS: the request pool has no drafter rows (memory_pool hook missing)")
++        t = torch.arange(first, first + pool._d2m_extra_rows, dtype=torch.int64, device=dev)
++        w._d2m_rows_t = t
++    if need > t.numel():
++        raise RuntimeError(f"ARBORA_D2_DRAFTERS: {need} drafter rows needed, {t.numel()} reserved")
++    return t[:need]
++
++
++def _expanded_forward(w, run, fb, *a, **k):
++    if P == 1:
++        return run(fb, *a, **k)
++    from sglang.srt.model_executor.forward_batch_info import ForwardBatch
++
++    bs, n, q = int(fb.batch_size), int(w.block_size), P - 1
++    dev = fb.input_ids.device
++    sh = _shadow_rows(w, bs * q, dev).view(bs, q)
++    alloc = w.draft_model_runner.token_to_kv_pool_allocator
++    locs = alloc.alloc(bs * q * n)
++    if locs is None:
++        raise RuntimeError(f"ARBORA_D2_DRAFTERS: no free KV slots for {bs * q * n} drafter rows")
++    try:
++        loc3 = locs.to(device=dev, dtype=torch.int64).view(bs, q, n)
++        rt = w.model_runner.req_to_token_pool.req_to_token
++        width = int(rt.shape[1])
++        write_shadow_rows(rt, fb.req_pool_indices, sh, fb.seq_lens, loc3, width)
++        rpi = torch.cat([fb.req_pool_indices.to(torch.int64)[:, None], sh], 1).reshape(-1).to(fb.req_pool_indices.dtype)
++        out_loc = torch.cat([fb.out_cache_loc.to(torch.int64).view(bs, 1, n), loc3], 1).reshape(-1)
++        big = ForwardBatch(
++            forward_mode=fb.forward_mode,
++            batch_size=bs * P,
++            input_ids=expand_rows(fb.input_ids, bs, P),
++            req_pool_indices=rpi,
++            seq_lens=fb.seq_lens.repeat_interleave(P),
++            out_cache_loc=out_loc.to(fb.out_cache_loc.dtype),
++            seq_lens_sum=int(fb.seq_lens_sum) * P,
++            seq_lens_cpu=None if fb.seq_lens_cpu is None else fb.seq_lens_cpu.repeat_interleave(P),
++            positions=expand_rows(fb.positions, bs, P),
++            input_embeds=expand_rows(fb.input_embeds, bs, P),
++            spec_algorithm=fb.spec_algorithm,
++            spec_info=fb.spec_info,
++            capture_hidden_mode=fb.capture_hidden_mode,
++        )
++        return run(big, *a, **k)
++    finally:
++        alloc.free(locs)
++
++
++def install_worker(g):
++    if not ON:
++        return
++    if g.get("_D2T_TREE_STEP") is None:
++        raise RuntimeError("ARBORA_D2_DRAFTERS needs tree verification (ARBORA_D2_TREE=1)")
++    score = os.environ.get("ARBORA_D2_TREE_SCORE", "selector")
++    if score not in ("selector", "ddtree"):
++        raise RuntimeError(f"ARBORA_D2_DRAFTERS: ARBORA_D2_TREE_SCORE={score} is not supported (selector or ddtree)")
++
++    def scored(draft_model, hs, anchors):
++        if score == "selector":
++            cand, sc = lattice(draft_model, hs, anchors)
++            return cand, sc, None
++        b, gm = hs.shape[0], hs.shape[1]
++        ids, vals, lse = T._candidates_and_lse(draft_model, hs.reshape(b * gm, -1))
++        return ids.view(b, gm, -1), None, (vals - lse[:, None]).view(b, gm, -1)
++    from sglang.srt.speculative import dflash2_tree as T
++
++    W = g["DFlashWorkerV2"]
++    Sampler = g["_SelectorDraftSampler"]
++    lattice = g["_selector_lattice"]
++    init0 = W.__init__
++
++    def init(self, *a, **k):
++        global BLOCK
++        init0(self, *a, **k)
++        if self.selector is None:
++            raise RuntimeError("ARBORA_D2_DRAFTERS: the draft has no candidate selector")
++        if self.use_compact_draft_cache:
++            raise RuntimeError("ARBORA_D2_DRAFTERS: the windowed (compact) draft cache is not supported")
++        if int(self.page_size) != 1:
++            raise RuntimeError(f"ARBORA_D2_DRAFTERS: page size {self.page_size} is not supported (needs 1)")
++        BLOCK = int(self.block_size)
++        runner = self.draft_model_runner
++        run = runner.forward
++
++        def fwd(forward_batch, *fa, **fk):
++            return _expanded_forward(self, run, forward_batch, *fa, **fk)
++
++        runner.forward = fwd
++
++    W.__init__ = init
++
++    def call(self, hidden_states, input_ids):
++        nb = int(self.block_size)
++        blocks = hidden_states.shape[0] // nb
++        groups = blocks // P
++        if groups == 0:
++            return
++        hs = hidden_states.view(blocks, nb, -1)[: groups * P, 1:, :]
++        anchors = input_ids.view(blocks, nb)[: groups * P, 0]
++        cand, sc, lp = scored(self.draft_model, hs, anchors)
++        build_merged_into(self.d2t, cand, sc, groups, lp=lp)
++
++    Sampler.__call__ = call
++
++    def prop(self, *, draft_logits_output, bs, lm_head, anchor_token_ids, sampling_info):
++        if self.draft_model.lm_head is None:
++            self.draft_model.lm_head = lm_head
++        nb = int(self.block_size)
++        hid = draft_logits_output.hidden_states.view(bs * P, nb, -1)[:, 1:, :]
++        cand, sc, lp = scored(self.draft_model, hid, anchor_token_ids.repeat_interleave(P))
++        if getattr(self, "_d2t_eager", None) is None or self._d2t_eager["tokens"].shape[0] < bs:
++            self._d2t_eager = T._alloc(max(bs, 8), hid.device, nb - 1)
++        build_merged_into(self._d2t_eager, cand, sc, bs, lp=lp)
++        self._d2t_eager_fresh = True
++        return torch.zeros((bs, nb - 1), dtype=torch.int64, device=hid.device)
++
++    W._propose_selector_block = prop
+--- a/sglang/srt/models/dflash2_multi_fast.py
++++ b/sglang/srt/models/dflash2_multi_fast.py
+@@ -0,0 +1,1407 @@
++import math
++import os
++
++import torch
++import triton
++import triton.language as tl
++
++EXPERTS_MODE = os.environ.get("ARBORA_D2M_EXPERTS", "").strip()
++STREAM = os.environ.get("ARBORA_D2M_STREAM", "0") == "1"
++BUILD = os.environ.get("ARBORA_D2M_BUILD", "").strip()
++EXPAND = os.environ.get("ARBORA_D2M_EXPAND", "").strip()
++TAIL = os.environ.get("ARBORA_D2M_TAIL", "").strip()
++TOPK = os.environ.get("ARBORA_D2M_TOPK", "").strip()
++LAYERFUSE = os.environ.get("ARBORA_D2M_LAYERFUSE", "0") == "1"
++QKNR = os.environ.get("ARBORA_D2M_QKNR", "0") == "1"
++ATTN = os.environ.get("ARBORA_D2M_ATTN", "").strip()
++TRUNK = os.environ.get("ARBORA_D2M_TRUNK", "0") == "1"
++ARNORM = os.environ.get("ARBORA_D2M_ARNORM", "0") == "1"
++SMALLM = os.environ.get("ARBORA_D2M_SMALLM", "0") == "1"
++PREFETCH = os.environ.get("ARBORA_D2M_PREFETCH", "0") == "1"
++_HOOK = {}
++
++
++def _prep(conv, x):
++    if ARNORM:
++        from sglang.srt.models import dflash2_gconv as GC
++        return GC.prepare(conv, x.contiguous())
++    return conv.prepare(x)
++
++
++def _fin(conv, x, delta):
++    if ARNORM:
++        from sglang.srt.models import dflash2_gconv as GC
++        return GC.finish(conv, x.contiguous(), delta)
++    return conv.finish(x, delta)
++
++
++@triton.jit
++def _beam_kernel(sc_ptr, lp_ptr, cand_ptr, s_out, par_out, dep_out, tok_out,
++                 G: tl.constexpr, K: tl.constexpr, M: tl.constexpr, SEL: tl.constexpr,
++                 GP: tl.constexpr, MP: tl.constexpr, KP: tl.constexpr):
++    b = tl.program_id(0)
++    NEG = float("-inf")
++    BIG = 1 << 30
++    rk = tl.arange(0, KP)
++    rm = tl.arange(0, MP)
++    rg = tl.arange(0, GP)
++    kmask = rk < K
++    if SEL:
++        x = tl.load(sc_ptr + b * G * K * K + rk, mask=kmask, other=NEG).to(tl.float32)
++        mx = tl.max(x, 0)
++        lp0 = x - mx - tl.log(tl.sum(tl.where(kmask, tl.exp(x - mx), 0.0), 0))
++    else:
++        lp0 = tl.load(lp_ptr + b * G * K + rk, mask=kmask, other=NEG).to(tl.float32)
++    lp0 = tl.where(kmask, lp0, NEG)
++    s_row = tl.full([MP], NEG, tl.float32)
++    c_row = tl.zeros([MP], tl.int32)
++    for j in range(M):
++        v = tl.max(lp0, 0)
++        i = tl.min(tl.where(lp0 == v, rk, BIG), 0)
++        s_row = tl.where(rm == j, v, s_row)
++        c_row = tl.where(rm == j, i, c_row)
++        lp0 = tl.where(rk == i, NEG, lp0)
++    S = tl.where(rg[:, None] == 0, s_row[None, :], tl.full([GP, MP], NEG, tl.float32))
++    C = tl.where(rg[:, None] == 0, c_row[None, :], tl.zeros([GP, MP], tl.int32))
++    PB = tl.zeros([GP, MP], tl.int32)
++    flat = rm[:, None] * K + rk[None, :]
++    wk = (rm[:, None] < M) & kmask[None, :]
++    for d in range(1, G):
++        if SEL:
++            tr = tl.load(sc_ptr + ((b * G + d) * K + c_row[:, None]) * K + rk[None, :], mask=wk, other=NEG)
++            tr = tr.to(tl.float32)
++            tmx = tl.max(tr, 1)
++            tr = tr - tmx[:, None] - tl.log(tl.sum(tl.where(wk, tl.exp(tr - tmx[:, None]), 0.0), 1))[:, None]
++        else:
++            lpd = tl.load(lp_ptr + (b * G + d) * K + rk, mask=kmask, other=NEG).to(tl.float32)
++            tr = tl.broadcast_to(lpd[None, :], [MP, KP])
++        tot = tl.where(wk, s_row[:, None] + tr, NEG)
++        ns = tl.full([MP], NEG, tl.float32)
++        nc = tl.zeros([MP], tl.int32)
++        npb = tl.zeros([MP], tl.int32)
++        for j in range(M):
++            v = tl.max(tl.max(tot, 1), 0)
++            f = tl.min(tl.min(tl.where(tot == v, flat, BIG), 1), 0)
++            ns = tl.where(rm == j, v, ns)
++            nc = tl.where(rm == j, f % K, nc)
++            npb = tl.where(rm == j, f // K, npb)
++            tot = tl.where(flat == f, NEG, tot)
++        c_row = nc
++        s_row = ns
++        S = tl.where(rg[:, None] == d, ns[None, :], S)
++        C = tl.where(rg[:, None] == d, nc[None, :], C)
++        PB = tl.where(rg[:, None] == d, npb[None, :], PB)
++    gm = (rg[:, None] < G) & (rm[None, :] < M)
++    pos = rg[:, None] * MP + rm[None, :]
++    key = tl.where(gm, S - rg[:, None].to(tl.float32) * 1e-5, NEG)
++    chosen = pos < 0
++    for j in range(M):
++        v = tl.max(tl.max(key, 1), 0)
++        p = tl.min(tl.min(tl.where(key == v, pos, BIG), 1), 0)
++        chosen = chosen | (pos == p)
++        key = tl.where(pos == p, NEG, key)
++    ord_key = tl.where(chosen, rg[:, None].to(tl.float32) * 1e4 - S, float("inf"))
++    E = tl.full([GP, MP], -1, tl.int32)
++    for j in range(M):
++        v = tl.min(tl.min(ord_key, 1), 0)
++        p = tl.min(tl.min(tl.where(ord_key == v, pos, BIG), 1), 0)
++        dj = p // MP
++        sel = pos == p
++        cj = tl.sum(tl.sum(tl.where(sel, C, 0), 1), 0)
++        pbj = tl.sum(tl.sum(tl.where(sel, PB, 0), 1), 0)
++        sj = tl.sum(tl.sum(tl.where(sel, S, 0.0), 1), 0)
++        pe = tl.sum(tl.sum(tl.where((rg[:, None] == dj - 1) & (rm[None, :] == pbj), E, 0), 1), 0)
++        pj = tl.where(dj == 0, -1, pe)
++        t = tl.load(cand_ptr + (b * G + dj) * K + cj)
++        E = tl.where(sel, j, E)
++        ord_key = tl.where(sel, float("inf"), ord_key)
++        tl.store(s_out + b * M + j, sj)
++        tl.store(par_out + b * M + j, pj)
++        tl.store(dep_out + b * M + j, dj + 1)
++        tl.store(tok_out + b * M + j, t)
++
++
++@triton.jit
++def _merge_kernel(s_ptr, par_ptr, dep_ptr, tok_ptr, tok_out, par_out, dep_out, anc_out, nxt_out, sib_out, log_p,
++                  P: tl.constexpr, M: tl.constexpr, G: tl.constexpr, N: tl.constexpr,
++                  UP: tl.constexpr, NP: tl.constexpr):
++    b = tl.program_id(0)
++    U: tl.constexpr = P * M
++    NEG = float("-inf")
++    BIG = 1 << 30
++    ru = tl.arange(0, UP)
++    cu = tl.arange(0, UP)
++    um = ru < U
++    base = b * U
++    s = tl.load(s_ptr + base + ru, mask=um, other=NEG)
++    lpar = tl.load(par_ptr + base + ru, mask=um, other=-1)
++    dep = tl.load(dep_ptr + base + ru, mask=um, other=-1)
++    tok = tl.load(tok_ptr + base + ru, mask=um, other=-1)
++    gpar = tl.where(lpar >= 0, (ru // M) * M + lpar, -1)
++    rep = ru
++    same_dt = (dep[:, None] == dep[None, :]) & (tok[:, None] == tok[None, :]) & um[:, None] & um[None, :]
++    for d in range(1, G + 1):
++        rpar = tl.sum(tl.where(gpar[:, None] == cu[None, :], rep[None, :], 0), 1)
++        rpar = tl.where(gpar >= 0, rpar, -1)
++        eq = same_dt & (rpar[:, None] == rpar[None, :]) & (dep[:, None] == d)
++        cand = tl.min(tl.where(eq, cu[None, :], BIG), 1)
++        rep = tl.where((dep == d) & um, cand, rep)
++    same = (rep[:, None] == rep[None, :]) & um[:, None] & um[None, :]
++    mx = tl.max(tl.where(same, s[None, :], NEG), 1)
++    se = tl.sum(tl.where(same, tl.exp(s[None, :] - mx[:, None]), 0.0), 1)
++    merged = mx + tl.log(se) - log_p
++    unique = (rep == ru) & um
++    key = tl.where(unique, merged - (dep - 1).to(tl.float32) * 1e-5, NEG)
++    chosen = ru < 0
++    for j in range(M):
++        v = tl.max(key, 0)
++        p = tl.min(tl.where(key == v, ru, BIG), 0)
++        chosen = chosen | (ru == p)
++        key = tl.where(ru == p, NEG, key)
++    ord_key = tl.where(chosen, dep.to(tl.float32) * 1e4 - merged, float("inf"))
++    node = tl.full([UP], -1, tl.int32)
++    rn = tl.arange(0, NP)
++    par_n = tl.full([NP], -1, tl.int32)
++    dep_n = tl.zeros([NP], tl.int32)
++    tok_v = tl.zeros([NP], tl.int64)
++    rpar_all = tl.sum(tl.where(gpar[:, None] == cu[None, :], rep[None, :], 0), 1)
++    for j in range(M):
++        v = tl.min(ord_key, 0)
++        p = tl.min(tl.where(ord_key == v, ru, BIG), 0)
++        sel = ru == p
++        dj = tl.sum(tl.where(sel, dep, 0), 0)
++        tj = tl.sum(tl.where(sel, tok, 0), 0)
++        rp = tl.sum(tl.where(sel, rpar_all, 0), 0)
++        pn = tl.sum(tl.where(ru == rp, node, 0), 0)
++        pj = tl.where(dj == 1, 0, pn)
++        node = tl.where(sel, j + 1, node)
++        ord_key = tl.where(sel, float("inf"), ord_key)
++        par_n = tl.where(rn == j + 1, pj, par_n)
++        dep_n = tl.where(rn == j + 1, dj, dep_n)
++        tok_v = tl.where(rn == j, tj.to(tl.int64), tok_v)
++    nm = rn < N
++    ci = tl.arange(0, NP)
++    anc = (rn[:, None] == ci[None, :])
++    for i in range(1, N):
++        pi = tl.sum(tl.where(rn == i, par_n, 0), 0)
++        prow = tl.max(tl.where(rn[:, None] == pi, anc.to(tl.int32), 0), 0) > 0
++        anc = tl.where(rn[:, None] == i, prow[None, :] | (ci[None, :] == i), anc)
++    child = (par_n[None, :] == rn[:, None]) & (ci[None, :] > 0) & (ci[None, :] < N)
++    nxt = tl.min(tl.where(child, ci[None, :], BIG), 1)
++    sib = (par_n[:, None] == par_n[None, :]) & (ci[None, :] > rn[:, None]) & (rn[:, None] > 0) & (ci[None, :] < N)
++    nsb = tl.min(tl.where(sib, ci[None, :], BIG), 1)
++    tl.store(tok_out + b * M + rn, tok_v, mask=rn < M)
++    tl.store(par_out + b * N + rn, par_n.to(tl.int64), mask=nm)
++    tl.store(dep_out + b * N + rn, dep_n.to(tl.int64), mask=nm)
++    tl.store(anc_out + b * N * N + rn[:, None] * N + ci[None, :], anc.to(tl.uint8), mask=nm[:, None] & (ci[None, :] < N))
++    tl.store(nxt_out + b * N + rn, tl.where(nxt < BIG, nxt, -1).to(tl.int64), mask=nm)
++    tl.store(sib_out + b * N + rn, tl.where(nsb < BIG, nsb, -1).to(tl.int64), mask=nm)
++
++
++@triton.jit
++def _pack(score, idx):
++    b = score.to(tl.int32, bitcast=True)
++    k = b ^ ((b >> 31) & 0x7FFFFFFF)
++    return (k.to(tl.int64) << 32) | (4294967295 - idx.to(tl.int64))
++
++
++@triton.jit
++def _unidx(key):
++    return (4294967295 - (key & 4294967295)).to(tl.int32)
++
++
++@triton.jit
++def _unscore(key):
++    k = (key >> 32).to(tl.int32)
++    return (k ^ ((k >> 31) & 0x7FFFFFFF)).to(tl.float32, bitcast=True)
++
++
++@triton.jit
++def _tree_sort_kernel(cand_ptr, sc_ptr, lp_ptr, scr_ptr, fscr_ptr, tok_out, par_out, dep_out, anc_out, nxt_out, sib_out,
++                      log_p, P: tl.constexpr, PP: tl.constexpr, G: tl.constexpr, K: tl.constexpr, M: tl.constexpr,
++                      MP: tl.constexpr, FP: tl.constexpr, AP: tl.constexpr, UP: tl.constexpr, NP: tl.constexpr,
++                      SEL: tl.constexpr):
++    b = tl.program_id(0)
++    NEG = float("-inf")
++    LOW = -9223372036854775807 - 1
++    GM: tl.constexpr = G * MP
++    rp = tl.arange(0, PP)
++    pm = rp < P
++    blk = b * P + rp
++    rf = tl.arange(0, FP)
++    rm = tl.arange(0, MP)
++    rk = tl.arange(0, K)
++    ra = tl.arange(0, AP)
++    SW: tl.constexpr = FP if FP > AP else AP
++    srt = scr_ptr + b * (PP * SW + 4 * PP * GM + 4 * UP)
++    Ha = srt + PP * SW
++    PHa = Ha + PP * GM
++    Ta = PHa + PP * GM
++    Ca = Ta + PP * GM
++    Ub = Ca + PP * GM
++    Sa = fscr_ptr + b * (PP * GM + 2 * UP)
++    Uf = Sa + PP * GM
++    if SEL:
++        x = tl.load(sc_ptr + blk[:, None] * (G * K * K) + rf[None, :], mask=pm[:, None] & (rf[None, :] < K), other=NEG).to(tl.float32)
++        mx = tl.max(x, 1)
++        x = x - mx[:, None] - tl.log(tl.sum(tl.where(rf[None, :] < K, tl.exp(x - mx[:, None]), 0.0), 1))[:, None]
++    else:
++        x = tl.load(lp_ptr + blk[:, None] * (G * K) + rf[None, :], mask=pm[:, None] & (rf[None, :] < K), other=NEG).to(tl.float32)
++    key = tl.sort(tl.where(pm[:, None] & (rf[None, :] < K), _pack(x, rf[None, :]), LOW), 1, descending=True)
++    tl.store(srt + rp[:, None] * SW + rf[None, :], key)
++    tl.debug_barrier()
++    kk = tl.load(srt + rp[:, None] * SW + rm[None, :])
++    ok = pm[:, None] & (rm[None, :] < M) & (rm[None, :] < K)
++    c = tl.where(ok, _unidx(kk), 0)
++    t = tl.load(cand_ptr + blk[:, None] * (G * K) + c, mask=ok, other=0)
++    o2 = rp[:, None] * GM + rm[None, :]
++    tl.store(Sa + o2, tl.where(ok, _unscore(kk), NEG))
++    tl.store(Ha + o2, t + 1)
++    tl.store(PHa + o2, tl.zeros([PP, MP], tl.int64))
++    tl.store(Ta + o2, t)
++    tl.store(Ca + o2, c.to(tl.int64))
++    tl.debug_barrier()
++    w3 = rm[None, :, None]
++    k3 = rk[None, None, :]
++    p3 = rp[:, None, None]
++    ok3 = (p3 < P) & (w3 < M) & (k3 < K)
++    for d in range(1, G):
++        sw = tl.load(Sa + p3 * GM + (d - 1) * MP + w3, mask=ok3, other=NEG)
++        cw = tl.load(Ca + p3 * GM + (d - 1) * MP + w3, mask=ok3, other=0)
++        if SEL:
++            tr = tl.load(sc_ptr + ((b * P + p3) * G + d) * (K * K) + cw * K + k3, mask=ok3, other=NEG).to(tl.float32)
++            tmx = tl.max(tr, 2)
++            tr = tr - tmx[:, :, None] - tl.log(tl.sum(tl.exp(tr - tmx[:, :, None]), 2))[:, :, None]
++        else:
++            tr = tl.load(lp_ptr + ((b * P + p3) * G + d) * K + k3 + w3 * 0, mask=ok3, other=NEG).to(tl.float32)
++        tot = tl.where(ok3, sw + tr, NEG)
++        f3 = w3 * K + k3
++        key3 = tl.where(ok3, _pack(tot, f3), LOW)
++        key = tl.sort(tl.reshape(key3, [PP, FP]), 1, descending=True)
++        tl.debug_barrier()
++        tl.store(srt + rp[:, None] * SW + rf[None, :], key)
++        tl.debug_barrier()
++        kk = tl.load(srt + rp[:, None] * SW + rm[None, :])
++        ok = pm[:, None] & (rm[None, :] < M)
++        f = _unidx(kk)
++        pi = f // K
++        nc = f % K
++        nt = tl.load(cand_ptr + (blk[:, None] * G + d) * K + nc, mask=ok, other=0)
++        ph = tl.load(Ha + rp[:, None] * GM + (d - 1) * MP + pi, mask=ok, other=0)
++        o2 = rp[:, None] * GM + d * MP + rm[None, :]
++        tl.store(Sa + o2, tl.where(ok, _unscore(kk), NEG))
++        tl.store(Ha + o2, ph * 1000003 + nt + 1)
++        tl.store(PHa + o2, ph)
++        tl.store(Ta + o2, nt)
++        tl.store(Ca + o2, nc.to(tl.int64))
++        tl.debug_barrier()
++    dA = ra // MP
++    okA = pm[:, None] & (dA[None, :] < G) & ((ra % MP)[None, :] < M)
++    SA = tl.load(Sa + rp[:, None] * GM + ra[None, :], mask=okA, other=NEG)
++    key = tl.sort(tl.where(okA, _pack(SA - dA[None, :].to(tl.float32) * 1e-5, ra[None, :]), LOW), 1, descending=True)
++    tl.debug_barrier()
++    tl.store(srt + rp[:, None] * SW + ra[None, :], key)
++    tl.debug_barrier()
++    okm = pm[:, None] & (rm[None, :] < M)
++    e = tl.where(okm, _unidx(tl.load(srt + rp[:, None] * SW + rm[None, :])), 0)
++    src = rp[:, None] * GM + e
++    dst = rp[:, None] * M + rm[None, :]
++    tl.store(Uf + dst, tl.load(Sa + src, mask=okm, other=NEG), mask=okm)
++    tl.store(Ub + 0 * UP + dst, tl.load(Ha + src, mask=okm, other=0), mask=okm)
++    tl.store(Ub + 1 * UP + dst, tl.load(PHa + src, mask=okm, other=0), mask=okm)
++    tl.store(Ub + 2 * UP + dst, tl.load(Ta + src, mask=okm, other=0), mask=okm)
++    tl.store(Ub + 3 * UP + dst, (e // MP).to(tl.int64), mask=okm)
++    tl.debug_barrier()
++    U: tl.constexpr = P * M
++    ru = tl.arange(0, UP)
++    um = ru < U
++    s = tl.load(Uf + ru, mask=um, other=NEG)
++    h = tl.load(Ub + 0 * UP + ru, mask=um, other=0)
++    dep = tl.load(Ub + 3 * UP + ru, mask=um, other=0).to(tl.int32)
++    eq = (h[:, None] == h[None, :]) & um[:, None] & um[None, :]
++    mx = tl.max(tl.where(eq, s[None, :], NEG), 1)
++    merged = mx + tl.log(tl.sum(tl.where(eq, tl.exp(s[None, :] - mx[:, None]), 0.0), 1)) - log_p
++    fo = (tl.min(tl.where(eq, ru[None, :], 1 << 30), 1) == ru) & um
++    key = tl.sort(tl.where(fo, _pack(merged - dep.to(tl.float32) * 1e-5, ru), LOW), 0, descending=True)
++    tl.store(Uf + UP + ru, merged)
++    tl.debug_barrier()
++    tl.store(srt + ru, key)
++    tl.debug_barrier()
++    pk = tl.where(rm < M, _unidx(tl.load(srt + rm)), 0)
++    pdep = tl.load(Ub + 3 * UP + pk, mask=rm < M, other=0).to(tl.float32)
++    pmg = tl.load(Uf + UP + pk, mask=rm < M, other=0.0)
++    okey = tl.sort(tl.where(rm < M, _pack(-(pdep * 1e4 - pmg), rm), LOW), 0, descending=True)
++    tl.debug_barrier()
++    tl.store(srt + UP + rm, pk.to(tl.int64))
++    tl.store(srt + UP + MP + rm, okey)
++    tl.debug_barrier()
++    rn = tl.arange(0, NP)
++    on = (rn >= 1) & (rn < M + 1)
++    ordj = _unidx(tl.load(srt + UP + MP + rn - 1, mask=on, other=0))
++    ent = tl.load(srt + UP + ordj, mask=on, other=0).to(tl.int32)
++    nh = tl.load(Ub + 0 * UP + ent, mask=on, other=-1)
++    nph = tl.load(Ub + 1 * UP + ent, mask=on, other=-2)
++    nt = tl.load(Ub + 2 * UP + ent, mask=on, other=0)
++    nd = tl.load(Ub + 3 * UP + ent, mask=on, other=0).to(tl.int32)
++    ci = tl.arange(0, NP)
++    match = (nph[:, None] == nh[None, :]) & on[None, :]
++    pmn = tl.min(tl.where(match, ci[None, :], 1 << 30), 1)
++    par_n = tl.where(on, tl.where(nd == 0, 0, pmn), -1)
++    dep_n = tl.where(on, nd + 1, 0)
++    N: tl.constexpr = M + 1
++    nm = rn < N
++    anc = (rn[:, None] == ci[None, :])
++    for i in range(1, N):
++        pi = tl.sum(tl.where(rn == i, par_n, 0), 0)
++        prow = tl.max(tl.where(rn[:, None] == pi, anc.to(tl.int32), 0), 0) > 0
++        anc = tl.where(rn[:, None] == i, prow[None, :] | (ci[None, :] == i), anc)
++    child = (par_n[None, :] == rn[:, None]) & (ci[None, :] > 0) & (ci[None, :] < N)
++    nxt = tl.min(tl.where(child, ci[None, :], 1 << 30), 1)
++    sib = (par_n[:, None] == par_n[None, :]) & (ci[None, :] > rn[:, None]) & (rn[:, None] > 0) & (ci[None, :] < N)
++    nsb = tl.min(tl.where(sib, ci[None, :], 1 << 30), 1)
++    tl.store(tok_out + b * M + rn - 1, nt, mask=on)
++    tl.store(par_out + b * N + rn, par_n.to(tl.int64), mask=nm)
++    tl.store(dep_out + b * N + rn, dep_n.to(tl.int64), mask=nm)
++    tl.store(anc_out + b * N * N + rn[:, None] * N + ci[None, :], anc.to(tl.uint8), mask=nm[:, None] & (ci[None, :] < N))
++    tl.store(nxt_out + b * N + rn, tl.where(nxt < (1 << 30), nxt, -1).to(tl.int64), mask=nm)
++    tl.store(sib_out + b * N + rn, tl.where(nsb < (1 << 30), nsb, -1).to(tl.int64), mask=nm)
++
++
++@triton.jit
++def _beam_sort_kernel(cand_ptr, sc_ptr, lp_ptr, scr_ptr, fscr_ptr, u_ptr, uf_ptr,
++                      P: tl.constexpr, G: tl.constexpr, K: tl.constexpr, M: tl.constexpr, MP: tl.constexpr,
++                      FP: tl.constexpr, AP: tl.constexpr, UP: tl.constexpr, SEL: tl.constexpr):
++    blk = tl.program_id(0)
++    req = blk // P
++    dr = blk % P
++    NEG = float("-inf")
++    LOW = -9223372036854775807 - 1
++    GM: tl.constexpr = G * MP
++    SW: tl.constexpr = FP if FP > AP else AP
++    rf = tl.arange(0, FP)
++    rm = tl.arange(0, MP)
++    rk = tl.arange(0, K)
++    ra = tl.arange(0, AP)
++    srt = scr_ptr + blk * (SW + 4 * GM)
++    Ha = srt + SW
++    PHa = Ha + GM
++    Ta = PHa + GM
++    Ca = Ta + GM
++    Sa = fscr_ptr + blk * GM
++    cb = cand_ptr + blk * (G * K)
++    kmask = rf < K
++    if SEL:
++        x = tl.load(sc_ptr + blk * (G * K * K) + rf, mask=kmask, other=NEG).to(tl.float32)
++        mx = tl.max(x, 0)
++        x = x - mx - tl.log(tl.sum(tl.where(kmask, tl.exp(x - mx), 0.0), 0))
++    else:
++        x = tl.load(lp_ptr + blk * (G * K) + rf, mask=kmask, other=NEG).to(tl.float32)
++    key = tl.sort(tl.where(kmask, _pack(x, rf), LOW), 0, descending=True)
++    tl.store(srt + rf, key)
++    tl.debug_barrier()
++    kk = tl.load(srt + rm)
++    ok = (rm < M) & (rm < K)
++    c = tl.where(ok, _unidx(kk), 0)
++    t = tl.load(cb + c, mask=ok, other=0)
++    tl.store(Sa + rm, tl.where(ok, _unscore(kk), NEG))
++    tl.store(Ha + rm, t + 1)
++    tl.store(PHa + rm, tl.zeros([MP], tl.int64))
++    tl.store(Ta + rm, t)
++    tl.store(Ca + rm, c.to(tl.int64))
++    tl.debug_barrier()
++    w2 = rm[:, None]
++    k2 = rk[None, :]
++    ok2 = (w2 < M) & (k2 < K)
++    for d in range(1, G):
++        sw = tl.load(Sa + (d - 1) * MP + w2 + k2 * 0, mask=ok2, other=NEG)
++        cw = tl.load(Ca + (d - 1) * MP + w2 + k2 * 0, mask=ok2, other=0)
++        if SEL:
++            tr = tl.load(sc_ptr + (blk * G + d) * (K * K) + cw * K + k2, mask=ok2, other=NEG).to(tl.float32)
++            tmx = tl.max(tr, 1)
++            tr = tr - tmx[:, None] - tl.log(tl.sum(tl.exp(tr - tmx[:, None]), 1))[:, None]
++        else:
++            tr = tl.load(lp_ptr + (blk * G + d) * K + k2 + w2 * 0, mask=ok2, other=NEG).to(tl.float32)
++        key2 = tl.where(ok2, _pack(tl.where(ok2, sw + tr, NEG), w2 * K + k2), LOW)
++        key = tl.sort(tl.reshape(key2, [FP]), 0, descending=True)
++        tl.debug_barrier()
++        tl.store(srt + rf, key)
++        tl.debug_barrier()
++        kk = tl.load(srt + rm)
++        om = rm < M
++        f = _unidx(kk)
++        pi = f // K
++        nc = f % K
++        nt = tl.load(cb + d * K + nc, mask=om, other=0)
++        ph = tl.load(Ha + (d - 1) * MP + pi, mask=om, other=0)
++        tl.store(Sa + d * MP + rm, tl.where(om, _unscore(kk), NEG))
++        tl.store(Ha + d * MP + rm, ph * 1000003 + nt + 1)
++        tl.store(PHa + d * MP + rm, ph)
++        tl.store(Ta + d * MP + rm, nt)
++        tl.store(Ca + d * MP + rm, nc.to(tl.int64))
++        tl.debug_barrier()
++    dA = ra // MP
++    okA = (dA < G) & ((ra % MP) < M)
++    SA = tl.load(Sa + ra, mask=okA, other=NEG)
++    key = tl.sort(tl.where(okA, _pack(SA - dA.to(tl.float32) * 1e-5, ra), LOW), 0, descending=True)
++    tl.debug_barrier()
++    tl.store(srt + ra, key)
++    tl.debug_barrier()
++    om = rm < M
++    e = tl.where(om, _unidx(tl.load(srt + rm)), 0)
++    dst = dr * M + rm
++    ub = u_ptr + req * (4 * UP)
++    tl.store(uf_ptr + req * (2 * UP) + dst, tl.load(Sa + e, mask=om, other=NEG), mask=om)
++    tl.store(ub + 0 * UP + dst, tl.load(Ha + e, mask=om, other=0), mask=om)
++    tl.store(ub + 1 * UP + dst, tl.load(PHa + e, mask=om, other=0), mask=om)
++    tl.store(ub + 2 * UP + dst, tl.load(Ta + e, mask=om, other=0), mask=om)
++    tl.store(ub + 3 * UP + dst, (e // MP).to(tl.int64), mask=om)
++
++
++@triton.jit
++def _merge_sort_kernel(u_ptr, uf_ptr, scr_ptr, tok_out, par_out, dep_out, anc_out, nxt_out, sib_out, log_p,
++                       P: tl.constexpr, M: tl.constexpr, MP: tl.constexpr, UP: tl.constexpr, NP: tl.constexpr):
++    b = tl.program_id(0)
++    NEG = float("-inf")
++    LOW = -9223372036854775807 - 1
++    U: tl.constexpr = P * M
++    ub = u_ptr + b * (4 * UP)
++    uf = uf_ptr + b * (2 * UP)
++    srt = scr_ptr + b * (UP + 2 * MP)
++    ru = tl.arange(0, UP)
++    rm = tl.arange(0, MP)
++    um = ru < U
++    s = tl.load(uf + ru, mask=um, other=NEG)
++    h = tl.load(ub + 0 * UP + ru, mask=um, other=0)
++    dep = tl.load(ub + 3 * UP + ru, mask=um, other=0).to(tl.int32)
++    eq = (h[:, None] == h[None, :]) & um[:, None] & um[None, :]
++    mx = tl.max(tl.where(eq, s[None, :], NEG), 1)
++    merged = mx + tl.log(tl.sum(tl.where(eq, tl.exp(s[None, :] - mx[:, None]), 0.0), 1)) - log_p
++    fo = (tl.min(tl.where(eq, ru[None, :], 1 << 30), 1) == ru) & um
++    key = tl.sort(tl.where(fo, _pack(merged - dep.to(tl.float32) * 1e-5, ru), LOW), 0, descending=True)
++    tl.store(uf + UP + ru, merged)
++    tl.store(srt + ru, key)
++    tl.debug_barrier()
++    pk = tl.where(rm < M, _unidx(tl.load(srt + rm)), 0)
++    pdep = tl.load(ub + 3 * UP + pk, mask=rm < M, other=0).to(tl.float32)
++    pmg = tl.load(uf + UP + pk, mask=rm < M, other=0.0)
++    okey = tl.sort(tl.where(rm < M, _pack(-(pdep * 1e4 - pmg), rm), LOW), 0, descending=True)
++    tl.store(srt + UP + rm, pk.to(tl.int64))
++    tl.store(srt + UP + MP + rm, okey)
++    tl.debug_barrier()
++    rn = tl.arange(0, NP)
++    on = (rn >= 1) & (rn < M + 1)
++    ordj = _unidx(tl.load(srt + UP + MP + rn - 1, mask=on, other=0))
++    ent = tl.load(srt + UP + ordj, mask=on, other=0).to(tl.int32)
++    nh = tl.load(ub + 0 * UP + ent, mask=on, other=-1)
++    nph = tl.load(ub + 1 * UP + ent, mask=on, other=-2)
++    nt = tl.load(ub + 2 * UP + ent, mask=on, other=0)
++    nd = tl.load(ub + 3 * UP + ent, mask=on, other=0).to(tl.int32)
++    ci = tl.arange(0, NP)
++    match = (nph[:, None] == nh[None, :]) & on[None, :]
++    pmn = tl.min(tl.where(match, ci[None, :], 1 << 30), 1)
++    par_n = tl.where(on, tl.where(nd == 0, 0, pmn), -1)
++    dep_n = tl.where(on, nd + 1, 0)
++    N: tl.constexpr = M + 1
++    nm = rn < N
++    anc = (rn[:, None] == ci[None, :])
++    for i in range(1, N):
++        pi = tl.sum(tl.where(rn == i, par_n, 0), 0)
++        prow = tl.max(tl.where(rn[:, None] == pi, anc.to(tl.int32), 0), 0) > 0
++        anc = tl.where(rn[:, None] == i, prow[None, :] | (ci[None, :] == i), anc)
++    child = (par_n[None, :] == rn[:, None]) & (ci[None, :] > 0) & (ci[None, :] < N)
++    nxt = tl.min(tl.where(child, ci[None, :], 1 << 30), 1)
++    sib = (par_n[:, None] == par_n[None, :]) & (ci[None, :] > rn[:, None]) & (rn[:, None] > 0) & (ci[None, :] < N)
++    nsb = tl.min(tl.where(sib, ci[None, :], 1 << 30), 1)
++    tl.store(tok_out + b * M + rn - 1, nt, mask=on)
++    tl.store(par_out + b * N + rn, par_n.to(tl.int64), mask=nm)
++    tl.store(dep_out + b * N + rn, dep_n.to(tl.int64), mask=nm)
++    tl.store(anc_out + b * N * N + rn[:, None] * N + ci[None, :], anc.to(tl.uint8), mask=nm[:, None] & (ci[None, :] < N))
++    tl.store(nxt_out + b * N + rn, tl.where(nxt < (1 << 30), nxt, -1).to(tl.int64), mask=nm)
++    tl.store(sib_out + b * N + rn, tl.where(nsb < (1 << 30), nsb, -1).to(tl.int64), mask=nm)
++
++
++def build_tree_sorted2(buf, cand, groups, p, sc=None, lp=None):
++    blocks, g, k = int(cand.shape[0]), int(cand.shape[1]), int(cand.shape[2])
++    m = g
++    mp = triton.next_power_of_2(m)
++    fp = mp * triton.next_power_of_2(k)
++    ap = triton.next_power_of_2(g * mp)
++    up = triton.next_power_of_2(p * m)
++    sw = max(fp, ap)
++    key = ("sort2", cand.device.index, groups, p, m, k)
++    z = _SCRATCH.get(key)
++    if z is None:
++        dev = cand.device
++        e = lambda n, dt: torch.empty(n, dtype=dt, device=dev)
++        z = (e(blocks * (sw + 4 * g * mp), torch.int64), e(blocks * g * mp, torch.float32),
++             e(groups * 4 * up, torch.int64), e(groups * 2 * up, torch.float32), e(groups * (up + 2 * mp), torch.int64))
++        _SCRATCH[key] = z
++    sel = sc is not None
++    src_sc = sc.contiguous() if sel else cand
++    src_lp = lp.contiguous() if not sel else cand
++    _beam_sort_kernel[(blocks,)](cand.contiguous(), src_sc, src_lp, z[0], z[1], z[2], z[3], P=p, G=g, K=k, M=m, MP=mp,
++                                 FP=fp, AP=ap, UP=up, SEL=sel, num_warps=4)
++    _merge_sort_kernel[(groups,)](z[2], z[3], z[4], buf["tokens"], buf["parent"], buf["depth"], buf["anc"].view(torch.uint8),
++                                  buf["next_token"], buf["next_sibling"], math.log(p), P=p, M=m, MP=mp, UP=up,
++                                  NP=triton.next_power_of_2(m + 1), num_warps=4)
++
++
++def build_tree_sorted(buf, cand, groups, p, sc=None, lp=None):
++    blocks, g, k = int(cand.shape[0]), int(cand.shape[1]), int(cand.shape[2])
++    m = g
++    pp = triton.next_power_of_2(p)
++    mp = triton.next_power_of_2(m)
++    fp = mp * triton.next_power_of_2(k)
++    ap = triton.next_power_of_2(g * mp)
++    up = triton.next_power_of_2(p * m)
++    sw = max(fp, ap)
++    key = ("sort", cand.device.index, groups, p, m, k)
++    z = _SCRATCH.get(key)
++    if z is None:
++        dev = cand.device
++        z = (torch.empty(groups * (pp * sw + 4 * pp * g * mp + 4 * up), dtype=torch.int64, device=dev),
++             torch.empty(groups * (pp * g * mp + 2 * up), dtype=torch.float32, device=dev))
++        _SCRATCH[key] = z
++    sel = sc is not None
++    src_sc = sc.contiguous() if sel else cand
++    src_lp = lp.contiguous() if not sel else cand
++    _tree_sort_kernel[(groups,)](cand.contiguous(), src_sc, src_lp, z[0], z[1], buf["tokens"], buf["parent"], buf["depth"],
++                                 buf["anc"].view(torch.uint8), buf["next_token"], buf["next_sibling"], math.log(p),
++                                 P=p, PP=pp, G=g, K=k, M=m, MP=mp, FP=fp, AP=ap, UP=up,
++                                 NP=triton.next_power_of_2(m + 1), SEL=sel, num_warps=4)
++
++
++_SCRATCH = {}
++
++
++def build_merged_triton(buf, cand, groups, p, sc=None, lp=None):
++    blocks, g, k = int(cand.shape[0]), int(cand.shape[1]), int(cand.shape[2])
++    m = g
++    key = (cand.device.index, blocks, m)
++    sc_buf = _SCRATCH.get(key)
++    if sc_buf is None:
++        dev = cand.device
++        sc_buf = (torch.empty(blocks * m, dtype=torch.float32, device=dev), torch.empty(blocks * m, dtype=torch.int32, device=dev),
++                  torch.empty(blocks * m, dtype=torch.int32, device=dev), torch.empty(blocks * m, dtype=torch.int64, device=dev))
++        _SCRATCH[key] = sc_buf
++    s_b, par_b, dep_b, tok_b = sc_buf
++    sel = sc is not None
++    src_sc = sc.contiguous() if sel else cand
++    src_lp = lp.contiguous() if not sel else cand
++    cand = cand.contiguous()
++    _beam_kernel[(blocks,)](src_sc, src_lp, cand, s_b, par_b, dep_b, tok_b, G=g, K=k, M=m, SEL=sel,
++                            GP=triton.next_power_of_2(g), MP=triton.next_power_of_2(m), KP=triton.next_power_of_2(k),
++                            num_warps=2)
++    _merge_kernel[(groups,)](s_b, par_b, dep_b, tok_b, buf["tokens"], buf["parent"], buf["depth"],
++                             buf["anc"].view(torch.uint8), buf["next_token"], buf["next_sibling"], math.log(p),
++                             P=p, M=m, G=g, N=m + 1, UP=triton.next_power_of_2(p * m), NP=triton.next_power_of_2(m + 1),
++                             num_warps=4)
++
++
++_ALIGN = {}
++
++
++def _static_align(rows, block, p, experts, device):
++    key = (device.index, rows, block, p, experts)
++    a = _ALIGN.get(key)
++    if a is None:
++        nb = rows // block
++        sorted_ids = torch.arange(rows, dtype=torch.int32, device=device)
++        eids = torch.tensor([experts[i % p] for i in range(nb)], dtype=torch.int32, device=device)
++        npost = torch.tensor([rows], dtype=torch.int32, device=device)
++        ids = eids.repeat_interleave(block).view(rows, 1)
++        wts = torch.ones((rows, 1), dtype=torch.float32, device=device)
++        a = (sorted_ids, eids, npost, ids, wts)
++        _ALIGN[key] = a
++    return a
++
++
++def _build_marlin(F, w13, wd):
++    from sglang.srt.layers.quantization.marlin_utils import marlin_moe_permute_scales
++
++    def one(w):
++        k = int(w.shape[2])
++        group = 128 if k % 128 == 0 else 64
++        if k % group:
++            raise ValueError(f"ARBORA_D2M_EXPERTS=marlin: input width {k} is not a multiple of 64")
++        qs, ss = [], []
++        for e in range(w.shape[0]):
++            q, sc = F._quantize_group_symmetric(w[e:e + 1], 4, group)
++            qs.append(q)
++            ss.append(sc)
++        q, sc = torch.cat(qs, 0), torch.cat(ss, 0)
++        c = F._unpack_int4_nibbles(q)
++        kk, nn = c.shape[2], c.shape[1]
++        wm = F._moe_repack(F._pack_gptq_from_nibbles(c, 4), kk, nn)
++        sm = marlin_moe_permute_scales(sc.permute(0, 2, 1).contiguous(), kk, nn, group)
++        return wm.contiguous(), sm.contiguous()
++
++    w13m, s13m = one(w13)
++    wdm, sdm = one(wd)
++    return w13m, s13m, wdm, sdm
++
++
++def _install_topk(ns):
++    from sglang.srt.models import dflash2_topk16 as T16
++
++    def radix(scores, k):
++        if int(k) != 16 or scores.dim() != 2:
++            return orig(scores, k)
++        return T16.topk16(scores.contiguous())
++
++    orig = ns["_radix_topk"]
++    ns["_radix_topk"] = radix
++    import sys
++
++    TKm = sys.modules.get("sglang.srt.speculative.dflash2_tree_kernels")
++    if TKm is None:
++        from sglang.srt.speculative import dflash2_tree_kernels as TKm
++    lse0 = TKm.topk_lse
++
++    def topk_lse(logits, k, chunk=8192):
++        if int(k) != 16 or logits.dim() != 2:
++            return lse0(logits, k, chunk)
++        return T16.topk16_lse(logits.contiguous(), k)
++
++    TKm.topk_lse = topk_lse
++
++
++def install_model(ns):
++    import sys
++
++    MDRAFT = sys.modules["sglang.srt.models.dflash2_multi_drafter"]
++    if TOPK:
++        if TOPK != "triton":
++            raise RuntimeError(f"ARBORA_D2M_TOPK={TOPK}: only triton")
++        _install_topk(ns)
++    if LAYERFUSE:
++        _install_layerfuse(ns)
++    if QKNR:
++        _install_qknr(ns)
++    if ARNORM:
++        _install_arnorm(ns)
++    if SMALLM:
++        _install_smallm(ns)
++    if not MDRAFT.ON or EXPERTS_MODE != "marlin":
++        return
++    if not MDRAFT.NO_DRAFTER0:
++        raise RuntimeError("ARBORA_D2M_EXPERTS needs ARBORA_D2_NO_DRAFTER0=1 (every drafter one expert)")
++    from sglang.srt.distributed.communication_op import tensor_model_parallel_all_reduce
++    from sglang.srt.runtime_context import get_parallel
++    F = sys.modules["sglang.srt.models.dflash2_exd_fast"]
++    Out = ns["ExDMLPOutput"]
++    base_fwd = ns["exd_mlp_forward"]
++    P = MDRAFT.P
++    experts = tuple(MDRAFT.forced_experts())
++
++    def reduce(x):
++        return tensor_model_parallel_all_reduce(x) if int(get_parallel().tp_size) > 1 else x
++
++    def shared_partial(shared, x):
++        gu, _ = shared.gate_up_proj(x)
++        return torch.nn.functional.linear(shared.act_fn(gu), shared.down_proj.weight)
++
++    def expert_partial(router, x, rows, block):
++        sorted_ids, eids, npost, ids, wts = _static_align(rows, block, P, experts, x.device)
++        w13m, s13m, wdm, sdm = router._d2m_w
++        return F._marlin_moe_slots(x, w13m, s13m, wdm, sdm, wts, ids, (sorted_ids, eids, npost), bm=block)[:, 0]
++
++    def partial(x, shared, router):
++        block = int(MDRAFT.BLOCK)
++        n = x.shape[0]
++        x = x.contiguous()
++        if STREAM:
++            side = getattr(router, "_d2m_side", None)
++            if side is None:
++                side = router._d2m_side = torch.cuda.Stream(device=x.device)
++            main = torch.cuda.current_stream(x.device)
++            fork = torch.cuda.Event()
++            fork.record(main)
++            with torch.cuda.stream(side):
++                side.wait_event(fork)
++                ex = expert_partial(router, x, n, block)
++                join = torch.cuda.Event()
++                join.record(side)
++            sp = shared_partial(shared, x)
++            main.wait_event(join)
++            if not torch.cuda.is_current_stream_capturing():
++                ex.record_stream(main)
++        else:
++            ex = expert_partial(router, x, n, block)
++            sp = shared_partial(shared, x)
++        return sp + ex.to(sp.dtype)
++
++    def ok(n, router, kw):
++        return (getattr(router, "_d2m_w", None) is not None and n % (P * int(MDRAFT.BLOCK)) == 0
++                and kw.get("specialist_conditioning", "none") == "none")
++
++    def fast(hidden_states, shared, router, specialists, **kw):
++        leading, width = hidden_states.shape[:-1], hidden_states.shape[-1]
++        x = hidden_states.reshape(-1, width)
++        n = x.shape[0]
++        if not ok(n, router, kw):
++            return base_fwd(hidden_states, shared, router, specialists, **kw)
++        out = reduce(partial(x, shared, router))
++        a = _static_align(n, int(MDRAFT.BLOCK), P, experts, x.device)
++        return Out(hidden_states=out.view(*leading, width), route_ids=a[3][:, 0], second_ids=a[3][:, 0], top2_weights=a[4])
++
++    ns["exd_mlp_forward"] = fast
++    _HOOK["exd_partial"] = lambda x, layer: partial(x, layer.shared_expert, layer.token_router) if ok(
++        x.shape[0], layer.token_router, {"specialist_conditioning": layer.specialist_conditioning}) else None
++    if TRUNK:
++        _install_trunk(ns, MDRAFT, F, experts, shared_partial, reduce)
++
++    def post_load(model):
++        if getattr(model, "_d2m_built", False):
++            return
++        model._d2m_built = True
++        for layer in model.layers:
++            specs = getattr(layer, "specialists", None)
++            if specs is None:
++                continue
++            w13 = torch.stack([s.gate_up_proj.weight.data for s in specs]).contiguous()
++            wd = torch.stack([s.down_proj.weight.data for s in specs]).contiguous()
++            layer.token_router._d2m_w = _build_marlin(F, w13, wd)
++        torch.cuda.empty_cache()
++
++    cls = ns["DFlash2ExDDraftModel"]
++    orig = cls.load_weights
++
++    def load_weights(self, weights):
++        out = orig(self, weights)
++        post_load(self)
++        return out
++
++    cls.load_weights = load_weights
++
++
++def install_worker(g):
++    import sys
++
++    MDRAFT = sys.modules["sglang.srt.models.dflash2_multi_drafter"]
++    if TAIL:
++        if TAIL != "fused":
++            raise RuntimeError(f"ARBORA_D2M_TAIL={TAIL}: only fused")
++        if os.environ.get("ARBORA_D2_TREE", "0") == "1":
++            _install_tail(g, MDRAFT)
++    if EXPAND:
++        if EXPAND != "triton":
++            raise RuntimeError(f"ARBORA_D2M_EXPAND={EXPAND}: only triton")
++        if MDRAFT.ON:
++            _install_expand(MDRAFT)
++    if not BUILD:
++        return
++    if BUILD not in ("triton", "sort"):
++        raise RuntimeError(f"ARBORA_D2M_BUILD={BUILD}: triton or sort")
++    if BUILD == "sort" and os.environ.get("ARBORA_D2_TREE", "0") == "1" and not MDRAFT.ON:
++        T = sys.modules["sglang.srt.speculative.dflash2_tree"]
++        T._tree_into = lambda buf, cand, scores: build_tree_sorted(buf, cand, int(cand.shape[0]), 1, sc=scores)
++        T._ddtree_into = lambda buf, draft_model, hs: _ddtree_sorted(T, buf, draft_model, hs)
++        return
++    if not MDRAFT.ON:
++        return
++    build = build_merged_triton if BUILD == "triton" else build_tree_sorted2
++
++    def into(buf, cand, sc, groups, lp=None):
++        build(buf, cand, groups, MDRAFT.P, sc=sc, lp=lp)
++
++    MDRAFT.build_merged_into = into
++
++
++def _ddtree_sorted(T, buf, draft_model, hs):
++    bs, g = hs.shape[0], hs.shape[1]
++    ids, vals, lse = T._candidates_and_lse(draft_model, hs.reshape(bs * g, -1))
++    build_tree_sorted(buf, ids.view(bs, g, -1), bs, 1, lp=(vals - lse[:, None]).view(bs, g, -1))
++
++
++@triton.jit
++def _shadow_rows_kernel(rt_ptr, stride, orig_ptr, sh_ptr, pre_ptr, slot_ptr, Q: tl.constexpr, N: tl.constexpr,
++                        BLOCK: tl.constexpr):
++    pid = tl.program_id(0)
++    r = pid // Q
++    src = tl.load(orig_ptr + r).to(tl.int64)
++    dst = tl.load(sh_ptr + pid).to(tl.int64)
++    pre = tl.load(pre_ptr + r).to(tl.int64)
++    ro = tl.arange(0, BLOCK)
++    for c in range(0, pre, BLOCK):
++        m = (c + ro) < pre
++        v = tl.load(rt_ptr + src * stride + c + ro, mask=m)
++        tl.store(rt_ptr + dst * stride + c + ro, v, mask=m)
++    rn = tl.arange(0, N)
++    tl.store(rt_ptr + dst * stride + pre + rn, tl.load(slot_ptr + pid * N + rn).to(rt_ptr.dtype.element_ty))
++
++
++@triton.jit
++def _expand_kernel(ids_ptr, pos_ptr, loc_ptr, orig_ptr, sh_ptr, seq_ptr, slot_ptr,
++                   ids_out, pos_out, loc_out, rpi_out, seq_out, P: tl.constexpr, N: tl.constexpr):
++    pid = tl.program_id(0)
++    r = pid // P
++    d = pid % P
++    rn = tl.arange(0, N)
++    tl.store(ids_out + pid * N + rn, tl.load(ids_ptr + r * N + rn))
++    tl.store(pos_out + pid * N + rn, tl.load(pos_ptr + r * N + rn))
++    own = tl.load(loc_ptr + r * N + rn)
++    dm = tl.maximum(d - 1, 0)
++    other = tl.load(slot_ptr + (r * (P - 1) + dm) * N + rn)
++    tl.store(loc_out + pid * N + rn, tl.where(d == 0, own.to(tl.int64), other.to(tl.int64)).to(loc_out.dtype.element_ty))
++    row = tl.where(d == 0, tl.load(orig_ptr + r).to(tl.int64), tl.load(sh_ptr + r * (P - 1) + dm).to(tl.int64))
++    tl.store(rpi_out + pid, row.to(rpi_out.dtype.element_ty))
++    tl.store(seq_out + pid, tl.load(seq_ptr + r))
++
++
++def _install_expand(MDRAFT):
++    import numpy as np
++
++    base_fwd = MDRAFT._expanded_forward
++    state = {}
++
++    def fwd(w, run, fb, *a, **k):
++        P = MDRAFT.P
++        if P == 1 or fb.positions is None:
++            return base_fwd(w, run, fb, *a, **k)
++        from sglang.srt.model_executor.forward_batch_info import ForwardBatch
++
++        bs, n, q = int(fb.batch_size), int(w.block_size), P - 1
++        dev = fb.input_ids.device
++        if "rows" not in state:
++            cap = int(w.model_runner.req_to_token_pool._d2m_extra_rows) // q
++            state["rows"] = MDRAFT._shadow_rows(w, cap * q, dev).view(cap, q).contiguous()
++        alloc = w.draft_model_runner.token_to_kv_pool_allocator
++        locs = alloc.alloc(bs * q * n)
++        if locs is None:
++            raise RuntimeError(f"ARBORA_D2M_EXPAND: no free KV slots for {bs * q * n} drafter rows")
++        emb = fb.input_embeds
++        key = (bs, fb.input_ids.dtype, fb.positions.dtype, fb.out_cache_loc.dtype, fb.req_pool_indices.dtype, fb.seq_lens.dtype,
++               None if emb is None else (emb.dtype, int(emb.shape[-1])))
++        buf = state.get(key)
++        if buf is None:
++            e = lambda shape, dt: torch.empty(shape, dtype=dt, device=dev)
++            buf = state[key] = (e(bs * P * n, fb.input_ids.dtype), e(bs * P * n, fb.positions.dtype),
++                                e(bs * P * n, fb.out_cache_loc.dtype), e(bs * P, fb.req_pool_indices.dtype),
++                                e(bs * P, fb.seq_lens.dtype),
++                                None if emb is None else e((bs, P, n, int(emb.shape[-1])), emb.dtype))
++        ids, pos, loc, rpi, seq, ebuf = buf
++        if emb is not None:
++            ebuf.copy_(emb.view(bs, 1, n, -1).expand(bs, P, n, emb.shape[-1]))
++        slots = locs.to(device=dev, dtype=torch.int64).view(bs, q, n)
++        sh = state["rows"][:bs]
++        rt = w.model_runner.req_to_token_pool.req_to_token
++        _shadow_rows_kernel[(bs * q,)](rt, rt.stride(0), fb.req_pool_indices, sh, fb.seq_lens, slots, Q=q, N=n,
++                                       BLOCK=1024, num_warps=4)
++        _expand_kernel[(bs * P,)](fb.input_ids, fb.positions, fb.out_cache_loc, fb.req_pool_indices, sh, fb.seq_lens,
++                                  slots, ids, pos, loc, rpi, seq, P=P, N=n, num_warps=1)
++        big = ForwardBatch(
++            forward_mode=fb.forward_mode,
++            batch_size=bs * P,
++            input_ids=ids,
++            req_pool_indices=rpi,
++            seq_lens=seq,
++            out_cache_loc=loc,
++            seq_lens_sum=int(fb.seq_lens_sum) * P,
++            seq_lens_cpu=None if fb.seq_lens_cpu is None else torch.from_numpy(np.repeat(fb.seq_lens_cpu.numpy(), P)),
++            positions=pos,
++            input_embeds=None if emb is None else ebuf.view(bs * P * n, -1),
++            spec_algorithm=fb.spec_algorithm,
++            spec_info=fb.spec_info,
++            capture_hidden_mode=fb.capture_hidden_mode,
++        )
++        try:
++            return run(big, *a, **k)
++        finally:
++            alloc.free(locs)
++
++    MDRAFT._expanded_forward = fwd
++
++
++@triton.jit
++def _top_of_gathered(gp_ptr, row, K: tl.constexpr, KG: tl.constexpr):
++    rg = tl.arange(0, KG)
++    pk = tl.load(gp_ptr + row * KG + rg)
++    v = (pk >> 32).to(tl.int32).to(tl.float32, bitcast=True)
++    gid = (pk & 4294967295).to(tl.int64)
++    key = tl.sort(_pack(v, rg), 0, descending=True)
++    top = tl.sum(tl.where((tl.arange(0, KG // K) == 0)[:, None], tl.reshape(key, [KG // K, K]), 0), 0)
++    j = _unidx(top)
++    ids = tl.sum(tl.where(j[:, None] == rg[None, :], gid[None, :], 0), 1)
++    return ids, _unscore(top)
++
++
++@triton.jit
++def _lattice_kernel(gp_ptr, hp_ptr, anc_ptr, a_ptr, b_ptr, cand_out, sc_out, MULT, SOFTCAP,
++                    G: tl.constexpr, K: tl.constexpr, KG: tl.constexpr, R: tl.constexpr, CAP: tl.constexpr):
++    blk = tl.program_id(0)
++    e = tl.program_id(1)
++    rk = tl.arange(0, K)
++    rr = tl.arange(0, R)
++    row = blk * G + e
++    ids, v = _top_of_gathered(gp_ptr, row, K, KG)
++    u = v * MULT
++    if CAP:
++        u = SOFTCAP * (2.0 / (1.0 + tl.exp(-2.0 * (u / SOFTCAP))) - 1.0)
++    tl.store(cand_out + row * K + rk, ids)
++    if e == 0:
++        pred = tl.zeros([K], tl.int64) + tl.load(anc_ptr + blk).to(tl.int64)
++    else:
++        pred, _ = _top_of_gathered(gp_ptr, row - 1, K, KG)
++    h = tl.load(hp_ptr + row * R + rr).to(tl.float32)
++    pa = tl.load(a_ptr + pred[:, None] * R + rr[None, :]).to(tl.float32)
++    prod = (pa * h[None, :]).to(tl.bfloat16)
++    kb = tl.load(b_ptr + ids[:, None] * R + rr[None, :]).to(tl.bfloat16)
++    bil = tl.dot(prod, tl.trans(kb)).to(tl.bfloat16).to(tl.float32)
++    tl.store(sc_out + (row * K + rk[:, None]) * K + rk[None, :], u[None, :] + bil)
++
++
++def fused_selector_lattice(draft_model, pred_hidden, anchor_token_ids):
++    import sys
++
++    D = sys.modules["sglang.srt.models.dflash"]
++    from sglang.srt.runtime_context import get_parallel
++
++    b, g = int(pred_hidden.shape[0]), int(pred_hidden.shape[1])
++    sel = draft_model.candidate_selector
++    k = int(sel.top_k)
++    lm = draft_model.lm_head
++    hidden = pred_hidden.reshape(b * g, -1)
++    tp = int(get_parallel().tp_size)
++    if tp == 1:
++        logits = D._project_candidate_logits(hidden, lm, num_org=int(lm.org_vocab_size), use_quant_head=False)
++        vals, ids = D._radix_topk(logits, k)
++        start = 0
++    else:
++        shard = lm.shard_indices
++        logits = D._project_candidate_logits(hidden, lm, num_org=int(shard.num_org_elements), use_quant_head=False)
++        vals, ids = D._radix_topk(logits, k)
++        start = int(shard.org_vocab_start_index)
++    packed = (vals.float().view(torch.int32).to(torch.int64) << 32) | (ids.to(torch.int64) + start)
++    if tp > 1:
++        packed = D.tensor_model_parallel_all_gather(packed, dim=-1)
++    hp = sel.hidden_projection(pred_hidden).reshape(b * g, -1).contiguous()
++    cfg = draft_model.draft_config
++    mult = float(cfg.output_multiplier)
++    cap = cfg.final_logit_softcapping
++    cand = torch.empty((b, g, k), dtype=torch.int64, device=hidden.device)
++    sc = torch.empty((b, g, k, k), dtype=torch.float32, device=hidden.device)
++    _lattice_kernel[(b, g)](packed.contiguous(), hp, anchor_token_ids.contiguous(), sel.predecessor_codebook,
++                          sel.successor_codebook, cand, sc, mult, float(cap or 1.0), G=g, K=k, KG=k * tp,
++                          R=int(hp.shape[-1]), CAP=cap is not None, num_warps=4)
++    return cand, sc
++
++
++def _install_tail(g, MDRAFT):
++    g["_selector_lattice"] = fused_selector_lattice
++    if not MDRAFT.ON:
++        return
++    Sampler = g["_SelectorDraftSampler"]
++    score = os.environ.get("ARBORA_D2_TREE_SCORE", "selector")
++    if score != "selector":
++        return
++
++    def call(self, hidden_states, input_ids):
++        nb = int(self.block_size)
++        blocks = hidden_states.shape[0] // nb
++        groups = blocks // MDRAFT.P
++        if groups == 0:
++            return
++        hs = hidden_states.view(blocks, nb, -1)[: groups * MDRAFT.P, 1:, :]
++        anchors = input_ids.view(blocks, nb)[: groups * MDRAFT.P, 0]
++        cand, sc = fused_selector_lattice(self.draft_model, hs, anchors)
++        MDRAFT.build_merged_into(self.d2t, cand, sc, groups)
++
++    Sampler.__call__ = call
++
++
++def _install_layerfuse(ns):
++    from sglang.srt.models import dflash2_conv_add_norm as CAN
++
++    DM = ns["DFlashDraftModel"]
++    ExDL = ns.get("DFlash2ExDDecoderLayer")
++    Dense = ns["DFlashDecoderLayer"]
++    LPO = ns["LogitsProcessorOutput"]
++    orig = DM.forward
++
++    def supported(layer):
++        if type(layer) is Dense:
++            return True
++        return ExDL is not None and type(layer) is ExDL and layer.specialist_conditioning == "none"
++
++    def forward(self, input_ids, positions, forward_batch, input_embeds=None, get_embedding=False, pp_proxy_tensors=None):
++        if input_embeds is None or input_embeds.numel() == 0 or not all(supported(l) for l in self.layers):
++            return orig(self, input_ids, positions, forward_batch, input_embeds=input_embeds,
++                        get_embedding=get_embedding, pp_proxy_tensors=pp_proxy_tensors)
++        hs = input_embeds
++        residual = None
++        pend = None
++        for layer in self.layers:
++            if residual is None:
++                residual = hs
++                x = layer.input_layernorm(hs)
++            elif pend is not None:
++                x, residual = CAN.conv_add_norm(hs, residual, layer.input_layernorm, *pend)
++            else:
++                x, residual = layer.input_layernorm(hs, residual)
++            ak = None
++            if layer.attention_conv is not None:
++                x, ak = layer.attention_conv.prepare(x)
++            a = layer.self_attn(positions=positions, hidden_states=x, forward_batch=forward_batch)
++            if ak is not None:
++                x, residual = CAN.conv_add_norm(a, residual, layer.post_attention_layernorm, layer.attention_conv, ak)
++            else:
++                x, residual = layer.post_attention_layernorm(a, residual)
++            mk = None
++            if layer.mlp_conv is not None:
++                x, mk = layer.mlp_conv.prepare(x)
++            if type(layer) is Dense:
++                hs = layer.mlp(x)
++            else:
++                hs = ns["exd_mlp_forward"](
++                    x, layer.shared_expert, layer.token_router, layer.specialists,
++                    router_reads_shared=layer.router_reads_shared, gate_mode=layer.specialist_gate_mode,
++                    specialist_top_k=layer.specialist_top_k, specialist_top_k_tau=layer.specialist_top_k_tau,
++                ).hidden_states
++            pend = (layer.mlp_conv, mk) if mk is not None else None
++        if pend is not None:
++            hs, _ = CAN.conv_add_norm(hs, residual, self.norm, *pend)
++        else:
++            hs, _ = self.norm(hs, residual)
++        return LPO(next_token_logits=None, hidden_states=hs)
++
++    DM.forward = forward
++
++
++def _install_qknr(ns):
++    import logging
++
++    from sglang.srt.models import dflash2_qknr as QK
++
++    DA = None
++    if ATTN:
++        if ATTN != "triton":
++            raise RuntimeError(f"ARBORA_D2M_ATTN={ATTN}: only triton")
++        from sglang.srt.models import dflash2_draft_attn as DA
++
++    log = logging.getLogger(__name__)
++    A = ns["DFlashAttention"]
++    orig = A.forward
++    seen = {}
++
++    from sglang.srt.model_executor.forward_context import get_attn_backend
++
++    def core(self, positions, hidden_states, forward_batch):
++        be = get_attn_backend()
++        pool = getattr(be, "token_to_kv_pool", None)
++        ok = (type(pool).__name__ == "MHATokenToKVPool" and getattr(pool, "dtype", None) == torch.bfloat16
++              and self.attention_sink_bias is None and self.use_table_qk_norm_rope
++              and getattr(self.attn, "k_scale", None) is None and hidden_states.shape[0] > 0
++              and self.q_norm.variance_epsilon == self.k_norm.variance_epsilon)
++        if not seen:
++            seen[0] = True
++            log.info("ARBORA_D2M_QKNR: fused pre-attention %s (KV pool %s)", "on" if ok else "off", type(pool).__name__)
++        if not ok:
++            return None
++        lid = self.attn.layer_id
++        tr = False
++        qkv, _ = self.qkv_proj(hidden_states)
++        q = QK.qk_norm_rope_kv(qkv, positions, forward_batch.out_cache_loc, self.q_norm, self.k_norm,
++                               self.rotary_emb.cos_sin_cache, pool.get_key_buffer(lid), pool.get_value_buffer(lid),
++                               self.num_heads, self.num_kv_heads, self.head_dim, div=True, transposed=tr)
++        wl = getattr(self.attn, "sliding_window_size", -1)
++        if DA is not None and wl is not None and wl >= 0 and int(forward_batch.req_pool_indices.shape[0]) == 1:
++            fb = forward_batch
++            attn_output = DA.draft_attention(q, pool.get_key_buffer(lid), pool.get_value_buffer(lid),
++                                             be.req_to_token, fb.req_pool_indices, fb.seq_lens,
++                                             self.attn.scaling, self.num_heads, self.num_kv_heads, self.head_dim,
++                                             16, int(wl))
++        else:
++            attn_output = self.attn(q, None, None, forward_batch, save_kv_cache=False)
++        return self.apply_attention_output(attn_output, hidden_states)
++
++    def forward(self, positions, hidden_states, forward_batch):
++        a = core(self, positions, hidden_states, forward_batch)
++        if a is None:
++            return orig(self, positions, hidden_states, forward_batch)
++        output, _ = self.o_proj(a)
++        return output
++
++    A.forward = forward
++    _HOOK["attn_core"] = core
++
++
++_ALIGN_TRUNK = {}
++
++
++def _trunk_align(bs, block, p, experts, device):
++    key = (device.index, bs, block, p, experts)
++    a = _ALIGN_TRUNK.get(key)
++    if a is None:
++        t = torch.arange(bs * block, device=device).view(bs, block)
++        sorted_ids = torch.stack([t * p + d for d in range(p)]).reshape(-1).to(torch.int32)
++        eids = torch.tensor([experts[d] for d in range(p) for _ in range(bs)], dtype=torch.int32, device=device)
++        npost = torch.tensor([bs * block * p], dtype=torch.int32, device=device)
++        ids = torch.tensor(experts, dtype=torch.int32, device=device).repeat(bs * block, 1)
++        wts = torch.ones((bs * block, p), dtype=torch.float32, device=device)
++        a = (sorted_ids, eids, npost, ids, wts)
++        _ALIGN_TRUNK[key] = a
++    return a
++
++
++def _install_trunk(ns, MDRAFT, F, experts, shared_partial, reduce):
++    import logging
++
++    from sglang.srt.model_executor.forward_context import get_attn_backend
++    from sglang.srt.models import dflash2_draft_attn as DA
++    from sglang.srt.models import dflash2_qknr as QK
++
++    if not (EXPAND and QKNR and ATTN == "triton"):
++        raise RuntimeError("ARBORA_D2M_TRUNK=1 needs ARBORA_D2M_EXPAND=triton, ARBORA_D2M_QKNR=1, ARBORA_D2M_ATTN=triton")
++    log = logging.getLogger(__name__)
++    L = ns["DFlash2ExDDecoderLayer"]
++    orig = L.forward
++    P = MDRAFT.P
++    seen = {}
++
++    def attn_once(sa, pos, x, fb, idx, reduce_out=True):
++        be = get_attn_backend()
++        pool = be.token_to_kv_pool
++        lid = sa.attn.layer_id
++        kb, vb = pool.get_key_buffer(lid), pool.get_value_buffer(lid)
++        loc = fb.out_cache_loc.view(-1, P, MDRAFT.BLOCK)[:, 0].reshape(-1)
++        qkv, _ = sa.qkv_proj(x)
++        q = QK.qk_norm_rope_kv(qkv, pos, loc, sa.q_norm, sa.k_norm, sa.rotary_emb.cos_sin_cache, kb, vb,
++                               sa.num_heads, sa.num_kv_heads, sa.head_dim, div=True)
++        wl = getattr(sa.attn, "sliding_window_size", -1)
++        o = DA.draft_attention(q, kb, vb, be.req_to_token, fb.req_pool_indices[idx], fb.seq_lens[idx], sa.attn.scaling,
++                               sa.num_heads, sa.num_kv_heads, sa.head_dim, MDRAFT.BLOCK, -1 if wl is None else int(wl))
++        o = sa.apply_attention_output(o, x)
++        if not reduce_out:
++            return torch.nn.functional.linear(o, sa.o_proj.weight)
++        out, _ = sa.o_proj(o)
++        return out
++
++    def forward(self, positions, hidden_states, forward_batch, residual, ar_norm=None):
++        n = MDRAFT.BLOCK
++        R = hidden_states.shape[0]
++        fb = forward_batch
++        be = get_attn_backend()
++        pool = getattr(be, "token_to_kv_pool", None)
++        sa = self.self_attn
++        ok = (residual is None and P > 1 and R > 0 and R % (P * n) == 0
++              and int(fb.req_pool_indices.shape[0]) * n == R and fb.out_cache_loc is not None
++              and getattr(self.token_router, "_d2m_w", None) is not None and self.specialist_conditioning == "none"
++              and type(pool).__name__ == "MHATokenToKVPool" and getattr(pool, "dtype", None) == torch.bfloat16
++              and sa.attention_sink_bias is None and sa.use_table_qk_norm_rope
++              and getattr(sa.attn, "k_scale", None) is None and sa.q_norm.variance_epsilon == sa.k_norm.variance_epsilon)
++        if not seen:
++            seen[0] = True
++            log.info("ARBORA_D2M_TRUNK: first layer once for %d drafters %s", P, "on" if ok else "off")
++        if not ok:
++            return None if ar_norm is not None else orig(self, positions, hidden_states, forward_batch, residual)
++        bs = R // (P * n)
++        H = hidden_states.shape[-1]
++        idx = torch.arange(0, bs * P, P, device=hidden_states.device)
++        h0 = hidden_states.view(bs, P, n, H)[:, 0].reshape(bs * n, H)
++        pos = positions.view(bs, P, n)[:, 0].reshape(-1)
++        res = h0
++        x = self.input_layernorm(h0)
++        ak = None
++        if self.attention_conv is not None:
++            x, ak = _prep(self.attention_conv, x)
++        a = attn_once(sa, pos, x, fb, idx, reduce_out=ar_norm is None)
++        if ak is not None:
++            a = _fin(self.attention_conv, a, ak)
++        if ar_norm is not None:
++            x, res = ar_norm(self.post_attention_layernorm, a, res)
++        else:
++            x, res = self.post_attention_layernorm(a, res)
++        mk = None
++        if self.mlp_conv is not None:
++            x, mk = _prep(self.mlp_conv, x)
++        x = x.contiguous()
++        sorted_ids, eids, npost, ids, wts = _trunk_align(bs, n, P, experts, x.device)
++        w13m, s13m, wdm, sdm = self.token_router._d2m_w
++        router = self.token_router
++        if STREAM:
++            side = getattr(router, "_d2m_side", None)
++            if side is None:
++                side = router._d2m_side = torch.cuda.Stream(device=x.device)
++            main = torch.cuda.current_stream(x.device)
++            fork = torch.cuda.Event()
++            fork.record(main)
++            with torch.cuda.stream(side):
++                side.wait_event(fork)
++                ex = F._marlin_moe_slots(x, w13m, s13m, wdm, sdm, wts, ids, (sorted_ids, eids, npost), bm=n)
++                join = torch.cuda.Event()
++                join.record(side)
++            sp = shared_partial(self.shared_expert, x)
++            main.wait_event(join)
++            if not torch.cuda.is_current_stream_capturing():
++                ex.record_stream(main)
++        else:
++            ex = F._marlin_moe_slots(x, w13m, s13m, wdm, sdm, wts, ids, (sorted_ids, eids, npost), bm=n)
++            sp = shared_partial(self.shared_expert, x)
++        y = (ex.view(bs, n, P, H).permute(0, 2, 1, 3).to(sp.dtype) + sp.view(bs, 1, n, H)).reshape(R, H)
++        if ar_norm is None:
++            y = reduce(y)
++        res = res.view(bs, 1, n, H).expand(bs, P, n, H).reshape(R, H)
++        if mk is not None:
++            taps, g = mk.shape[-2], mk.shape[-1]
++            mk = mk.reshape(bs, 1, n, taps, g).expand(bs, P, n, taps, g).reshape(R, taps, g)
++            y = _fin(self.mlp_conv, y, mk)
++        return y, res
++
++    L.forward = forward
++    _HOOK["trunk"] = forward
++
++
++@triton.jit
++def _l2_prefetch_kernel(w_ptr, flag_ptr, BLOCK: tl.constexpr):
++    pid = tl.program_id(0)
++    off = pid.to(tl.int64) * BLOCK + tl.arange(0, BLOCK // 64) * 64
++    r = tl.inline_asm_elementwise("prefetch.global.L2::evict_last [$1]; mov.u32 $0, 0;", "=r,l", [(w_ptr + off).to(tl.int64)],
++                                  dtype=tl.int32, is_pure=False, pack=1)
++    s = tl.sum(r, 0)
++    if s != 0:
++        tl.store(flag_ptr, s)
++
++
++_PF = {}
++
++
++def _l2_prefetch(weights, device):
++    side = _PF.get("side")
++    if side is None:
++        side = _PF["side"] = torch.cuda.Stream(device=device)
++        _PF["flag"] = torch.zeros(1, dtype=torch.int32, device=device)
++    main = torch.cuda.current_stream(device)
++    fork = torch.cuda.Event()
++    fork.record(main)
++    with torch.cuda.stream(side):
++        side.wait_event(fork)
++        for w in weights:
++            n = w.numel() - w.numel() % 65536
++            _l2_prefetch_kernel[(n // 65536,)](w, _PF["flag"], BLOCK=65536, num_warps=4)
++        join = torch.cuda.Event()
++        join.record(side)
++    return join
++
++
++def _install_arnorm(ns):
++    import logging
++
++    from sglang.srt.distributed.communication_op import tensor_model_parallel_all_reduce
++    from sglang.srt.layers.flashinfer_comm_fusion import flashinfer_allreduce_residual_rmsnorm
++    from sglang.srt.runtime_context import get_parallel
++
++    if not QKNR:
++        raise RuntimeError("ARBORA_D2M_ARNORM=1 needs ARBORA_D2M_QKNR=1")
++    log = logging.getLogger(__name__)
++    DM = ns["DFlashDraftModel"]
++    Dense = ns["DFlashDecoderLayer"]
++    ExDL = ns.get("DFlash2ExDDecoderLayer")
++    LPO = ns["LogitsProcessorOutput"]
++    orig = DM.forward
++    seen = {}
++
++    def ar_norm(norm, part, residual):
++        y, r = flashinfer_allreduce_residual_rmsnorm(input_tensor=part.contiguous(), residual=residual.contiguous(),
++                                                     weight=norm.weight, eps=norm.variance_epsilon,
++                                                     max_token_num=max(part.shape[0], 2048))
++        if y is None:
++            if not seen.get("fallback"):
++                seen["fallback"] = True
++                log.info("ARBORA_D2M_ARNORM: FlashInfer fusion unavailable for %s rows, all-reduce + norm", part.shape[0])
++            return norm(tensor_model_parallel_all_reduce(part), residual)
++        return y, r
++
++    def dense_partial(mlp, x):
++        sm = _HOOK.get("small_m")
++        if sm is not None and x.shape[0] <= 16:
++            gu = sm(x.contiguous(), mlp.gate_up_proj.weight)
++        else:
++            gu, _ = mlp.gate_up_proj(x)
++        return torch.nn.functional.linear(mlp.act_fn(gu), mlp.down_proj.weight)
++
++    def supported(layer):
++        if type(layer) is Dense:
++            return getattr(layer.mlp.down_proj, "bias", None) is None
++        return ExDL is not None and type(layer) is ExDL and layer.specialist_conditioning == "none"
++
++    def forward(self, input_ids, positions, forward_batch, input_embeds=None, get_embedding=False, pp_proxy_tensors=None):
++        on = (int(get_parallel().tp_size) > 1 and input_embeds is not None and input_embeds.numel() > 0
++              and all(supported(l) for l in self.layers))
++        if not seen.get("first"):
++            seen["first"] = True
++            log.info("ARBORA_D2M_ARNORM: all-reduce + add + RMSNorm fused %s", "on" if on else "off")
++        if not on:
++            return orig(self, input_ids, positions, forward_batch, input_embeds=input_embeds,
++                        get_embedding=get_embedding, pp_proxy_tensors=pp_proxy_tensors)
++        core = _HOOK["attn_core"]
++        joins = []
++        hs = input_embeds
++        residual = None
++        part = None
++        for i, layer in enumerate(self.layers):
++            if i == 0 and "trunk" in _HOOK and type(layer) is ExDL:
++                out = _HOOK["trunk"](layer, positions, hs, forward_batch, None, ar_norm=ar_norm)
++                if out is not None:
++                    part, residual = out
++                    continue
++            sa = layer.self_attn
++            if PREFETCH:
++                joins.append(_l2_prefetch([w for w in (getattr(layer.attention_conv, "kernel_projection", None), sa.qkv_proj)
++                                           if w is not None for w in [w.weight]], hs.device))
++            if residual is None:
++                residual = hs
++                x = layer.input_layernorm(hs)
++            else:
++                x, residual = ar_norm(layer.input_layernorm, part, residual)
++            ak = None
++            if layer.attention_conv is not None:
++                x, ak = _prep(layer.attention_conv, x)
++            if PREFETCH:
++                core_pf = (sa.o_proj.weight,)
++                joins.append(_l2_prefetch(core_pf, x.device))
++            a = core(sa, positions, x, forward_batch)
++            if a is None:
++                a = sa(positions=positions, hidden_states=x, forward_batch=forward_batch)
++                if ak is not None:
++                    a = _fin(layer.attention_conv, a, ak)
++                x, residual = layer.post_attention_layernorm(a, residual)
++            else:
++                a = torch.nn.functional.linear(a, sa.o_proj.weight)
++                if PREFETCH and layer.mlp_conv is not None:
++                    joins.append(_l2_prefetch((layer.mlp_conv.kernel_projection.weight,), a.device))
++                if ak is not None:
++                    a = _fin(layer.attention_conv, a, ak)
++                x, residual = ar_norm(layer.post_attention_layernorm, a, residual)
++            mk = None
++            if layer.mlp_conv is not None:
++                x, mk = _prep(layer.mlp_conv, x)
++            if type(layer) is Dense:
++                part = dense_partial(layer.mlp, x)
++            else:
++                part = _HOOK["exd_partial"](x, layer) if "exd_partial" in _HOOK else None
++                if part is None:
++                    raise RuntimeError("ARBORA_D2M_ARNORM with ExD layers needs ARBORA_D2M_EXPERTS=marlin")
++            if mk is not None:
++                part = _fin(layer.mlp_conv, part, mk)
++        hs, _ = ar_norm(self.norm, part, residual)
++        main = torch.cuda.current_stream(hs.device)
++        for j in joins:
++            main.wait_event(j)
++        return LPO(next_token_logits=None, hidden_states=hs)
++
++    DM.forward = forward
++
++
++def _install_smallm(ns):
++    from sglang.srt.models import dflash2_small_m as SM
++
++    orig = ns["_project_candidate_logits"]
++
++    def project(hidden, lm_head, *, num_org, use_quant_head):
++        if use_quant_head or hidden.shape[0] > 64 or lm_head.weight.dtype != torch.bfloat16:
++            return orig(hidden, lm_head, num_org=num_org, use_quant_head=use_quant_head)
++        return SM.linear_small_m(hidden.to(lm_head.weight.dtype).contiguous(), lm_head.weight[:num_org])
++
++    ns["_project_candidate_logits"] = project
++    _HOOK["small_m"] = SM.linear_small_m
+--- a/sglang/srt/models/dflash2_qknr.py
++++ b/sglang/srt/models/dflash2_qknr.py
+@@ -0,0 +1,58 @@
++import torch
++import triton
++import triton.language as tl
++
++
++@triton.jit
++def _qknr_kernel(qkv_ptr, pos_ptr, loc_ptr, qw_ptr, kw_ptr, cs_ptr, q_out, k_buf, v_buf, eps, sqkv, sq, scs, skb, svb, scol,
++                 NH: tl.constexpr, NKV: tl.constexpr, D: tl.constexpr, DIV: tl.constexpr = False):
++    t = tl.program_id(0)
++    h = tl.program_id(1)
++    HALF: tl.constexpr = D // 2
++    r = tl.arange(0, HALF)
++    pos = tl.load(pos_ptr + t).to(tl.int64)
++    cos = tl.load(cs_ptr + pos * scs + r).to(tl.float32)
++    sin = tl.load(cs_ptr + pos * scs + HALF + r).to(tl.float32)
++    is_q = h < NH
++    col = h * D
++    x1 = tl.load(qkv_ptr + t * sqkv + (col + r) * scol).to(tl.float32)
++    x2 = tl.load(qkv_ptr + t * sqkv + (col + HALF + r) * scol).to(tl.float32)
++    w1 = tl.where(is_q, tl.load(qw_ptr + r).to(tl.float32), tl.load(kw_ptr + r).to(tl.float32))
++    w2 = tl.where(is_q, tl.load(qw_ptr + HALF + r).to(tl.float32), tl.load(kw_ptr + HALF + r).to(tl.float32))
++    if DIV:
++        xf = tl.load(qkv_ptr + t * sqkv + (col + tl.arange(0, D)) * scol).to(tl.float32)
++        ms = tl.sum(xf * xf, 0) / D
++    else:
++        ms = (tl.sum(x1 * x1, 0) + tl.sum(x2 * x2, 0)) / D
++    if DIV:
++        inv = 1.0 / tl.sqrt(ms + eps)
++    else:
++        inv = tl.rsqrt(ms + eps)
++    n1 = (x1 * inv * w1).to(tl.bfloat16).to(tl.float32)
++    n2 = (x2 * inv * w2).to(tl.bfloat16).to(tl.float32)
++    o1 = (n1 * cos - n2 * sin).to(tl.bfloat16)
++    o2 = (n2 * cos + n1 * sin).to(tl.bfloat16)
++    if h < NH:
++        tl.store(q_out + t * sq + col + r, o1)
++        tl.store(q_out + t * sq + col + HALF + r, o2)
++    else:
++        kh = h - NH
++        loc = tl.load(loc_ptr + t).to(tl.int64)
++        tl.store(k_buf + loc * skb + kh * D + r, o1)
++        tl.store(k_buf + loc * skb + kh * D + HALF + r, o2)
++        vcol = (NH + NKV + kh) * D
++        rr = tl.arange(0, D)
++        tl.store(v_buf + loc * svb + kh * D + rr, tl.load(qkv_ptr + t * sqkv + (vcol + rr) * scol))
++
++
++def qk_norm_rope_kv(qkv, positions, loc, q_norm, k_norm, cos_sin_cache, k_buffer, v_buffer, nh, nkv, d, div=False,
++                    transposed=False):
++    t = qkv.shape[1] if transposed else qkv.shape[0]
++    srow, scol = (qkv.stride(1), qkv.stride(0)) if transposed else (qkv.stride(0), qkv.stride(1))
++    q = torch.empty((t, nh * d), dtype=qkv.dtype, device=qkv.device)
++    kb = k_buffer.view(k_buffer.shape[0], -1)
++    vb = v_buffer.view(v_buffer.shape[0], -1)
++    _qknr_kernel[(t, nh + nkv)](qkv, positions, loc, q_norm.weight, k_norm.weight, cos_sin_cache, q, kb, vb,
++                                float(q_norm.variance_epsilon), srow, q.stride(0), cos_sin_cache.stride(0),
++                                kb.stride(0), vb.stride(0), scol, NH=nh, NKV=nkv, D=d, DIV=div, num_warps=4 if div else 1)
++    return q
+--- a/sglang/srt/models/dflash2_small_m.py
++++ b/sglang/srt/models/dflash2_small_m.py
+@@ -0,0 +1,165 @@
++import torch
++import triton
++import triton.language as tl
++
++
++def configs():
++    out = []
++    for bn in (16, 32, 64, 128):
++        for bk in (64, 128, 256, 512):
++            for split in (1, 2, 4, 8):
++                for warps in (4, 8):
++                    for stages in (2, 3, 4, 6):
++                        if (bn + 64) * bk * stages * 2 > 200_000:
++                            continue
++                        out.append((bn, bk, split, warps, stages))
++    return out
++
++
++DEFAULT = (64, 128, 1, 4, 4)
++TABLE = {}
++
++
++def _load_table():
++    import json
++    import os
++    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "small_m_gemm_table.json")
++    if os.path.exists(path):
++        for k, v in json.load(open(path)).items():
++            TABLE[tuple(int(x) for x in k.split(","))] = tuple(v)
++
++
++_load_table()
++
++
++@triton.jit
++def _small_m_kernel(x_ptr, w_ptr, y_ptr, ws_ptr, cnt_ptr, M, N, K, stride_xm, stride_wn, stride_ym,
++                    BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr, SPLIT: tl.constexpr):
++    pid_n = tl.program_id(0)
++    pid_k = tl.program_id(1)
++    rm = tl.arange(0, BLOCK_M)
++    rn = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
++    rk = tl.arange(0, BLOCK_K)
++    k_per = tl.cdiv(tl.cdiv(K, BLOCK_K), SPLIT) * BLOCK_K
++    k0 = pid_k * k_per
++    acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)
++    x_ptrs = x_ptr + rm[:, None] * stride_xm + (k0 + rk)[None, :]
++    w_ptrs = w_ptr + rn[:, None] * stride_wn + (k0 + rk)[None, :]
++    mmask = rm[:, None] < M
++    nmask = rn[:, None] < N
++    for k in range(k0, tl.minimum(k0 + k_per, K), BLOCK_K):
++        kmask = (k + rk)[None, :] < K
++        x = tl.load(x_ptrs, mask=mmask & kmask, other=0.0)
++        w = tl.load(w_ptrs, mask=nmask & kmask, other=0.0)
++        acc += tl.dot(x, tl.trans(w))
++        x_ptrs += BLOCK_K
++        w_ptrs += BLOCK_K
++    omask = (rm[:, None] < M) & (rn[None, :] < N)
++    if SPLIT == 1:
++        tl.store(y_ptr + rm[:, None] * stride_ym + rn[None, :], acc.to(y_ptr.dtype.element_ty), mask=omask)
++    else:
++        ws = ws_ptr + (pid_k * BLOCK_M + rm[:, None]) * N + rn[None, :]
++        tl.store(ws, acc, mask=omask)
++        tl.debug_barrier()
++        old = tl.atomic_add(cnt_ptr + pid_n, 1, sem="acq_rel")
++        if old == SPLIT - 1:
++            tot = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)
++            for s in range(0, SPLIT):
++                tot += tl.load(ws_ptr + (s * BLOCK_M + rm[:, None]) * N + rn[None, :], mask=omask, other=0.0,
++                               cache_modifier=".cg")
++            tl.store(y_ptr + rm[:, None] * stride_ym + rn[None, :], tot.to(y_ptr.dtype.element_ty), mask=omask)
++            tl.atomic_xchg(cnt_ptr + pid_n, 0)
++
++
++@triton.jit
++def _small_m_tma_kernel(x_desc, w_desc, y_ptr, ws_ptr, cnt_ptr, M, N, K, stride_ym,
++                        BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr, SPLIT: tl.constexpr,
++                        STAGES: tl.constexpr, WS: tl.constexpr):
++    pid_n = tl.program_id(0)
++    pid_k = tl.program_id(1)
++    rm = tl.arange(0, BLOCK_M)
++    rn = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
++    k_per = tl.cdiv(tl.cdiv(K, BLOCK_K), SPLIT) * BLOCK_K
++    k0 = pid_k * k_per
++    k1 = tl.minimum(k0 + k_per, K)
++    acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)
++    for k in tl.range(k0, k1, BLOCK_K, num_stages=STAGES, warp_specialize=WS):
++        x = x_desc.load([0, k])
++        w = w_desc.load([pid_n * BLOCK_N, k])
++        acc = tl.dot(x, w.T, acc)
++    omask = (rm[:, None] < M) & (rn[None, :] < N)
++    if SPLIT == 1:
++        tl.store(y_ptr + rm[:, None] * stride_ym + rn[None, :], acc.to(y_ptr.dtype.element_ty), mask=omask)
++    else:
++        ws = ws_ptr + (pid_k * BLOCK_M + rm[:, None]) * N + rn[None, :]
++        tl.store(ws, acc, mask=omask)
++        tl.debug_barrier()
++        old = tl.atomic_add(cnt_ptr + pid_n, 1, sem="acq_rel")
++        if old == SPLIT - 1:
++            tot = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)
++            for s in range(0, SPLIT):
++                tot += tl.load(ws_ptr + (s * BLOCK_M + rm[:, None]) * N + rn[None, :], mask=omask, other=0.0,
++                               cache_modifier=".cg")
++            tl.store(y_ptr + rm[:, None] * stride_ym + rn[None, :], tot.to(y_ptr.dtype.element_ty), mask=omask)
++            tl.atomic_xchg(cnt_ptr + pid_n, 0)
++
++
++def tma_configs():
++    out = []
++    for bn in (64, 128, 256):
++        for bk in (64, 128):
++            for split in (1, 2, 4):
++                for warps in (4, 8):
++                    for stages in (3, 4, 6):
++                        for wsp in (False, True):
++                            if (bn + 64) * bk * stages * 2 > 220_000:
++                                continue
++                            out.append((bn, bk, split, warps, stages, wsp))
++    return out
++
++
++def linear_small_m_tma(x, w, out=None, cfg=(128, 128, 1, 4, 4, True)):
++    from triton.tools.tensor_descriptor import TensorDescriptor
++    M, K = x.shape
++    N = w.shape[0]
++    bm = 64 if M > 32 else (32 if M > 16 else 16)
++    bn, bk, split, warps, stages, wsp = cfg
++    if out is None:
++        out = torch.empty((M, N), dtype=x.dtype, device=x.device)
++    xd = TensorDescriptor.from_tensor(x, [bm, bk])
++    wd = TensorDescriptor.from_tensor(w, [bn, bk])
++    ws, cnt = _workspace(x.device, bm, N)
++    _small_m_tma_kernel[(triton.cdiv(N, bn), split)](xd, wd, out, ws, cnt, M, N, K, out.stride(0), BLOCK_M=bm,
++                                                     BLOCK_N=bn, BLOCK_K=bk, SPLIT=split, STAGES=stages, WS=wsp,
++                                                     num_warps=warps)
++    return out
++
++
++_WS = {}
++
++
++def _workspace(device, m_bucket: int, n: int):
++    key = (device, m_bucket, n)
++    if key not in _WS:
++        _WS[key] = (torch.zeros((8 * m_bucket, n if n <= 32768 else 1), dtype=torch.float32, device=device),
++                    torch.zeros((triton.cdiv(n, 16),), dtype=torch.int32, device=device))
++    return _WS[key]
++
++
++def linear_small_m(x: torch.Tensor, w: torch.Tensor, out: torch.Tensor = None, cfg=None) -> torch.Tensor:
++    M, K = x.shape
++    N = w.shape[0]
++    if M > 64:
++        return torch.nn.functional.linear(x, w, out=out) if out is not None else torch.nn.functional.linear(x, w)
++    assert w.shape[1] == K and x.stride(1) == 1 and w.stride(1) == 1
++    bm = 16 if M <= 16 else (32 if M <= 32 else 64)
++    if out is None:
++        out = torch.empty((M, N), dtype=x.dtype, device=x.device)
++    bn, bk, split, warps, stages = cfg or TABLE.get((bm, N, K), DEFAULT)
++    if split > 1 and N > 32768:
++        split = 1
++    ws, cnt = _workspace(x.device, bm, N)
++    _small_m_kernel[(triton.cdiv(N, bn), split)](x, w, out, ws, cnt, M, N, K, x.stride(0), w.stride(0), out.stride(0),
++                                                 BLOCK_M=bm, BLOCK_N=bn, BLOCK_K=bk, SPLIT=split, num_warps=warps,
++                                                 num_stages=stages)
++    return out
+--- a/sglang/srt/models/dflash2_topk16.py
++++ b/sglang/srt/models/dflash2_topk16.py
+@@ -0,0 +1,213 @@
++import torch
++import triton
++import triton.language as tl
++
++
++@triton.jit
++def _key(v, col):
++    b = v.to(tl.int32, bitcast=True)
++    k = b ^ ((b >> 31) & 0x7FFFFFFF)
++    return (k.to(tl.int64) << 32) | (4294967295 - col.to(tl.int64))
++
++
++@triton.jit
++def _key16(v, idx):
++    b = v.to(tl.int32, bitcast=True) >> 16
++    k = b ^ ((b >> 31) & 0x7FFF)
++    return (k << 16) | (65535 - idx)
++
++
++@triton.jit
++def _first16(sorted_keys, N: tl.constexpr):
++    x = tl.reshape(sorted_keys, [N // 16, 16])
++    return tl.sum(tl.where((tl.arange(0, N // 16) == 0)[:, None], x, 0), 0)
++
++
++@triton.jit
++def _pass1(x_ptr, out_ptr, V, sx, CH, pm_ptr, ps_ptr, C: tl.constexpr, LSE: tl.constexpr = False):
++    row = tl.program_id(0)
++    ch = tl.program_id(1)
++    NG: tl.constexpr = C // 16
++    LOW = -9223372036854775807 - 1
++    base = ch * C
++    gi = tl.arange(0, NG)
++    ii = tl.arange(0, 16)
++    col = base + gi[:, None] * 16 + ii[None, :]
++    v = tl.load(x_ptr + row * sx + col, mask=col < V, other=float("-inf")).to(tl.float32)
++    if LSE:
++        cm = tl.max(tl.max(v, 1), 0)
++        tl.store(pm_ptr + row * CH + ch, cm)
++        tl.store(ps_ptr + row * CH + ch, tl.sum(tl.sum(tl.where(col < V, tl.exp(v - cm), 0.0), 1), 0))
++    key = tl.where(col < V, _key(v, col), LOW)
++    gmax = tl.max(key, 1)
++    top_g = _first16(tl.sort(gmax, 0, descending=True), NG)
++    thr = tl.min(top_g, 0)
++    keep = gmax >= thr
++    rank = tl.cumsum(keep.to(tl.int32), 0) - 1
++    slot = tl.arange(0, 16)
++    sel = (rank[None, :] == slot[:, None]) & keep[None, :]
++    grp = tl.sum(tl.where(sel, gi[None, :], 0), 1)
++    c2 = base + grp[:, None] * 16 + ii[None, :]
++    v2 = tl.load(x_ptr + row * sx + c2, mask=c2 < V, other=float("-inf")).to(tl.float32)
++    k2 = tl.where(c2 < V, _key(v2, c2), LOW)
++    top = _first16(tl.sort(tl.reshape(k2, [256]), 0, descending=True), 256)
++    tl.store(out_ptr + (row * CH + ch) * 16 + ii, top)
++
++
++@triton.jit
++def _pass1_bf16(x_ptr, out_ptr, V, sx, CH, pm_ptr, ps_ptr, C: tl.constexpr, LSE: tl.constexpr = False):
++    row = tl.program_id(0)
++    ch = tl.program_id(1)
++    NG: tl.constexpr = C // 16
++    LOW32 = -2147483647 - 1
++    base = ch * C
++    gi = tl.arange(0, NG)
++    ii = tl.arange(0, 16)
++    loc = gi[:, None] * 16 + ii[None, :]
++    col = base + loc
++    v = tl.load(x_ptr + row * sx + col, mask=col < V, other=float("-inf")).to(tl.float32)
++    if LSE:
++        cm = tl.max(tl.max(v, 1), 0)
++        tl.store(pm_ptr + row * CH + ch, cm)
++        tl.store(ps_ptr + row * CH + ch, tl.sum(tl.sum(tl.where(col < V, tl.exp(v - cm), 0.0), 1), 0))
++    key = tl.where(col < V, _key16(v, loc), LOW32)
++    gmax = tl.max(key, 1)
++    thr = tl.min(_first16(tl.sort(gmax, 0, descending=True), NG), 0)
++    keep = gmax >= thr
++    rank = tl.cumsum(keep.to(tl.int32), 0) - 1
++    slot = tl.arange(0, 16)
++    sel = (rank[None, :] == slot[:, None]) & keep[None, :]
++    grp = tl.sum(tl.where(sel, gi[None, :], 0), 1)
++    l2 = grp[:, None] * 16 + ii[None, :]
++    c2 = base + l2
++    v2 = tl.load(x_ptr + row * sx + c2, mask=c2 < V, other=float("-inf")).to(tl.float32)
++    k2 = tl.where(c2 < V, _key16(v2, l2), LOW32)
++    top = _first16(tl.sort(tl.reshape(k2, [256]), 0, descending=True), 256)
++    lc = 65535 - (top & 65535)
++    vt = tl.load(x_ptr + row * sx + base + lc).to(tl.float32)
++    k64 = tl.where(top != LOW32, _key(vt, base + lc), -9223372036854775807 - 1)
++    tl.store(out_ptr + (row * CH + ch) * 16 + ii, k64)
++
++
++@triton.jit
++def _pass2(k_ptr, ids_ptr, vals_ptr, CH, pm_ptr, ps_ptr, lse_ptr, CP: tl.constexpr, LSE: tl.constexpr = False):
++    row = tl.program_id(0)
++    LOW = -9223372036854775807 - 1
++    ci = tl.arange(0, CP)
++    ii = tl.arange(0, 16)
++    keys = tl.load(k_ptr + (row * CH + ci[:, None]) * 16 + ii[None, :], mask=(ci < CH)[:, None], other=LOW)
++    first = tl.max(keys, 1)
++    if CP > 16:
++        thr = tl.min(_first16(tl.sort(first, 0, descending=True), CP), 0)
++        keep = first >= thr
++        rank = tl.cumsum(keep.to(tl.int32), 0) - 1
++        slot = tl.arange(0, 16)
++        sel = (rank[None, :] == slot[:, None]) & keep[None, :]
++        lst = tl.sum(tl.where(sel, ci[None, :], 0), 1)
++        k2 = tl.load(k_ptr + (row * CH + lst[:, None]) * 16 + ii[None, :], mask=(tl.sum(sel.to(tl.int32), 1) > 0)[:, None], other=LOW)
++    else:
++        k2 = keys
++    n2: tl.constexpr = 256
++    top = _first16(tl.sort(tl.reshape(k2, [n2]), 0, descending=True), n2)
++    kk = (top >> 32).to(tl.int32)
++    v = (kk ^ ((kk >> 31) & 0x7FFFFFFF)).to(tl.float32, bitcast=True)
++    col = 4294967295 - (top & 4294967295)
++    tl.store(ids_ptr + row * 16 + ii, col.to(ids_ptr.dtype.element_ty))
++    tl.store(vals_ptr + row * 16 + ii, v)
++    if LSE:
++        pm = tl.load(pm_ptr + row * CH + ci, mask=ci < CH, other=float("-inf"))
++        ps = tl.load(ps_ptr + row * CH + ci, mask=ci < CH, other=0.0)
++        mm = tl.max(pm, 0)
++        tl.store(lse_ptr + row, mm + tl.log(tl.sum(ps * tl.exp(pm - mm), 0)))
++
++
++@triton.jit
++def _pass1g_bf16(x_ptr, out_ptr, V, sx, CH, pm_ptr, ps_ptr, C: tl.constexpr, LSE: tl.constexpr = False):
++    row = tl.program_id(0)
++    ch = tl.program_id(1)
++    NG: tl.constexpr = C // 16
++    LOW32 = -2147483647 - 1
++    base = ch * C
++    gi = tl.arange(0, NG)
++    ii = tl.arange(0, 16)
++    loc = gi[:, None] * 16 + ii[None, :]
++    col = base + loc
++    v = tl.load(x_ptr + row * sx + col, mask=col < V, other=float("-inf")).to(tl.float32)
++    if LSE:
++        cm = tl.max(tl.max(v, 1), 0)
++        tl.store(pm_ptr + row * CH + ch, cm)
++        tl.store(ps_ptr + row * CH + ch, tl.sum(tl.sum(tl.where(col < V, tl.exp(v - cm), 0.0), 1), 0))
++    key = tl.where(col < V, _key16(v, loc), LOW32)
++    gmax = tl.max(key, 1)
++    top = _first16(tl.sort(gmax, 0, descending=True), NG)
++    lc = 65535 - (top & 65535)
++    vt = tl.load(x_ptr + row * sx + base + lc).to(tl.float32)
++    k64 = tl.where(top != LOW32, _key(vt, base + lc), -9223372036854775807 - 1)
++    tl.store(out_ptr + (row * CH + ch) * 16 + ii, k64)
++
++
++@triton.jit
++def _pass2g(k_ptr, x_ptr, sx, V, ids_ptr, vals_ptr, CH, pm_ptr, ps_ptr, lse_ptr, NK: tl.constexpr,
++            LSE: tl.constexpr = False):
++    row = tl.program_id(0)
++    LOW = -9223372036854775807 - 1
++    r = tl.arange(0, NK)
++    keys = tl.load(k_ptr + row * CH * 16 + r, mask=r < CH * 16, other=LOW)
++    top = _first16(tl.sort(keys, 0, descending=True), NK)
++    gcol = 4294967295 - (top & 4294967295)
++    grp = gcol // 16
++    ii = tl.arange(0, 16)
++    c2 = grp[:, None] * 16 + ii[None, :]
++    ok = (top != LOW)[:, None] & (c2 < V)
++    v2 = tl.load(x_ptr + row * sx + c2, mask=ok, other=float("-inf")).to(tl.float32)
++    k2 = tl.where(ok, _key(v2, c2), LOW)
++    t2 = _first16(tl.sort(tl.reshape(k2, [256]), 0, descending=True), 256)
++    kk = (t2 >> 32).to(tl.int32)
++    v = (kk ^ ((kk >> 31) & 0x7FFFFFFF)).to(tl.float32, bitcast=True)
++    col = 4294967295 - (t2 & 4294967295)
++    tl.store(ids_ptr + row * 16 + ii, col.to(ids_ptr.dtype.element_ty))
++    tl.store(vals_ptr + row * 16 + ii, v)
++    if LSE:
++        CP: tl.constexpr = NK // 16
++        ci = tl.arange(0, CP)
++        pm = tl.load(pm_ptr + row * CH + ci, mask=ci < CH, other=float("-inf"))
++        ps = tl.load(ps_ptr + row * CH + ci, mask=ci < CH, other=0.0)
++        mm = tl.max(pm, 0)
++        tl.store(lse_ptr + row, mm + tl.log(tl.sum(ps * tl.exp(pm - mm), 0)))
++
++
++_BUF = {}
++P1_WARPS = 4
++
++
++def _run(x, C, lse, ids_dtype):
++    rows, V = x.shape
++    ch = triton.cdiv(V, C)
++    key = (x.device.index, rows, ch, lse, ids_dtype)
++    b = _BUF.get(key)
++    if b is None:
++        e = lambda shape, dt: torch.empty(shape, dtype=dt, device=x.device)
++        b = (e(rows * ch * 16, torch.int64), e((rows, 16), ids_dtype), e((rows, 16), torch.float32),
++             e(rows * ch, torch.float32), e(rows * ch, torch.float32), e(rows, torch.float32))
++        _BUF[key] = b
++    kbuf, ids, vals, pm, ps, lsev = b
++    if x.dtype == torch.bfloat16 and C <= 65536:
++        _pass1g_bf16[(rows, ch)](x, kbuf, V, x.stride(0), ch, pm, ps, C=C, LSE=lse, num_warps=P1_WARPS)
++        nk = max(16, triton.next_power_of_2(ch * 16))
++        _pass2g[(rows,)](kbuf, x, x.stride(0), V, ids, vals, ch, pm, ps, lsev, NK=nk, LSE=lse, num_warps=4)
++        return vals, ids, lsev
++    _pass1[(rows, ch)](x, kbuf, V, x.stride(0), ch, pm, ps, C=C, LSE=lse, num_warps=4)
++    cp = max(16, triton.next_power_of_2(ch))
++    _pass2[(rows,)](kbuf, ids, vals, ch, pm, ps, lsev, CP=cp, LSE=lse, num_warps=4)
++    return vals, ids, lsev
++
++
++def topk16(x, C=4096):
++    v, i, _ = _run(x, C, False, torch.int32)
++    return v, i
++
++
++def topk16_lse(logits, k, chunk=None):
++    assert int(k) == 16
++    v, i, l = _run(logits, 4096, True, torch.int64)
++    return i, v, l
+--- a/sglang/srt/models/small_m_gemm_table.json
++++ b/sglang/srt/models/small_m_gemm_table.json
+@@ -0,0 +1,191 @@
++{
++ "16,6144,4096": [
++  64,
++  256,
++  1,
++  4,
++  3
++ ],
++ "32,6144,4096": [
++  64,
++  128,
++  1,
++  4,
++  6
++ ],
++ "64,6144,4096": [
++  64,
++  256,
++  1,
++  4,
++  3
++ ],
++ "16,4096,4096": [
++  16,
++  128,
++  4,
++  4,
++  2
++ ],
++ "32,4096,4096": [
++  32,
++  256,
++  1,
++  8,
++  4
++ ],
++ "64,4096,4096": [
++  32,
++  256,
++  1,
++  8,
++  3
++ ],
++ "16,24576,4096": [
++  64,
++  128,
++  1,
++  4,
++  3
++ ],
++ "32,24576,4096": [
++  64,
++  128,
++  1,
++  4,
++  3
++ ],
++ "64,24576,4096": [
++  32,
++  128,
++  1,
++  4,
++  3
++ ],
++ "16,4096,12288": [
++  32,
++  256,
++  1,
++  4,
++  4
++ ],
++ "32,4096,12288": [
++  32,
++  256,
++  1,
++  4,
++  4
++ ],
++ "64,4096,12288": [
++  32,
++  256,
++  1,
++  4,
++  4
++ ],
++ "16,151936,4096": [
++  64,
++  256,
++  1,
++  4,
++  3
++ ],
++ "32,151936,4096": [
++  128,
++  128,
++  1,
++  4,
++  4
++ ],
++ "64,151936,4096": [
++  128,
++  128,
++  1,
++  4,
++  3
++ ],
++ "16,17408,5120": [
++  64,
++  128,
++  1,
++  4,
++  3
++ ],
++ "32,17408,5120": [
++  64,
++  64,
++  1,
++  4,
++  4
++ ],
++ "64,17408,5120": [
++  64,
++  64,
++  1,
++  4,
++  4
++ ],
++ "16,5120,8704": [
++  64,
++  128,
++  1,
++  8,
++  6
++ ],
++ "32,5120,8704": [
++  32,
++  256,
++  1,
++  4,
++  4
++ ],
++ "64,5120,8704": [
++  64,
++  128,
++  1,
++  4,
++  6
++ ],
++ "16,124160,5120": [
++  64,
++  256,
++  1,
++  4,
++  3
++ ],
++ "32,124160,5120": [
++  128,
++  128,
++  1,
++  4,
++  3
++ ],
++ "64,124160,5120": [
++  128,
++  128,
++  1,
++  4,
++  2
++ ],
++ "16,3072,5120": [
++  32,
++  256,
++  4,
++  8,
++  4
++ ],
++ "16,5120,2048": [
++  16,
++  64,
++  4,
++  4,
++  2
++ ],
++ "16,1280,5120": [
++  16,
++  256,
++  8,
++  4,
++  2
++ ]
++}
+\ No newline at end of file
+--- a/sglang/srt/speculative/dflash2_tree.py
++++ b/sglang/srt/speculative/dflash2_tree.py
+@@ -0,0 +1,273 @@
++import os
++
++import torch
++
++ON = os.environ.get("ARBORA_D2_TREE", "0") == "1"
++SCORE = os.environ.get("ARBORA_D2_TREE_SCORE", "selector")
++
++
++from sglang.srt.speculative.dflash2_tree_build import build_tree
++from sglang.srt.speculative import dflash2_tree_kernels as TK
++from sglang.srt.speculative import dflash2_tree_build_kernel as BK
++
++
++def _tree_into(buf, cand, scores):
++    BK.build_tree_arrays(cand, buf, sc=scores)
++
++
++def _candidates_and_lse(draft_model, hidden):
++    import sys
++
++    D = sys.modules["sglang.srt.models.dflash"]
++    from sglang.srt.runtime_context import get_parallel
++
++    lm = draft_model.lm_head
++    k = draft_model.candidate_selector.top_k
++    if get_parallel().tp_size == 1:
++        logits = D._project_candidate_logits(hidden, lm, num_org=int(lm.org_vocab_size), use_quant_head=False)
++        ids, vals, lse = TK.topk_lse(logits, k)
++        return ids, vals, lse
++    shard = lm.shard_indices
++    logits = D._project_candidate_logits(hidden, lm, num_org=int(shard.num_org_elements), use_quant_head=False)
++    ids, vals, lse_local = TK.topk_lse(logits, k)
++    global_ids = ids + int(shard.org_vocab_start_index)
++    gv = D.tensor_model_parallel_all_gather(vals, dim=-1)
++    gi = D.tensor_model_parallel_all_gather(global_ids, dim=-1)
++    lse = D.tensor_model_parallel_all_gather(lse_local[:, None], dim=-1)
++    top_vals, sel = torch.topk(gv, k, dim=-1)
++    return torch.gather(gi, -1, sel).long(), top_vals, torch.logsumexp(lse, dim=-1)
++
++
++def _ddtree_into(buf, draft_model, hs):
++    bs, g = hs.shape[0], hs.shape[1]
++    ids, vals, lse = _candidates_and_lse(draft_model, hs.reshape(bs * g, -1))
++    cand = ids.view(bs, g, -1)
++    lp = (vals - lse[:, None]).view(bs, g, -1)
++    BK.build_tree_arrays(cand, buf, lp=lp)
++
++
++def _alloc(max_bs, device, m):
++    n = m + 1
++    z = lambda *shape, dt=torch.int64: torch.zeros(shape, dtype=dt, device=device)
++    return {"tokens": z(max_bs, m), "parent": z(max_bs, n), "depth": z(max_bs, n), "anc": z(max_bs, n, n, dt=torch.bool),
++            "next_token": z(max_bs, n), "next_sibling": z(max_bs, n)}
++
++
++def install(g):
++    if not ON:
++        return
++    Sampler = g["_SelectorDraftSampler"]
++    init0 = Sampler.__init__
++
++    def init(self, *, draft_model, block_size, max_bs, device):
++        init0(self, draft_model=draft_model, block_size=block_size, max_bs=max_bs, device=device)
++        self.d2t = _alloc(int(max_bs), device, int(block_size) - 1)
++
++    def call(self, hidden_states, input_ids):
++        bs = hidden_states.shape[0] // self.block_size
++        block_ids = input_ids.view(bs, self.block_size)
++        hs = hidden_states.view(bs, self.block_size, -1)[:, 1:, :]
++        if SCORE == "ddtree":
++            _ddtree_into(self.d2t, self.draft_model, hs)
++            return
++        cand, scores = g["_selector_lattice"](self.draft_model, hs, block_ids[:, 0])
++        _tree_into(self.d2t, cand, scores)
++
++    Sampler.__init__, Sampler.__call__ = init, call
++
++    W = g["DFlashWorkerV2"]
++    prop0 = W._propose_selector_block
++
++    def prop(self, *, draft_logits_output, bs, lm_head, anchor_token_ids, sampling_info):
++        tokens = prop0(self, draft_logits_output=draft_logits_output, bs=bs, lm_head=lm_head,
++                       anchor_token_ids=anchor_token_ids, sampling_info=sampling_info)
++        hid = draft_logits_output.hidden_states.view(bs, int(self.block_size), -1)[:, 1:, :]
++        if getattr(self, "_d2t_eager", None) is None or self._d2t_eager["tokens"].shape[0] < bs:
++            self._d2t_eager = _alloc(max(bs, 8), hid.device, hid.shape[1])
++        if SCORE == "ddtree":
++            _ddtree_into(self._d2t_eager, self.draft_model, hid)
++        else:
++            cand, scores = g["_selector_lattice"](self.draft_model, hid, anchor_token_ids)
++            _tree_into(self._d2t_eager, cand, scores)
++        self._d2t_eager_fresh = True
++        return tokens
++
++    W._propose_selector_block = prop
++    g["_D2T_TREE_STEP"] = tree_step
++
++
++def _step_bufs(w, bs, n, device):
++    b = getattr(w, "_d2t_bufs", None)
++    if b is None or b["cap"] < bs:
++        cap = max(bs, 8, 2 * (b["cap"] if b else 0))
++        e = lambda *shape, dt=torch.int64: torch.empty(shape, dtype=dt, device=device)
++        acc = [{"best": e(cap), "acc": e(cap), "bonus": e(cap), "path": e(cap, n), "out_tokens": e(cap, n),
++                "src_loc": e(cap, n), "commit_lens": e(cap, dt=torch.int32)} for _ in range(2)]
++        b = w._d2t_bufs = {"cap": cap, "positions": e(cap * n), "acc": acc}
++        w._d2t_slot = 0
++    return b
++
++
++def _tree_arrays(bs, n, parent15, depth15, device):
++    parent = torch.cat([torch.full((bs, 1), -1, dtype=torch.int64, device=device),
++                        torch.where(parent15 >= 0, parent15 + 1, torch.zeros_like(parent15))], 1)
++    depth = torch.cat([torch.zeros((bs, 1), dtype=torch.int64, device=device), depth15], 1)
++    anc = torch.eye(n, dtype=torch.bool, device=device).expand(bs, n, n).clone()
++    rows = torch.arange(bs, device=device)
++    for i in range(1, n):
++        anc[:, i] |= anc[rows, parent[:, i]]
++    idx = torch.arange(n, device=device)
++    big = torch.full((bs, n, n), n, dtype=torch.int64, device=device)
++    child = (parent[:, None, :] == idx[None, :, None]) & (idx[None, None, :] > 0)
++    nxt = torch.where(child, idx.expand(bs, n, n), big).min(-1).values
++    next_token = torch.where(nxt < n, nxt, torch.full_like(nxt, -1))
++    sib = (parent[:, :, None] == parent[:, None, :]) & (idx[None, None, :] > idx[None, :, None]) & (idx[None, :, None] > 0)
++    ns = torch.where(sib, idx.expand(bs, n, n), big).min(-1).values
++    next_sibling = torch.where(ns < n, ns, torch.full_like(ns, -1))
++    return parent, depth, anc, next_token, next_sibling
++
++
++def _full_attn_backend(w):
++    b = w.target_worker.model_runner.attn_backend
++    for _ in range(4):
++        nb = getattr(b, "full_attn_backend", None)
++        if nb is None:
++            break
++        b = nb
++    return b
++
++
++def _tree_mask(w, batch, bs, n, prefix_lens, anc, device):
++    fb = _full_attn_backend(w)
++    vm = getattr(fb, "verify_mask", None)
++    if vm is not None and vm.fits(bs) and vm.mode.name == "FULL_MASK":
++        pre = prefix_lens.to(torch.int64)
++        row_len = (pre + n).repeat_interleave(n)
++        start = torch.cumsum(row_len, 0) - row_len
++        cols = pre.repeat_interleave(n)[:, None] + torch.arange(n, device=device)[None, :]
++        vm.buffer.view(-1)[(start[:, None] + cols).reshape(-1)] = anc.reshape(-1).to(vm.buffer.dtype)
++        return vm.buffer
++    pre_cpu = batch.seq_lens_cpu.tolist() if batch.seq_lens_cpu is not None else prefix_lens.tolist()
++    return torch.cat([torch.cat([torch.ones((n, int(pre_cpu[b])), dtype=torch.bool, device=device), anc[b]], 1).reshape(-1)
++                      for b in range(bs)])
++
++
++def tree_step(w, *, batch, bs, block_ids, positions_2d, verify_out_cache_loc, verify_out_cache_loc_2d, prefix_lens,
++              draft_input, block_size, on_publish, folded):
++    from sglang.srt.managers.scheduler import GenerationBatchResult
++    from sglang.srt.model_executor.forward_batch_info import CaptureHiddenMode
++    from sglang.srt.speculative.dflash_info import DFlashVerifyInput
++
++    n = int(block_size)
++    device = block_ids.device
++    if batch.has_grammar or batch.return_logprob:
++        raise RuntimeError("ARBORA_D2_TREE: grammar and logprobs are not supported in tree mode")
++    if folded:
++        src = w._draft_sampler.d2t
++    else:
++        if not getattr(w, "_d2t_eager_fresh", False):
++            raise RuntimeError("ARBORA_D2_TREE: no tree for this step (eager selector path did not run)")
++        src = w._d2t_eager
++    w._d2t_eager_fresh = False
++    parent, depth, anc = src["parent"][:bs], src["depth"][:bs], src["anc"][:bs]
++    next_token, next_sibling = src["next_token"][:bs], src["next_sibling"][:bs]
++
++    draft_tokens = w._draft_block_tokens_buf[:bs]
++    bufs = _step_bufs(w, bs, n, device)
++    positions = bufs["positions"][: bs * n]
++    fb = _full_attn_backend(w)
++    vm = getattr(fb, "verify_mask", None)
++    if vm is not None and vm.fits(bs) and vm.mode.name == "FULL_MASK":
++        TK.tree_prep(block_ids[:, 0], src["tokens"][:bs], depth, anc, prefix_lens, draft_tokens, positions, vm.buffer)
++        custom_mask = vm.buffer
++    else:
++        TK.tree_prep(block_ids[:, 0], src["tokens"][:bs], depth, anc, prefix_lens, draft_tokens, positions)
++        custom_mask = _tree_mask(w, batch, bs, n, prefix_lens, anc, device)
++
++    verify_input = DFlashVerifyInput(
++        draft_token=draft_tokens.reshape(-1),
++        positions=positions,
++        draft_token_num=n,
++        custom_mask=custom_mask,
++        capture_hidden_mode=CaptureHiddenMode.FULL,
++    )
++    verify_input.retrieve_index = torch.arange(bs * n, device=device, dtype=torch.int64).view(bs, n)
++    verify_input.retrieve_next_token = next_token
++    verify_input.retrieve_next_sibling = next_sibling
++
++    batch.out_cache_loc = verify_out_cache_loc
++    seq_lens_pre_verify = batch.seq_lens.clone()
++    seq_lens_cpu_backup, seq_lens_sum_backup = batch.seq_lens_cpu, batch.seq_lens_sum
++    if seq_lens_cpu_backup is not None:
++        verify_host_seq_lens = seq_lens_cpu_backup + n
++        batch.seq_lens_cpu = verify_host_seq_lens
++        batch.seq_lens_sum = int(verify_host_seq_lens.sum())
++    elif draft_input.nxt_kv_lens_cpu is not None:
++        batch.seq_lens_cpu = draft_input.nxt_kv_lens_cpu
++        batch.seq_lens_sum = int(draft_input.nxt_kv_lens_sum)
++    verify_forward_batch, _ = verify_input.prepare_for_verify(batch, w.target_worker)
++    batch.seq_lens_cpu, batch.seq_lens_sum = seq_lens_cpu_backup, seq_lens_sum_backup
++
++    target_out = w.target_worker.forward_batch_generation(
++        batch=None, forward_batch=verify_forward_batch, is_verify=True, skip_attn_backend_init=True)
++    logits_output = target_out.logits_output
++    predict = logits_output.next_token_logits.argmax(dim=-1).view(bs, n)
++
++    o = TK.tree_accept(draft_tokens, parent, depth, predict, anc, verify_out_cache_loc_2d, bufs["acc"][w._d2t_slot])
++    w._d2t_slot ^= 1
++    best, acc, bonus, path = o["best"], o["acc"], o["bonus"], o["path"]
++    out_tokens, commit_lens, src_loc = o["out_tokens"], o["commit_lens"], o["src_loc"]
++
++    if w._need_mamba_verify_commit:
++        from sglang.srt.runtime_context import mamba_track_grid
++
++        attn_backend = w.target_worker.model_runner.attn_backend
++        steps_to_track = None
++        if batch.mamba_track_indices is not None:
++            interval = mamba_track_grid(batch.tree_cache.page_size)
++            new_lens = seq_lens_pre_verify + commit_lens.to(seq_lens_pre_verify.dtype)
++            to_track = seq_lens_pre_verify // interval != new_lens // interval
++            ith = torch.clamp(new_lens // interval * interval - seq_lens_pre_verify - 1, min=0)
++            can = to_track & (ith < commit_lens.to(ith.dtype))
++            node = path.gather(1, ith.clamp(max=n - 1).to(torch.int64)[:, None])[:, 0]
++            steps_to_track = torch.where(can, node, torch.full_like(node, -1))
++        attn_backend.update_mamba_state_after_mtp_verify(
++            last_correct_step_indices=best.to(torch.int64),
++            mamba_track_indices=batch.mamba_track_indices,
++            mamba_steps_to_track=steps_to_track,
++            model=w.target_worker.model_runner.model,
++            req_pool_indices=batch.req_pool_indices[:bs],
++        )
++
++    w.target_worker.model_runner.token_to_kv_pool.move_kv_cache(
++        verify_out_cache_loc_2d.reshape(-1).to(torch.int64), src_loc.reshape(-1).to(torch.int64))
++
++    new_seq_lens = prefix_lens + commit_lens.to(prefix_lens.dtype)
++    if on_publish is not None:
++        on_publish(new_seq_lens)
++
++    hidden = logits_output.hidden_states
++    if hidden is None:
++        raise RuntimeError("DFLASH verify requires target hidden states, but got None.")
++    hidden = hidden.view(bs, n, -1)
++    path_hidden = hidden.gather(1, path[:, :, None].expand(-1, -1, hidden.shape[-1]))
++    w._append_target_hidden_to_draft_kv_by_loc(
++        target_hidden=path_hidden.reshape(-1, hidden.shape[-1]),
++        cache_loc=verify_out_cache_loc,
++        cache_loc_2d=verify_out_cache_loc_2d,
++        positions=positions_2d.reshape(-1),
++        commit_lens=commit_lens,
++    )
++    logits_output.hidden_states = None
++    next_draft_input = w._make_next_draft_input_decode(bonus_tokens=bonus, new_seq_lens=new_seq_lens)
++    return GenerationBatchResult(
++        logits_output=logits_output,
++        next_token_ids=out_tokens.reshape(-1),
++        accept_lens=commit_lens,
++        can_run_cuda_graph=target_out.can_run_cuda_graph,
++        next_draft_input=next_draft_input,
++        speculative_num_draft_tokens=n,
++        new_seq_lens=new_seq_lens,
++        routed_experts_output=target_out.routed_experts_output,
++        indexer_topk_output=target_out.indexer_topk_output,
++    )
+--- a/sglang/srt/speculative/dflash2_tree_build.py
++++ b/sglang/srt/speculative/dflash2_tree_build.py
+@@ -0,0 +1,43 @@
++import torch
++
++
++@torch.no_grad()
++def build_tree(cand: torch.Tensor, sc, m: int = 15, lp=None):
++    b, gamma, k = cand.shape
++    if lp is None:
++        lp0 = torch.log_softmax(sc[:, 0, 0].float(), dim=-1)
++        lpt = torch.log_softmax(sc[:, 1:].float(), dim=-1)
++    else:
++        lp0 = lp[:, 0].float()
++        lpt = lp[:, 1:, None, :].float().expand(b, gamma - 1, k, k)
++    bm = min(m, k)
++    s, idx = lp0.topk(bm, dim=-1)
++    beam_s, beam_c, beam_par = [s], [idx], [torch.full_like(idx, -1)]
++    for d in range(1, gamma):
++        prev_s, prev_c = beam_s[-1], beam_c[-1]
++        w = prev_s.shape[1]
++        trans = lpt[:, d - 1].gather(1, prev_c[:, :, None].expand(-1, -1, k))
++        tot = (prev_s[:, :, None] + trans).reshape(b, w * k)
++        s, flat = tot.topk(min(m, w * k), dim=-1)
++        beam_s.append(s)
++        beam_c.append(flat % k)
++        beam_par.append(flat // k)
++    w = beam_s[0].shape[1]
++    all_s = torch.stack([torch.nn.functional.pad(x, (0, w - x.shape[1]), value=float("-inf")) for x in beam_s], 1)
++    flat_s = all_s.reshape(b, -1)
++    depth_pen = torch.arange(gamma, device=flat_s.device, dtype=flat_s.dtype).repeat_interleave(w) * 1e-5
++    _, top_i = (flat_s - depth_pen).topk(m, dim=-1)
++    top_s = flat_s.gather(1, top_i)
++    depth0 = top_i // w
++    key = depth0.float() * 1e4 - top_s
++    order = key.argsort(dim=-1)
++    top_i, top_s, depth0 = top_i.gather(1, order), top_s.gather(1, order), depth0.gather(1, order)
++    cands = torch.stack([torch.nn.functional.pad(x, (0, w - x.shape[1])) for x in beam_c], 1).reshape(b, -1)
++    pars = torch.stack([torch.nn.functional.pad(x, (0, w - x.shape[1])) for x in beam_par], 1).reshape(b, -1)
++    cidx = cands.gather(1, top_i)
++    tokens = cand.reshape(b, -1).gather(1, depth0 * k + cidx)
++    par_beam = pars.gather(1, top_i)
++    flat_parent = (depth0 - 1) * w + par_beam
++    match = flat_parent[:, :, None] == top_i[:, None, :]
++    parent = torch.where(depth0 == 0, torch.full_like(depth0, -1), match.float().argmax(-1))
++    return tokens, parent, depth0 + 1, top_s
+--- a/sglang/srt/speculative/dflash2_tree_build_kernel.py
++++ b/sglang/srt/speculative/dflash2_tree_build_kernel.py
+@@ -0,0 +1,121 @@
++import torch
++import triton
++import triton.language as tl
++
++
++@triton.jit
++def _tree_build_kernel(cand_ptr, sc_ptr, lp_ptr, tok_out, par_out, dep_out, anc_out, nxt_out, sib_out,
++                       G: tl.constexpr, K: tl.constexpr, M: tl.constexpr, N: tl.constexpr, SEL: tl.constexpr,
++                       GP: tl.constexpr, MP: tl.constexpr, KP: tl.constexpr, NP: tl.constexpr):
++    b = tl.program_id(0)
++    NEG = float("-inf")
++    BIG = 1 << 30
++    rk = tl.arange(0, KP)
++    rm = tl.arange(0, MP)
++    rg = tl.arange(0, GP)
++    kmask = rk < K
++    if SEL:
++        x = tl.load(sc_ptr + b * G * K * K + rk, mask=kmask, other=NEG).to(tl.float32)
++        mx = tl.max(x, 0)
++        lp0 = x - mx - tl.log(tl.sum(tl.where(kmask, tl.exp(x - mx), 0.0), 0))
++    else:
++        lp0 = tl.load(lp_ptr + b * G * K + rk, mask=kmask, other=NEG).to(tl.float32)
++    lp0 = tl.where(kmask, lp0, NEG)
++    s_row = tl.full([MP], NEG, tl.float32)
++    c_row = tl.zeros([MP], tl.int32)
++    for j in range(M):
++        v = tl.max(lp0, 0)
++        i = tl.min(tl.where(lp0 == v, rk, BIG), 0)
++        s_row = tl.where(rm == j, v, s_row)
++        c_row = tl.where(rm == j, i, c_row)
++        lp0 = tl.where(rk == i, NEG, lp0)
++    S = tl.where(rg[:, None] == 0, s_row[None, :], tl.full([GP, MP], NEG, tl.float32))
++    C = tl.where(rg[:, None] == 0, c_row[None, :], tl.zeros([GP, MP], tl.int32))
++    PB = tl.zeros([GP, MP], tl.int32)
++    flat = rm[:, None] * K + rk[None, :]
++    wk = (rm[:, None] < M) & kmask[None, :]
++    for d in range(1, G):
++        if SEL:
++            tr = tl.load(sc_ptr + ((b * G + d) * K + c_row[:, None]) * K + rk[None, :], mask=wk, other=NEG)
++            tr = tr.to(tl.float32)
++            tmx = tl.max(tr, 1)
++            tr = tr - tmx[:, None] - tl.log(tl.sum(tl.where(wk, tl.exp(tr - tmx[:, None]), 0.0), 1))[:, None]
++        else:
++            lpd = tl.load(lp_ptr + (b * G + d) * K + rk, mask=kmask, other=NEG).to(tl.float32)
++            tr = tl.broadcast_to(lpd[None, :], [MP, KP])
++        tot = tl.where(wk, s_row[:, None] + tr, NEG)
++        ns = tl.full([MP], NEG, tl.float32)
++        nc = tl.zeros([MP], tl.int32)
++        npb = tl.zeros([MP], tl.int32)
++        for j in range(M):
++            v = tl.max(tl.max(tot, 1), 0)
++            f = tl.min(tl.min(tl.where(tot == v, flat, BIG), 1), 0)
++            ns = tl.where(rm == j, v, ns)
++            nc = tl.where(rm == j, f % K, nc)
++            npb = tl.where(rm == j, f // K, npb)
++            tot = tl.where(flat == f, NEG, tot)
++        c_row = nc
++        s_row = ns
++        S = tl.where(rg[:, None] == d, ns[None, :], S)
++        C = tl.where(rg[:, None] == d, nc[None, :], C)
++        PB = tl.where(rg[:, None] == d, npb[None, :], PB)
++    gm = (rg[:, None] < G) & (rm[None, :] < M)
++    pos = rg[:, None] * MP + rm[None, :]
++    key = tl.where(gm, S - rg[:, None].to(tl.float32) * 1e-5, NEG)
++    chosen = pos < 0
++    for j in range(M):
++        v = tl.max(tl.max(key, 1), 0)
++        p = tl.min(tl.min(tl.where(key == v, pos, BIG), 1), 0)
++        chosen = chosen | (pos == p)
++        key = tl.where(pos == p, NEG, key)
++    ord_key = tl.where(chosen, rg[:, None].to(tl.float32) * 1e4 - S, float("inf"))
++    E = tl.full([GP, MP], -1, tl.int32)
++    rn = tl.arange(0, NP)
++    par_n = tl.full([NP], -1, tl.int32)
++    dep_n = tl.zeros([NP], tl.int32)
++    tok_v = tl.zeros([NP], tl.int64)
++    for j in range(M):
++        v = tl.min(tl.min(ord_key, 1), 0)
++        p = tl.min(tl.min(tl.where(ord_key == v, pos, BIG), 1), 0)
++        dj = p // MP
++        wj = p % MP
++        sel = pos == p
++        cj = tl.sum(tl.sum(tl.where(sel, C, 0), 1), 0)
++        pbj = tl.sum(tl.sum(tl.where(sel, PB, 0), 1), 0)
++        pe = tl.sum(tl.sum(tl.where((rg[:, None] == dj - 1) & (rm[None, :] == pbj), E, 0), 1), 0)
++        pj = tl.where(dj == 0, 0, pe + 1)
++        t = tl.load(cand_ptr + (b * G + dj) * K + cj)
++        E = tl.where(sel, j, E)
++        ord_key = tl.where(sel, float("inf"), ord_key)
++        par_n = tl.where(rn == j + 1, pj, par_n)
++        dep_n = tl.where(rn == j + 1, dj + 1, dep_n)
++        tok_v = tl.where(rn == j, t, tok_v)
++    nm = rn < N
++    ci = tl.arange(0, NP)
++    anc = (rn[:, None] == ci[None, :])
++    for i in range(1, N):
++        pi = tl.sum(tl.where(rn == i, par_n, 0), 0)
++        prow = tl.max(tl.where(rn[:, None] == pi, anc.to(tl.int32), 0), 0) > 0
++        anc = tl.where(rn[:, None] == i, prow[None, :] | (ci[None, :] == i), anc)
++    child = (par_n[None, :] == rn[:, None]) & (ci[None, :] > 0) & (ci[None, :] < N)
++    nxt = tl.min(tl.where(child, ci[None, :], BIG), 1)
++    sib = (par_n[:, None] == par_n[None, :]) & (ci[None, :] > rn[:, None]) & (rn[:, None] > 0) & (ci[None, :] < N)
++    nsb = tl.min(tl.where(sib, ci[None, :], BIG), 1)
++    tl.store(tok_out + b * M + rn, tok_v, mask=rn < M)
++    tl.store(par_out + b * N + rn, par_n.to(tl.int64), mask=nm)
++    tl.store(dep_out + b * N + rn, dep_n.to(tl.int64), mask=nm)
++    tl.store(anc_out + b * N * N + rn[:, None] * N + ci[None, :], anc.to(tl.uint8), mask=nm[:, None] & (ci[None, :] < N))
++    tl.store(nxt_out + b * N + rn, tl.where(nxt < BIG, nxt, -1).to(tl.int64), mask=nm)
++    tl.store(sib_out + b * N + rn, tl.where(nsb < BIG, nsb, -1).to(tl.int64), mask=nm)
++
++
++def build_tree_arrays(cand, buf, sc=None, lp=None):
++    bs, g, k = int(cand.shape[0]), int(cand.shape[1]), int(cand.shape[2])
++    m = g
++    sel = sc is not None
++    src_sc = sc.contiguous() if sel else cand
++    src_lp = lp.contiguous() if not sel else cand
++    _tree_build_kernel[(bs,)](cand, src_sc, src_lp, buf["tokens"], buf["parent"], buf["depth"],
++                              buf["anc"].view(torch.uint8), buf["next_token"], buf["next_sibling"],
++                              G=g, K=k, M=m, N=m + 1, SEL=sel, GP=triton.next_power_of_2(g), MP=triton.next_power_of_2(m),
++                              KP=triton.next_power_of_2(k), NP=triton.next_power_of_2(m + 1), num_warps=2)
+--- a/sglang/srt/speculative/dflash2_tree_kernels.py
++++ b/sglang/srt/speculative/dflash2_tree_kernels.py
+@@ -0,0 +1,143 @@
++import torch
++import triton
++import triton.language as tl
++
++
++@triton.jit
++def _tree_prep_kernel(root_ptr, root_stride, ttok_ptr, dep_ptr, anc_ptr, pre_ptr, tok_out, pos_out, mask_ptr,
++                      N: tl.constexpr, NP: tl.constexpr, WRITE_MASK: tl.constexpr):
++    b = tl.program_id(0)
++    i = tl.arange(0, NP)
++    j = tl.arange(0, NP)
++    mi = i < N
++    pre = tl.load(pre_ptr + b).to(tl.int64)
++    root = tl.load(root_ptr + b * root_stride)
++    tt = tl.load(ttok_ptr + b * (N - 1) + (i - 1), mask=mi & (i > 0), other=0)
++    tl.store(tok_out + b * N + i, tl.where(i == 0, root, tt), mask=mi)
++    dep = tl.load(dep_ptr + b * N + i, mask=mi, other=0)
++    tl.store(pos_out + b * N + i, pre + dep, mask=mi)
++    if WRITE_MASK:
++        m2 = mi[:, None] & (j[None, :] < N)
++        a = tl.load(anc_ptr + b * N * N + i[:, None] * N + j[None, :], mask=m2, other=0)
++        start = b.to(tl.int64) * 0
++        for bb in range(0, b):
++            start += N * (tl.load(pre_ptr + bb).to(tl.int64) + N)
++        row_len = pre + N
++        off = start + i[:, None].to(tl.int64) * row_len + pre + j[None, :]
++        tl.store(mask_ptr + off, a, mask=m2)
++
++
++def tree_prep(root, tree_tokens, depth, anc, prefix_lens, tok_out, pos_out, mask_buf=None):
++    bs, n = int(depth.shape[0]), int(depth.shape[1])
++    mbuf = mask_buf.view(torch.uint8) if mask_buf is not None else tok_out
++    _tree_prep_kernel[(bs,)](root, root.stride(0), tree_tokens, depth, anc.view(torch.uint8), prefix_lens, tok_out,
++                             pos_out, mbuf,
++                             N=n, NP=triton.next_power_of_2(n), WRITE_MASK=mask_buf is not None, num_warps=1)
++
++
++@triton.jit
++def _tree_accept_kernel(tok_ptr, par_ptr, dep_ptr, pred_ptr, anc_ptr, loc_ptr,
++                        best_out, acc_out, bonus_out, path_out, out_tok, commit_out, src_out,
++                        N: tl.constexpr, NP: tl.constexpr):
++    b = tl.program_id(0)
++    i = tl.arange(0, NP)
++    j = tl.arange(0, NP)
++    mi = i < N
++    mj = j < N
++    base = b * N
++    tok_j = tl.load(tok_ptr + base + j, mask=mj, other=-1)
++    par_j = tl.load(par_ptr + base + j, mask=mj, other=0)
++    pred_par_j = tl.load(pred_ptr + base + tl.maximum(par_j, 0), mask=mj, other=-2)
++    miss_j = (j > 0) & mj & (tok_j != pred_par_j)
++    anc = tl.load(anc_ptr + b * N * N + i[:, None] * N + j[None, :], mask=mi[:, None] & mj[None, :], other=0)
++    bad = tl.sum(((anc != 0) & miss_j[None, :]).to(tl.int32), axis=1)
++    dep_i = tl.load(dep_ptr + base + i, mask=mi, other=0)
++    key = tl.where(mi & (bad == 0), dep_i * N + (N - 1 - i), -1)
++    kbest = tl.max(key, 0)
++    best = tl.sum(tl.where(key == kbest, i, 0), 0)
++    acc = tl.sum(tl.where(i == best, dep_i, 0), 0)
++    bonus = tl.load(pred_ptr + base + best)
++    on_j = tl.load(anc_ptr + b * N * N + best * N + j, mask=mj, other=0) != 0
++    dep_j = tl.load(dep_ptr + base + j, mask=mj, other=-1)
++    lvl = on_j[None, :] & (dep_j[None, :] == i[:, None])
++    has = tl.sum(lvl.to(tl.int32), axis=1) > 0
++    path = tl.where(has, tl.sum(tl.where(lvl, j[None, :], 0), axis=1), i)
++    lvl1 = on_j[None, :] & (dep_j[None, :] == (i + 1)[:, None])
++    has1 = tl.sum(lvl1.to(tl.int32), axis=1) > 0
++    path1 = tl.where(has1, tl.sum(tl.where(lvl1, j[None, :], 0), axis=1), i + 1)
++    t1 = tl.load(tok_ptr + base + path1, mask=mi & (i < N - 1), other=0)
++    t1 = tl.where(i < N - 1, t1, 0)
++    t1 = tl.where(i == acc, bonus, t1)
++    tl.store(path_out + base + i, path.to(tl.int64), mask=mi)
++    tl.store(out_tok + base + i, t1, mask=mi)
++    loc = tl.load(loc_ptr + base + path, mask=mi, other=0)
++    tl.store(src_out + base + i, loc.to(tl.int64), mask=mi)
++    tl.store(best_out + b, best.to(tl.int64))
++    tl.store(acc_out + b, acc.to(tl.int64))
++    tl.store(bonus_out + b, bonus)
++    tl.store(commit_out + b, (acc + 1).to(tl.int32))
++
++
++def tree_accept(tokens, parent, depth, predict, anc, cache_loc_2d, out):
++    bs, n = int(tokens.shape[0]), int(tokens.shape[1])
++    o = {k: v[:bs] for k, v in out.items()}
++    _tree_accept_kernel[(bs,)](tokens, parent, depth, predict, anc.view(torch.uint8), cache_loc_2d,
++                               o["best"], o["acc"], o["bonus"], o["path"], o["out_tokens"], o["commit_lens"],
++                               o["src_loc"], N=n, NP=triton.next_power_of_2(n), num_warps=1)
++    return o
++
++
++@triton.jit
++def _topk_lse_stage1(lg_ptr, pv_ptr, pi_ptr, pm_ptr, ps_ptr, V, stride, C, CH: tl.constexpr, K: tl.constexpr):
++    r = tl.program_id(0)
++    c = tl.program_id(1)
++    offs = c * CH + tl.arange(0, CH)
++    m = offs < V
++    x = tl.load(lg_ptr + r * stride + offs, mask=m, other=float("-inf")).to(tl.float32)
++    mx = tl.max(x, 0)
++    tl.store(pm_ptr + r * C + c, mx)
++    tl.store(ps_ptr + r * C + c, tl.sum(tl.where(m, tl.exp(x - mx), 0.0), 0))
++    for k in tl.static_range(K):
++        v = tl.max(x, 0)
++        idx = tl.min(tl.where(x == v, offs, 2147483647), 0)
++        tl.store(pv_ptr + (r * C + c) * K + k, v)
++        tl.store(pi_ptr + (r * C + c) * K + k, idx)
++        x = tl.where(offs == idx, float("-inf"), x)
++
++
++@triton.jit
++def _topk_lse_stage2(pv_ptr, pi_ptr, pm_ptr, ps_ptr, ids_ptr, val_ptr, lse_ptr, C,
++                     CP: tl.constexpr, K: tl.constexpr, CKP: tl.constexpr):
++    r = tl.program_id(0)
++    cc = tl.arange(0, CP)
++    pm = tl.load(pm_ptr + r * C + cc, mask=cc < C, other=float("-inf"))
++    ps = tl.load(ps_ptr + r * C + cc, mask=cc < C, other=0.0)
++    M = tl.max(pm, 0)
++    tl.store(lse_ptr + r, M + tl.log(tl.sum(ps * tl.exp(pm - M), 0)))
++    jj = tl.arange(0, CKP)
++    jm = jj < C * K
++    v = tl.load(pv_ptr + r * C * K + jj, mask=jm, other=float("-inf"))
++    ix = tl.load(pi_ptr + r * C * K + jj, mask=jm, other=2147483647)
++    for k in tl.static_range(K):
++        bv = tl.max(v, 0)
++        idx = tl.min(tl.where(v == bv, ix, 2147483647), 0)
++        tl.store(ids_ptr + r * K + k, idx.to(tl.int64))
++        tl.store(val_ptr + r * K + k, bv)
++        v = tl.where(ix == idx, float("-inf"), v)
++
++
++def topk_lse(logits, k, chunk=8192):
++    R, V = logits.shape
++    C = triton.cdiv(V, chunk)
++    dev = logits.device
++    pv = torch.empty((R, C, k), device=dev, dtype=torch.float32)
++    pi = torch.empty((R, C, k), device=dev, dtype=torch.int32)
++    pm = torch.empty((R, C), device=dev, dtype=torch.float32)
++    ps = torch.empty((R, C), device=dev, dtype=torch.float32)
++    ids = torch.empty((R, k), device=dev, dtype=torch.int64)
++    vals = torch.empty((R, k), device=dev, dtype=torch.float32)
++    lse = torch.empty((R,), device=dev, dtype=torch.float32)
++    _topk_lse_stage1[(R, C)](logits, pv, pi, pm, ps, V, logits.stride(0), C, CH=chunk, K=k, num_warps=8)
++    _topk_lse_stage2[(R,)](pv, pi, pm, ps, ids, vals, lse, C, CP=triton.next_power_of_2(C), K=k,
++                           CKP=triton.next_power_of_2(C * k), num_warps=4)
++    return ids, vals, lse
+--- a/sglang/srt/speculative/dflash_info.py
++++ b/sglang/srt/speculative/dflash_info.py
+@@ -49,6 +49,9 @@
+     # Committed/live lengths before the verify caller temporarily expands
+     # batch.seq_lens_cpu to the target-attention KV lengths.
+     live_seq_lens_cpu: Optional[torch.Tensor] = None
++    retrieve_index: Optional[torch.Tensor] = None
++    retrieve_next_token: Optional[torch.Tensor] = None
++    retrieve_next_sibling: Optional[torch.Tensor] = None
+ 
+     def __post_init__(self):
+         super().__init__(spec_input_type=SpecInputType.DFLASH_VERIFY)
+--- a/sglang/srt/speculative/dflash_utils.py
++++ b/sglang/srt/speculative/dflash_utils.py
+@@ -203,6 +203,8 @@
+             break
+         backend = full_backend
+     backend_name = type(backend).__name__
++    if __import__("os").environ.get("ARBORA_D2_TREE") == "1" and backend_name in ("FlashInferAttnBackend", "FlashAttentionBackend"):
++        return backend_name, True
+     return backend_name, (backend_name not in _DFLASH_VERIFY_SKIP_CUSTOM_MASK_BACKENDS)
+ 
+ 
+--- a/sglang/srt/speculative/dflash_worker_v2.py
++++ b/sglang/srt/speculative/dflash_worker_v2.py
+@@ -2165,6 +2165,13 @@
+                 lm_head=lm_head,
+             ).view(bs, int(self.block_size) - 1)
+ 
++        if globals().get("_D2T_TREE_STEP") is not None:
++            return _D2T_TREE_STEP(
++                self, batch=batch, bs=bs, block_ids=block_ids, positions_2d=positions_2d,
++                verify_out_cache_loc=verify_out_cache_loc, verify_out_cache_loc_2d=verify_out_cache_loc_2d,
++                prefix_lens=prefix_lens, draft_input=draft_input, block_size=block_size,
++                on_publish=on_publish, folded=folded,
++            )
+         draft_tokens = self._draft_block_tokens_buf[:bs]
+         draft_tokens[:, 0].copy_(block_ids[:, 0])
+         draft_tokens[:, 1:].copy_(draft_next)
+@@ -2343,3 +2350,12 @@
+             routed_experts_output=target_out.routed_experts_output,
+             indexer_topk_output=target_out.indexer_topk_output,
+         )
++
++from sglang.srt.speculative import dflash2_tree as _d2_tree
++_d2_tree.install(globals())
++
++from sglang.srt.models import dflash2_multi_drafter as _d2m
++_d2m.install_worker(globals())
++
++from sglang.srt.models import dflash2_multi_fast as _d2mf
++_d2mf.install_worker(globals())

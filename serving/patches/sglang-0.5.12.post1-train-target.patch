@@ -1,0 +1,1876 @@
+--- a/sglang/srt/entrypoints/engine.py
++++ b/sglang/srt/entrypoints/engine.py
+@@ -350,6 +350,8 @@
+         rid: Optional[Union[List[str], str]] = None,
+         session_params: Optional[Dict] = None,
+         priority: Optional[int] = None,
++        spec_training_data_id: Optional[Union[List[str], str]] = None,
++        packed_loss_mask: Optional[Union[List[str], str]] = None,
+     ) -> Union[Dict, Iterator[Dict]]:
+         """
+         The arguments of this function is the same as `sglang/srt/managers/io_struct.py::GenerateReqInput`.
+@@ -385,6 +387,8 @@
+             rid=rid,
+             session_params=session_params,
+             priority=priority,
++            spec_training_data_id=spec_training_data_id,
++            packed_loss_mask=packed_loss_mask,
+         )
+         generator = self.tokenizer_manager.generate_request(obj, None)
+ 
+@@ -442,6 +446,8 @@
+         rid: Optional[Union[List[str], str]] = None,
+         session_params: Optional[Dict] = None,
+         priority: Optional[int] = None,
++        spec_training_data_id: Optional[Union[List[str], str]] = None,
++        packed_loss_mask: Optional[Union[List[str], str]] = None,
+     ) -> Union[Dict, AsyncIterator[Dict]]:
+         """
+         The arguments of this function is the same as `sglang/srt/managers/io_struct.py::GenerateReqInput`.
+@@ -477,6 +483,8 @@
+             rid=rid,
+             session_params=session_params,
+             priority=priority,
++            spec_training_data_id=spec_training_data_id,
++            packed_loss_mask=packed_loss_mask,
+         )
+         generator = self.tokenizer_manager.generate_request(obj, None)
+ 
+@@ -1268,9 +1276,9 @@
+             )
+         if _is_cuda:
+             assert_pkg_version(
+-                "sglang-kernel",
+-                "0.4.2.post2",
+-                "Please reinstall the latest version with `pip install sglang-kernel --force-reinstall`",
++                "sgl-kernel",
++                "0.3.21",
++                "Please restore the ABI-matched version with `pip install sgl-kernel==0.3.21`",
+             )
+ 
+     # Signal handlers can only be registered from the main thread.
+--- a/sglang/srt/entrypoints/http_server.py
++++ b/sglang/srt/entrypoints/http_server.py
+@@ -734,6 +734,18 @@
+             return _create_error_response(e)
+ 
+ 
++@app.api_route("/generate_for_spec_training", methods=["POST", "PUT"])
++async def generate_for_spec_training(obj: GenerateReqInput, request: Request):
++    try:
++        ret = await _global_state.tokenizer_manager.generate_request(
++            obj, request
++        ).__anext__()
++        return ret
++    except ValueError as e:
++        logger.error(f"[http_server] Error: {e}")
++        return _create_error_response(e)
++
++
+ @app.api_route("/encode", methods=["POST", "PUT"])
+ async def encode_request(obj: EmbeddingReqInput, request: Request):
+     """Handle an embedding request."""
+--- a/sglang/srt/layers/logits_processor.py
++++ b/sglang/srt/layers/logits_processor.py
+@@ -107,6 +107,9 @@
+ 
+     mm_input_embeds: Optional[torch.Tensor] = None
+ 
++    skip_sampling_next_token_ids: Optional[torch.Tensor] = None
++    last_hidden_states: Optional[torch.Tensor] = None
++
+ 
+ @dataclasses.dataclass
+ class LogitsMetadata:
+@@ -151,6 +154,8 @@
+ 
+     mm_input_embeds: Optional[torch.Tensor] = None
+ 
++    has_spec_training: bool = False
++
+     @classmethod
+     def from_forward_batch(cls, forward_batch: ForwardBatch):
+         if (
+@@ -202,6 +207,7 @@
+             global_num_tokens_for_logprob_gpu=forward_batch.global_num_tokens_for_logprob_gpu,
+             dp_padding_mode=DpPaddingMode.SUM_LEN,
+             mm_input_embeds=forward_batch.mm_input_embeds,
++            has_spec_training=forward_batch.has_spec_training,
+         )
+ 
+     def compute_dp_attention_metadata(self):
+@@ -311,6 +317,11 @@
+         if logits_metadata.forward_mode.is_dllm_extend():
+             return self._get_dllm_logits(hidden_states, lm_head, logits_metadata)
+ 
++        last_hidden_states = None
++        if logits_metadata.has_spec_training:
++            assert hidden_states_before_norm is None
++            last_hidden_states = hidden_states
++
+         # Get the last hidden states and last logits for the next token prediction
+         (
+             pruned_states,
+@@ -338,6 +349,41 @@
+         )
+         del hidden_states
+ 
++
++        if (
++            logits_metadata.has_spec_training
++            and logits_metadata.forward_mode.is_extend()
++        ):
++            if logits_metadata.extend_seq_lens is not None:
++                num_seqs = len(logits_metadata.extend_seq_lens)
++            elif input_ids is not None:
++                num_seqs = input_ids.shape[0]
++            else:
++                num_seqs = 1
++            eos_token_id = getattr(self.config, "eos_token_id", 0)
++            if isinstance(eos_token_id, list):
++                eos_token_id = eos_token_id[0]
++            if input_ids is not None:
++                device = input_ids.device
++            elif isinstance(last_hidden_states, torch.Tensor):
++                device = last_hidden_states.device
++            elif isinstance(last_hidden_states, tuple):
++                device = last_hidden_states[0].device
++            else:
++                device = lm_head.weight.device
++            fake_next_token_ids = torch.full(
++                (num_seqs,),
++                eos_token_id,
++                dtype=torch.long,
++                device=device,
++            )
++            return LogitsProcessorOutput(
++                next_token_logits=None,
++                hidden_states=hidden_states_to_store,
++                last_hidden_states=last_hidden_states,
++                skip_sampling_next_token_ids=fake_next_token_ids,
++            )
++
+         if not logits_metadata.extend_return_logprob:
+             # Compute logits for both input and sampled tokens.
+             logits = self._get_logits(pruned_states, lm_head, logits_metadata)
+@@ -416,6 +462,7 @@
+             logits_metadata.forward_mode.is_decode_or_idle()
+             or logits_metadata.forward_mode.is_target_verify()
+             or logits_metadata.forward_mode.is_draft_extend_v2()
++            or logits_metadata.has_spec_training
+         ):
+             pruned_states = hidden_states
+             pruned_states_before_norm = hidden_states_before_norm
+--- a/sglang/srt/managers/detokenizer_manager.py
++++ b/sglang/srt/managers/detokenizer_manager.py
+@@ -392,6 +392,9 @@
+             load=recv_obj.load,
+             dp_ranks=recv_obj.dp_ranks,
+             time_stats=recv_obj.time_stats,
++            spec_training_data_ids=recv_obj.spec_training_data_ids,
++            packed_loss_masks=recv_obj.packed_loss_masks,
++            spec_training_mooncake_store_keys=recv_obj.spec_training_mooncake_store_keys,
+         )
+ 
+     def handle_freeze_gc_req(self, recv_req: FreezeGCReq):
+--- a/sglang/srt/managers/io_struct.py
++++ b/sglang/srt/managers/io_struct.py
+@@ -260,6 +260,12 @@
+     # Batch-level: List[List[int]] (one per request). After __getitem__: List[int].
+     multi_item_delimiter_indices: Optional[Union[List[List[int]], List[int]]] = None
+ 
++    spec_training_data_id: Optional[Union[List[str], str]] = None
++    packed_loss_mask: Optional[Union[List[str], str]] = None
++
++    def is_spec_training_request(self) -> bool:
++        return self.spec_training_data_id is not None
++
+     def contains_mm_input(self) -> bool:
+         return (
+             has_valid_data(self.image_data)
+@@ -405,6 +411,7 @@
+         self._normalize_logprob_params(num)
+         self._normalize_custom_logit_processor(num)
+         self._normalize_bootstrap_params(num)
++        self._normalize_spec_training_params(num)
+ 
+     def _expand_inputs(self, num):
+         """Expand the main inputs (text, input_ids, input_embeds) for parallel sampling."""
+@@ -607,6 +614,23 @@
+         elif isinstance(self.bootstrap_pair_key, list):
+             self.bootstrap_pair_key = self.bootstrap_pair_key * self.parallel_sample_num
+ 
++    def _normalize_spec_training_params(self, num):
++        if self.spec_training_data_id is None:
++            self.spec_training_data_id = [None] * num
++        elif not isinstance(self.spec_training_data_id, list):
++            self.spec_training_data_id = [self.spec_training_data_id] * num
++        elif isinstance(self.spec_training_data_id, list):
++            self.spec_training_data_id = (
++                self.spec_training_data_id * self.parallel_sample_num
++            )
++
++        if self.packed_loss_mask is None:
++            self.packed_loss_mask = [None] * num
++        elif not isinstance(self.packed_loss_mask, list):
++            self.packed_loss_mask = [self.packed_loss_mask] * num
++        elif isinstance(self.packed_loss_mask, list):
++            self.packed_loss_mask = self.packed_loss_mask * self.parallel_sample_num
++
+     def _validate_session_params(self):
+         """Validate that session parameters are properly formatted."""
+         if self.session_params is not None:
+@@ -697,6 +721,14 @@
+             external_trace_header=self.external_trace_header,
+             http_worker_ipc=self.http_worker_ipc,
+             received_time=self.received_time,
++            spec_training_data_id=(
++                self.spec_training_data_id[i]
++                if self.spec_training_data_id is not None
++                else None
++            ),
++            packed_loss_mask=(
++                self.packed_loss_mask[i] if self.packed_loss_mask is not None else None
++            ),
+             multi_item_delimiter_indices=(
+                 self.multi_item_delimiter_indices[i]
+                 if self.multi_item_delimiter_indices is not None
+@@ -796,6 +828,9 @@
+     # Pre-computed delimiter indices for multi-item scoring
+     multi_item_delimiter_indices: Optional[List[int]] = None
+ 
++    spec_training_data_id: Optional[str] = None
++    packed_loss_mask: Optional[str] = None
++
+     # For observability
+     time_stats: Optional[Union[APIServerReqTimeStats, DPControllerReqTimeStats]] = None
+ 
+@@ -1137,6 +1172,10 @@
+     # DP rank of the scheduler that processed each request
+     dp_ranks: Optional[List[int]] = None
+ 
++    spec_training_data_ids: Optional[List[str]] = None
++    packed_loss_masks: Optional[List[str]] = None
++    spec_training_mooncake_store_keys: Optional[List[List[str]]] = None
++
+     # For observability
+     time_stats: Optional[List[SchedulerReqTimeStats]] = None
+ 
+@@ -1203,6 +1242,10 @@
+     # DP rank of the scheduler that processed each request
+     dp_ranks: Optional[List[int]] = None
+ 
++    spec_training_data_ids: Optional[List[str]] = None
++    packed_loss_masks: Optional[List[str]] = None
++    spec_training_mooncake_store_keys: Optional[List[List[str]]] = None
++
+     # For observability
+     time_stats: Optional[List[SchedulerReqTimeStats]] = None
+ 
+@@ -1407,6 +1450,7 @@
+ class UpdateWeightFromDiskReqInput(BaseReq):
+     # The model path with the new weights
+     model_path: str
++    update_draft_model: bool = False
+     # The format to load the weights
+     load_format: Optional[str] = None
+     # Whether to abort all requests before updating weights
+--- a/sglang/srt/managers/schedule_batch.py
++++ b/sglang/srt/managers/schedule_batch.py
+@@ -92,6 +92,7 @@
+ from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
+ from sglang.srt.sampling.sampling_params import SamplingParams
+ from sglang.srt.server_args import ServerArgs, get_global_server_args
++from sglang.srt.speculative.spec_training_info import SpecTrainingInfo
+ from sglang.srt.utils import flatten_nested_list
+ from sglang.srt.utils.cuda_ipc_transport_utils import CudaIpcTensorTransportProxy
+ 
+@@ -620,6 +621,8 @@
+         ] = None,
+         return_pooled_hidden_states: bool = False,
+         multi_item_delimiter_indices: Optional[List[int]] = None,
++        spec_training_data_id: Optional[str] = None,
++        packed_loss_mask: Optional[str] = None,
+     ):
+         # Input and output info
+         self.rid = rid
+@@ -662,6 +665,10 @@
+         # For multi-http worker
+         self.http_worker_ipc = http_worker_ipc
+ 
++        self.spec_training_data_id = spec_training_data_id
++        self.packed_loss_mask = packed_loss_mask
++        self.spec_training_mooncake_store_keys: List[str] = []
++
+         # Require reasoning for the request
+         self.require_reasoning = require_reasoning
+ 
+@@ -1523,6 +1530,8 @@
+     # HiSparse
+     hisparse_coordinator: Optional[HiSparseCoordinator] = None
+ 
++    spec_training_info: Optional[SpecTrainingInfo] = None
++
+     @classmethod
+     def init_new(
+         cls,
+@@ -1542,6 +1551,15 @@
+         if isinstance(token_to_kv_pool_allocator, SWATokenToKVPoolAllocator):
+             is_hybrid_swa = True
+ 
++        spec_training_info = SpecTrainingInfo()
++        for req in reqs:
++            if req.spec_training_data_id is not None:
++                spec_training_info.add_request(
++                    rid=req.rid,
++                    data_id=req.spec_training_data_id,
++                    packed_loss_mask=req.packed_loss_mask,
++                )
++
+         batch = cls(
+             reqs=reqs,
+             req_to_token_pool=req_to_token_pool,
+@@ -1561,6 +1579,9 @@
+             is_prefill_only=all(req.is_prefill_only for req in reqs),
+             chunked_req=chunked_req,
+             dllm_config=dllm_config,
++            spec_training_info=(
++                spec_training_info if not spec_training_info.is_empty() else None
++            ),
+         )
+         return batch
+ 
+@@ -2484,6 +2505,16 @@
+                 has_been_filtered=has_been_filtered,
+             )
+ 
++        if self.spec_training_info is not None:
++            kept_rids = {req.rid for req in self.reqs}
++            rids_to_remove = [
++                rid for rid in self.spec_training_info.data_ids if rid not in kept_rids
++            ]
++            for rid in rids_to_remove:
++                self.spec_training_info.remove_request(rid)
++            if self.spec_training_info.is_empty():
++                self.spec_training_info = None
++
+     def merge_batch(self, other: "ScheduleBatch"):
+         # In the regular scheduler path:
+         # 1) self is always prefill, whose seq_lens is not a future
+@@ -2538,6 +2569,20 @@
+         if self.spec_info:
+             self.spec_info.merge_batch(other.spec_info)
+ 
++        if self.spec_training_info is not None or other.spec_training_info is not None:
++            if self.spec_training_info is None:
++                self.spec_training_info = SpecTrainingInfo()
++            if other.spec_training_info is not None:
++                self.spec_training_info.data_ids.update(
++                    other.spec_training_info.data_ids
++                )
++                self.spec_training_info.packed_loss_masks.update(
++                    other.spec_training_info.packed_loss_masks
++                )
++                self.spec_training_info.mooncake_store_keys.update(
++                    other.spec_training_info.mooncake_store_keys
++                )
++
+     def get_model_worker_batch(
+         self, seq_lens_cpu_cache: Optional[torch.Tensor] = None
+     ) -> ModelWorkerBatch:
+@@ -2619,6 +2664,7 @@
+             mamba_track_indices=self.mamba_track_indices,
+             mamba_track_mask=self.mamba_track_mask,
+             mamba_track_seqlens=self.mamba_track_seqlens,
++            spec_training_info=self.spec_training_info,
+         )
+ 
+     def copy(self):
+@@ -2650,6 +2696,7 @@
+             prefill_stats=self.prefill_stats,
+             fpm_start_time=self.fpm_start_time,
+             forward_iter=self.forward_iter,
++            spec_training_info=self.spec_training_info,
+         )
+ 
+     def maybe_evict_swa(self):
+@@ -2822,6 +2869,8 @@
+ 
+     spec_info: Optional[SpecInput] = None
+ 
++    spec_training_info: Optional[SpecTrainingInfo] = None
++
+     # If set, the output of the batch contains the hidden states of the run.
+     capture_hidden_mode: CaptureHiddenMode = None
+     hicache_consumer_index: int = -1
+--- a/sglang/srt/managers/scheduler.py
++++ b/sglang/srt/managers/scheduler.py
+@@ -307,16 +307,6 @@
+     if req.return_logprob:
+         return "DFLASH speculative decoding does not support return_logprob yet."
+ 
+-    if (
+-        req.sampling_params.json_schema is not None
+-        or req.sampling_params.regex is not None
+-        or req.sampling_params.ebnf is not None
+-        or req.sampling_params.structural_tag is not None
+-    ):
+-        return (
+-            "DFLASH speculative decoding does not support "
+-            "grammar-constrained decoding yet."
+-        )
+ 
+     return None
+ 
+@@ -430,6 +420,29 @@
+         # Init moe config and GEMM config (FP8 GEMM, etc.)
+         self.init_moe_gemm_config()
+ 
++        self._mooncake_init_thread = None
++        self._mooncake_init_error = None
++        self.eagle_mooncake_store = None
++        self._decode_hs_storage = {}
++        self._decode_lhs_storage = {}
++        self._spec_training_disabled = False
++        self._pending_callbacks = []
++        if self.server_args.enable_spec_training_mooncake and self.attn_tp_rank == 0:
++            import threading
++
++            mooncake_device = torch.device(f"cuda:{self.gpu_id}")
++
++            def _init_mooncake():
++                try:
++                    self.init_eagle_mooncake_store(device=mooncake_device)
++                except Exception as e:
++                    self._mooncake_init_error = e
++
++            self._mooncake_init_thread = threading.Thread(
++                target=_init_mooncake, daemon=True
++            )
++            self._mooncake_init_thread.start()
++
+         # Init mamba backend
+         self.init_mamba_backend()
+ 
+@@ -497,6 +510,11 @@
+         # Init the grammar backend for constrained generation
+         self.grammar_manager = GrammarManager(self)
+ 
++        if self._mooncake_init_thread is not None:
++            self._mooncake_init_thread.join()
++            if self._mooncake_init_error is not None:
++                raise self._mooncake_init_error
++
+         self.is_initializing = False
+ 
+     def init_zbal_on_npu(self):
+@@ -1064,6 +1082,27 @@
+         self.forward_sleep_time = None
+         self._engine_paused = False
+ 
++    def init_eagle_mooncake_store(self, device=None):
++        self.eagle_mooncake_store = None
++        self._decode_hs_storage = {}
++        self._decode_lhs_storage = {}
++        if self.server_args.enable_spec_training_mooncake:
++            try:
++                from torchspec.transfer.mooncake import (
++                    EagleMooncakeStore,
++                    MooncakeConfig,
++                )
++
++                config = MooncakeConfig.from_env()
++                self.eagle_mooncake_store = EagleMooncakeStore(config)
++                self.eagle_mooncake_store.setup(device=device or self.device)
++                self.eagle_mooncake_store.warmup_rdma()
++                logger.info("EagleMooncakeStore initialized for spec training")
++            except ImportError:
++                logger.warning(
++                    "torchspec.mooncake not found. Spec training mooncake store disabled."
++                )
++
+     def init_chunked_prefill(self):
+         self.chunked_prefill_size = self.server_args.chunked_prefill_size
+         uses_transformers_backend = (
+@@ -2045,6 +2084,8 @@
+                 dllm_config=self.dllm_config,
+                 time_stats=recv_req.time_stats,
+                 multi_item_delimiter_indices=recv_req.multi_item_delimiter_indices,
++                spec_training_data_id=recv_req.spec_training_data_id,
++                packed_loss_mask=recv_req.packed_loss_mask,
+             )
+             req.tokenizer = self.tokenizer
+ 
+@@ -3046,7 +3087,10 @@
+                         self.future_map.store_to_map(future_indices, batch_result)
+                         batch_result.copy_to_cpu(
+                             return_logprob=batch.return_logprob,
+-                            return_hidden_states=batch.return_hidden_states,
++                            return_hidden_states=(
++                                batch.return_hidden_states
++                                and batch.spec_training_info is None
++                            ),
+                         )
+                     else:
+                         batch_result.future_indices = future_indices
+@@ -3154,7 +3198,10 @@
+             self.future_map.store_to_map(batch_result.future_indices, batch_result)
+             batch_result.copy_to_cpu(
+                 return_logprob=self.cur_batch.return_logprob,
+-                return_hidden_states=self.cur_batch.return_hidden_states,
++                return_hidden_states=(
++                    self.cur_batch.return_hidden_states
++                    and self.cur_batch.spec_training_info is None
++                ),
+             )
+ 
+         # Release the closure and large GPU tensors that are no longer needed.
+@@ -3571,6 +3618,9 @@
+             if self.enable_hicache_storage:
+                 # to release prefetch events associated with the request
+                 self.tree_cache.release_aborted_request(req.rid)
++            if hasattr(self, "_decode_hs_storage"):
++                self._decode_hs_storage.pop(req.rid, None)
++                self._decode_lhs_storage.pop(req.rid, None)
+             self.send_to_tokenizer.send_output(AbortReq(rid=req.rid), req)
+             # For disaggregation decode mode, the request in the waiting queue has KV cache allocated.
+             if self.disaggregation_mode == DisaggregationMode.DECODE:
+--- a/sglang/srt/managers/scheduler_output_processor_mixin.py
++++ b/sglang/srt/managers/scheduler_output_processor_mixin.py
+@@ -283,22 +283,42 @@
+                             )
+                         logprob_pt += num_input_logprobs
+ 
++                    is_spec_training_req = (
++                        batch.spec_training_info is not None
++                        and batch.spec_training_info.has_request(req.rid)
++                    )
+                     if (
+                         req.return_hidden_states
+                         and logits_output.hidden_states is not None
++                        and not is_spec_training_req
+                     ):
+                         req.hidden_states.append(
+                             logits_output.hidden_states[
+-                                hidden_state_offset : (
+-                                    hidden_state_offset := hidden_state_offset
+-                                    + len(req.origin_input_ids)
+-                                )
++                                hidden_state_offset : hidden_state_offset
++                                + len(req.origin_input_ids)
+                             ]
+                             .cpu()
+                             .clone()
+                             .tolist()
+                         )
+ 
++                    if (
++                        is_spec_training_req
++                        and self.attn_tp_rank == 0
++                        and not self._spec_training_disabled
++                        and self.eagle_mooncake_store is not None
++                    ):
++                        self._process_hidden_states_for_req(
++                            req,
++                            batch,
++                            logits_output,
++                            hidden_state_offset,
++                            copy_done_event=getattr(result, "copy_done", None),
++                        )
++
++                    if logits_output.hidden_states is not None:
++                        hidden_state_offset += len(req.origin_input_ids)
++
+                     if req.grammar is not None:
+                         # FIXME: this try-except block is for handling unexpected xgrammar issue.
+                         try:
+@@ -521,6 +541,53 @@
+ 
+         self.token_to_kv_pool_allocator.free_group_begin()
+ 
++        if (
++            self.attn_tp_rank == 0
++            and self.eagle_mooncake_store is not None
++            and not self._spec_training_disabled
++        ):
++            if not batch.spec_algorithm.is_none():
++                for req in batch.reqs:
++                    if (
++                        getattr(req, "_spec_decode_hs_chunks", None)
++                        and req.rid in self._decode_hs_storage
++                    ):
++                        self._decode_hs_storage[req.rid].extend(
++                            req._spec_decode_hs_chunks
++                        )
++                        req._spec_decode_hs_chunks.clear()
++                    if (
++                        getattr(req, "_spec_decode_lhs_chunks", None)
++                        and req.rid in self._decode_lhs_storage
++                    ):
++                        self._decode_lhs_storage[req.rid].extend(
++                            req._spec_decode_lhs_chunks
++                        )
++                        req._spec_decode_lhs_chunks.clear()
++            elif logits_output.hidden_states is not None:
++                for i, req in enumerate(batch.reqs):
++                    if req.rid in self._decode_hs_storage:
++                        if logits_output.hidden_states.dim() == 2:
++                            hs = logits_output.hidden_states[i : i + 1].clone()
++                        else:
++                            hs = logits_output.hidden_states[i].unsqueeze(0).clone()
++                        self._decode_hs_storage[req.rid].append(hs)
++                        if (
++                            logits_output.last_hidden_states is not None
++                            and req.rid in self._decode_lhs_storage
++                        ):
++                            if logits_output.last_hidden_states.dim() == 2:
++                                lhs = logits_output.last_hidden_states[
++                                    i : i + 1
++                                ].clone()
++                            else:
++                                lhs = (
++                                    logits_output.last_hidden_states[i]
++                                    .unsqueeze(0)
++                                    .clone()
++                                )
++                            self._decode_lhs_storage[req.rid].append(lhs)
++
+         # Spec V1 handles output_ids, check_finished, grammar, and reasoning tokens
+         # in the verify phase. Non-spec and V2 handle them here in post-processing.
+         is_spec_v1 = not batch.spec_algorithm.is_none() and not batch.is_spec_v2
+@@ -539,7 +606,15 @@
+                 self._mamba_prefix_cache_update(req, batch, result, i)
+                 req.time_stats.set_last_decode_finish_time()
+                 self._handle_finished_req(req, i, logits_output)
+-                if req.return_hidden_states and logits_output.hidden_states is not None:
++                is_spec_training_req = (
++                    batch.spec_training_info is not None
++                    and batch.spec_training_info.has_request(req.rid)
++                )
++                if (
++                    req.return_hidden_states
++                    and logits_output.hidden_states is not None
++                    and not is_spec_training_req
++                ):
+                     req.hidden_states.append(
+                         logits_output.hidden_states[i].cpu().clone().tolist()
+                     )
+@@ -647,6 +722,17 @@
+             self.maybe_collect_routed_experts(req)
+             self.maybe_collect_indexer_topk(req)
+ 
++            if (
++                self.attn_tp_rank == 0
++                and self.eagle_mooncake_store is not None
++                and req.rid in self._decode_hs_storage
++            ):
++                if self._spec_training_disabled:
++                    self._decode_hs_storage.pop(req.rid, None)
++                    self._decode_lhs_storage.pop(req.rid, None)
++                else:
++                    self._flush_decode_hs_to_mooncake(req, self.cur_batch)
++
+             if self.server_args.disaggregation_decode_enable_offload_kvcache:
+                 # Asynchronously offload KV cache; release_kv_cache will be called after Device->Host transfer completes
+                 if not self.decode_offload_manager.offload_kv_cache(req):
+@@ -1028,6 +1114,22 @@
+         skip_req: Optional[Req] = None,
+         is_idle_batch: bool = False,
+     ):
++        if (
++            self.attn_tp_rank == 0
++            and self.eagle_mooncake_store is not None
++            and not self._spec_training_disabled
++        ):
++            self._flush_and_send_callbacks()
++
++        if self.attn_tp_rank == 0:
++            spec_training_data_ids: Optional[List[str]] = []
++            packed_loss_masks: Optional[List[str]] = []
++            spec_training_mooncake_store_keys: Optional[List[List[str]]] = []
++        else:
++            spec_training_data_ids = None
++            packed_loss_masks = None
++            spec_training_mooncake_store_keys = None
++
+         rids = []
+         http_worker_ipcs = []
+         finished_reasons: List[BaseFinishReason] = []
+@@ -1161,6 +1263,13 @@
+                         req.spec_correct_drafts_histogram
+                     )
+ 
++                if spec_training_data_ids is not None:
++                    spec_training_data_ids.append(req.spec_training_data_id)
++                    packed_loss_masks.append(req.packed_loss_mask)
++                    spec_training_mooncake_store_keys.append(
++                        req.spec_training_mooncake_store_keys
++                    )
++
+                 if return_logprob:
+                     if (
+                         req.return_logprob
+@@ -1231,9 +1340,15 @@
+                         output_token_ids_logprobs_idx.append([])
+ 
+                 if req.return_hidden_states:
+-                    if output_hidden_states is None:
+-                        output_hidden_states = []
+-                    output_hidden_states.append(req.hidden_states)
++                    uses_mooncake = (
++                        self.attn_tp_rank == 0
++                        and req.spec_training_data_id is not None
++                        and self.eagle_mooncake_store is not None
++                    )
++                    if not uses_mooncake:
++                        if output_hidden_states is None:
++                            output_hidden_states = []
++                        output_hidden_states.append(req.hidden_states)
+                 if req.return_routed_experts:
+                     if routed_experts is None:
+                         routed_experts = []
+@@ -1305,6 +1420,17 @@
+                     retraction_counts=retraction_counts,
+                     load=load,
+                     dp_ranks=dp_ranks,
++                    spec_training_data_ids=(
++                        spec_training_data_ids if spec_training_data_ids else None
++                    ),
++                    packed_loss_masks=(
++                        packed_loss_masks if packed_loss_masks else None
++                    ),
++                    spec_training_mooncake_store_keys=(
++                        spec_training_mooncake_store_keys
++                        if spec_training_mooncake_store_keys
++                        else None
++                    ),
+                 )
+             )
+ 
+@@ -1372,3 +1498,243 @@
+                 pooled_hidden_states=stacked_phs,
+             )
+         )
++
++
++    def _process_hidden_states_for_req(
++        self: Scheduler,
++        req: Req,
++        batch: ScheduleBatch,
++        logits_output: LogitsProcessorOutput,
++        hidden_state_offset: int,
++        copy_done_event=None,
++    ):
++        if logits_output.hidden_states is None:
++            return
++        seq_len = len(req.origin_input_ids)
++        req_hidden_states = logits_output.hidden_states[
++            hidden_state_offset : hidden_state_offset + seq_len
++        ]
++
++        if (
++            batch.spec_training_info is not None
++            and batch.spec_training_info.has_request(req.rid)
++            and self.eagle_mooncake_store is not None
++            and not self._spec_training_disabled
++        ):
++            if req.sampling_params.max_new_tokens > 0:
++                if req.rid not in self._decode_hs_storage:
++                    self._decode_hs_storage[req.rid] = []
++                    self._decode_lhs_storage[req.rid] = []
++                self._decode_hs_storage[req.rid].append(req_hidden_states.clone())
++                if logits_output.last_hidden_states is not None:
++                    lhs = logits_output.last_hidden_states[
++                        hidden_state_offset : hidden_state_offset + seq_len
++                    ]
++                    self._decode_lhs_storage[req.rid].append(lhs.clone())
++            else:
++                self._send_hidden_states_to_mooncake(
++                    req,
++                    batch,
++                    req_hidden_states,
++                    logits_output,
++                    hidden_state_offset,
++                    copy_done_event=copy_done_event,
++                )
++
++    def _send_hidden_states_to_mooncake(
++        self: Scheduler,
++        req: Req,
++        batch: ScheduleBatch,
++        hidden_states: torch.Tensor,
++        logits_output: LogitsProcessorOutput,
++        hidden_state_offset: int,
++        copy_done_event=None,
++    ):
++        import uuid
++
++        data_id = batch.spec_training_info.data_ids.get(req.rid, req.rid)
++        key = f"{data_id}_{uuid.uuid4().hex[:8]}"
++
++        seq_len = hidden_states.shape[0]
++        input_ids = torch.tensor(
++            req.origin_input_ids, dtype=torch.long, device=hidden_states.device
++        )
++
++        last_hidden_states = None
++        if logits_output.last_hidden_states is not None:
++            last_hidden_states = logits_output.last_hidden_states[
++                hidden_state_offset : hidden_state_offset + seq_len
++            ]
++
++        if hidden_states.is_cuda and copy_done_event is not None:
++            torch.cuda.current_stream().wait_event(copy_done_event)
++
++        try:
++            put_result = self.eagle_mooncake_store.put(
++                key=key,
++                hidden_states=hidden_states,
++                input_ids=input_ids,
++                last_hidden_states=last_hidden_states,
++            )
++            shapes = put_result["shapes"]
++        except Exception as e:
++            err_str = str(e).lower()
++            if "insufficient space" in err_str or "code=-200" in err_str:
++                logger.warning(f"Mooncake put skipped (buffer full): {e}")
++            else:
++                logger.error(f"Mooncake put failed, disabling spec training: {e}")
++                self._disable_spec_training()
++            return
++
++        req.spec_training_mooncake_store_keys.append(key)
++        batch.spec_training_info.mooncake_store_keys[data_id].append(key)
++
++        if self.server_args.spec_training_callback_url:
++            self._pending_callbacks.append(
++                {
++                    "data_id": data_id,
++                    "mooncake_key": key,
++                    "tensor_shapes": shapes,
++                    "prompt_tokens": len(req.origin_input_ids),
++                    "completion_tokens": 0,
++                }
++            )
++
++    def _flush_decode_hs_to_mooncake(
++        self: Scheduler,
++        req: Req,
++        batch: ScheduleBatch,
++    ):
++        import uuid as uuid_mod
++
++        chunks = self._decode_hs_storage.pop(req.rid, [])
++        lhs_chunks = self._decode_lhs_storage.pop(req.rid, [])
++        if not chunks:
++            return
++
++        all_hidden_states = torch.cat(chunks, dim=0)
++        del chunks
++        all_last_hidden_states = None
++        if lhs_chunks:
++            all_last_hidden_states = torch.cat(lhs_chunks, dim=0)
++            del lhs_chunks
++
++        full_ids = list(req.origin_input_ids) + list(req.output_ids)
++        seq_len = all_hidden_states.shape[0]
++        full_ids = full_ids[:seq_len]
++        input_ids = torch.tensor(
++            full_ids, dtype=torch.long, device=all_hidden_states.device
++        )
++
++        data_id = req.rid
++        if (
++            batch.spec_training_info is not None
++            and batch.spec_training_info.has_request(req.rid)
++        ):
++            data_id = batch.spec_training_info.data_ids.get(req.rid, req.rid)
++
++        key = f"{data_id}_{uuid_mod.uuid4().hex[:8]}"
++
++        expected_len = len(req.origin_input_ids) + len(req.output_ids) - 1
++        if seq_len < expected_len:
++            logger.warning(
++                f"[DECODE_HS] Skipping: hs length {seq_len} < expected {expected_len}"
++            )
++            return
++        all_hidden_states = all_hidden_states[:expected_len]
++        if all_last_hidden_states is not None:
++            all_last_hidden_states = all_last_hidden_states[:expected_len]
++        input_ids = input_ids[:expected_len]
++
++        try:
++            put_result = self.eagle_mooncake_store.put(
++                key=key,
++                hidden_states=all_hidden_states,
++                input_ids=input_ids,
++                last_hidden_states=all_last_hidden_states,
++            )
++            shapes = put_result["shapes"]
++        except Exception as e:
++            err_str = str(e).lower()
++            if "insufficient space" in err_str or "code=-200" in err_str:
++                logger.warning(f"[DECODE_HS] Mooncake put skipped (buffer full): {e}")
++            else:
++                logger.error(
++                    f"Mooncake put failed during flush, disabling spec training: {e}"
++                )
++                self._disable_spec_training()
++            return
++
++        req.spec_training_mooncake_store_keys.append(key)
++        if (
++            batch.spec_training_info is not None
++            and data_id in batch.spec_training_info.mooncake_store_keys
++        ):
++            batch.spec_training_info.mooncake_store_keys[data_id].append(key)
++
++        if self.server_args.spec_training_callback_url:
++            self._pending_callbacks.append(
++                {
++                    "data_id": data_id,
++                    "mooncake_key": key,
++                    "tensor_shapes": shapes,
++                    "prompt_tokens": len(req.origin_input_ids),
++                    "completion_tokens": len(req.output_ids),
++                }
++            )
++
++    def _flush_and_send_callbacks(self: Scheduler):
++        try:
++            self.eagle_mooncake_store.flush()
++        except Exception as e:
++            err_str = str(e).lower()
++            if "insufficient space" in err_str or "code=-200" in err_str:
++                logger.warning(
++                    f"Mooncake flush failed (buffer full), "
++                    f"dropping {len(self._pending_callbacks)} pending callbacks: {e}"
++                )
++            else:
++                logger.error(f"Mooncake flush failed, disabling spec training: {e}")
++                self._disable_spec_training()
++            self._pending_callbacks.clear()
++            return
++
++        for cb in self._pending_callbacks:
++            self._send_training_callback(**cb)
++        self._pending_callbacks.clear()
++
++    def _disable_spec_training(self: Scheduler):
++        if self._spec_training_disabled:
++            return
++        self._spec_training_disabled = True
++        logger.warning(
++            "Spec training circuit breaker triggered. "
++            "Inference will continue without spec training data collection."
++        )
++        self._decode_hs_storage.clear()
++        self._decode_lhs_storage.clear()
++        self._pending_callbacks.clear()
++
++    def _send_training_callback(self: Scheduler, **kwargs):
++        if self._spec_training_disabled:
++            return
++
++        import threading
++
++        def _post():
++            try:
++                import requests as req_lib
++
++                payload = dict(kwargs)
++                payload["tensor_shapes"] = {
++                    k: list(v) for k, v in payload["tensor_shapes"].items()
++                }
++                req_lib.post(
++                    self.server_args.spec_training_callback_url,
++                    json=payload,
++                    timeout=5,
++                )
++            except Exception as e:
++                logger.warning(f"Training callback failed: {e}")
++
++        threading.Thread(target=_post, daemon=True).start()
+--- a/sglang/srt/managers/scheduler_update_weights_mixin.py
++++ b/sglang/srt/managers/scheduler_update_weights_mixin.py
+@@ -53,6 +53,18 @@
+         self: Scheduler, recv_req: UpdateWeightFromDiskReqInput
+     ):
+         """In-place update of the weights from disk."""
++        if recv_req.update_draft_model:
++            if self.draft_worker is None:
++                message = "Draft-only weight update requested without a draft worker."
++                logger.error(message)
++                return UpdateWeightFromDiskReqOutput(False, message, 0)
++            success, message = self.draft_worker.update_weights_from_disk(recv_req)
++            if success:
++                self.flush_cache_after_weight_update(recv_req)
++            else:
++                logger.error(message)
++            return UpdateWeightFromDiskReqOutput(success, message, 0)
++
+         success, message = self.tp_worker.update_weights_from_disk(recv_req)
+         tp_success = success
+         if success and self.draft_worker is not None:
+--- a/sglang/srt/managers/tokenizer_manager.py
++++ b/sglang/srt/managers/tokenizer_manager.py
+@@ -1036,6 +1036,8 @@
+                 need_wait_for_mm_inputs=obj.need_wait_for_mm_inputs,
+                 num_items_assigned=obj.num_items_assigned,
+                 multi_item_delimiter_indices=obj.multi_item_delimiter_indices,
++                spec_training_data_id=obj.spec_training_data_id,
++                packed_loss_mask=obj.packed_loss_mask,
+             )
+         elif isinstance(obj, EmbeddingReqInput):
+             # Resolve unresolved embed overrides now that input_ids are available
+@@ -1743,6 +1745,18 @@
+             if getattr(recv_obj, "dp_ranks", None):
+                 meta_info["dp_rank"] = recv_obj.dp_ranks[i]
+ 
++            if (
++                hasattr(recv_obj, "spec_training_data_ids")
++                and recv_obj.spec_training_data_ids is not None
++                and i < len(recv_obj.spec_training_data_ids)
++                and recv_obj.spec_training_data_ids[i] is not None
++            ):
++                meta_info["spec_training_data_id"] = recv_obj.spec_training_data_ids[i]
++                meta_info["packed_loss_mask"] = recv_obj.packed_loss_masks[i]
++                meta_info["spec_training_mooncake_store_keys"] = (
++                    recv_obj.spec_training_mooncake_store_keys[i]
++                )
++
+             state.finished = recv_obj.finished_reasons[i] is not None
+             if isinstance(recv_obj, BatchStrOutput):
+                 # Not all request types have `stream` (e.g., EmbeddingReqInput). Default to non-streaming.
+--- a/sglang/srt/model_executor/forward_batch_info.py
++++ b/sglang/srt/model_executor/forward_batch_info.py
+@@ -440,6 +440,8 @@
+     # For dumper: request IDs for cross-step sequence tracking
+     rids: Optional[List[str]] = None
+ 
++    has_spec_training: bool = False
++
+     @classmethod
+     def init_new(
+         cls,
+@@ -474,6 +476,7 @@
+             is_prefill_only=batch.is_prefill_only,
+             multi_item_delimiter_indices=batch.multi_item_delimiter_indices,
+             lora_ids=batch.lora_ids,
++            has_spec_training=batch.spec_training_info is not None,
+             sampling_info=batch.sampling_info,
+             req_to_token_pool=model_runner.req_to_token_pool,
+             token_to_kv_pool=model_runner.token_to_kv_pool,
+--- a/sglang/srt/model_executor/model_runner.py
++++ b/sglang/srt/model_executor/model_runner.py
+@@ -440,6 +440,16 @@
+                 # if there is no aux layer, set to None
+                 self.eagle_aux_hidden_state_layer_ids = None
+ 
++        if (
++            self.server_args.enable_aux_hidden_states
++            and not self.is_draft_worker
++        ):
++            self.eagle_use_aux_hidden_state = True
++            if self.server_args.aux_hidden_state_layer_ids is not None:
++                self.eagle_aux_hidden_state_layer_ids = (
++                    self.server_args.aux_hidden_state_layer_ids
++                )
++
+         if self.spec_algorithm.is_dflash() and not self.is_draft_worker:
+             from sglang.srt.speculative.dflash_utils import (
+                 parse_dflash_draft_config,
+@@ -901,6 +911,10 @@
+         include aux hidden state output paths.
+         """
+         if self.eagle_use_aux_hidden_state:
++            if not hasattr(self.model, "set_eagle3_layers_to_capture"):
++                raise RuntimeError(
++                    "Aux hidden state capture is not supported by this model."
++                )
+             self.model.set_eagle3_layers_to_capture(
+                 self.eagle_aux_hidden_state_layer_ids
+             )
+@@ -3506,6 +3520,9 @@
+         """
+         self._preprocess_logits(logits_output, forward_batch.sampling_info)
+ 
++        if logits_output.skip_sampling_next_token_ids is not None:
++            return logits_output.skip_sampling_next_token_ids
++
+         # Sample the next tokens
+         next_token_ids = self.sampler(
+             logits_output,
+--- a/sglang/srt/models/dflash.py
++++ b/sglang/srt/models/dflash.py
+@@ -207,16 +207,133 @@
+         return x
+ 
+ 
++class DFlashLowRankSpecialist(nn.Module):
++
++    def __init__(self, hidden_size: int, rank: int) -> None:
++        super().__init__()
++        self.down = nn.Linear(hidden_size, rank, bias=False)
++        self.up = nn.Linear(rank, hidden_size, bias=False)
++
++    def forward(self, x: torch.Tensor) -> torch.Tensor:
++        return self.up(self.down(x))
++
++
++class FP32Top1Router(nn.Module):
++
++    def __init__(self, hidden_size: int, num_experts: int) -> None:
++        super().__init__()
++        self.weight = nn.Parameter(torch.empty(num_experts, hidden_size, dtype=torch.float32))
++        self.bias = nn.Parameter(torch.zeros(num_experts, dtype=torch.float32))
++
++    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
++        logits = F.linear(hidden_states.float(), self.weight, self.bias)
++        return torch.argmax(logits, dim=-1)
++
++    def route_and_gate(
++        self, hidden_states: torch.Tensor
++    ) -> tuple[torch.Tensor, torch.Tensor]:
++        logits = F.linear(hidden_states.float(), self.weight, self.bias)
++        probabilities = torch.softmax(logits, dim=-1)
++        route_ids = torch.argmax(probabilities, dim=-1)
++        num_specialists = probabilities.shape[-1]
++        chance = 1.0 / float(num_specialists)
++        top = probabilities.gather(1, route_ids.unsqueeze(-1))
++        gate = ((top - chance) / (1.0 - chance)).clamp(min=0.0, max=1.0)
++        return route_ids, gate
++
++
++def _dispatch_top1(
++    hidden_states: torch.Tensor,
++    route_ids: torch.Tensor,
++    experts: nn.ModuleList,
++) -> torch.Tensor:
++
++    if route_ids.shape != hidden_states.shape[:-1]:
++        raise ValueError(
++            f"route shape {tuple(route_ids.shape)} does not match "
++            f"hidden shape {tuple(hidden_states.shape[:-1])}"
++        )
++    flat_hidden = hidden_states.reshape(-1, hidden_states.shape[-1])
++    flat_routes = route_ids.reshape(-1)
++    output = torch.empty_like(flat_hidden)
++    for expert_id, expert in enumerate(experts):
++        indices = (flat_routes == expert_id).nonzero(as_tuple=False).flatten()
++        if indices.numel() == 0:
++            continue
++        selected = flat_hidden.index_select(0, indices)
++        output.index_copy_(0, indices, expert(selected))
++    return output.view_as(hidden_states)
++
++
+ class DFlashDecoderLayer(nn.Module):
+     def __init__(self, config, layer_id: int) -> None:
+         super().__init__()
+         hidden_size = int(config.hidden_size)
+         rms_norm_eps = float(getattr(config, "rms_norm_eps", 1e-6))
+ 
++        self.layer_id = int(layer_id)
++        self.token_moe = bool(getattr(config, "token_moe", False))
++        self.router_scope = str(getattr(config, "router_scope", "token"))
++        self.num_experts = int(getattr(config, "num_experts", 1) or 1)
+         self.input_layernorm = RMSNorm(hidden_size, eps=rms_norm_eps)
+         self.self_attn = DFlashAttention(config=config, layer_id=layer_id)
+         self.post_attention_layernorm = RMSNorm(hidden_size, eps=rms_norm_eps)
+-        self.mlp = DFlashMLP(config=config)
++        self.token_moe_shared = self.token_moe and bool(
++            getattr(config, "token_moe_shared", False)
++        )
++        self.num_specialists = int(getattr(config, "num_specialists", 4) or 4)
++        self.specialist_full_width = bool(
++            getattr(config, "specialist_full_width", False)
++        )
++        self.specialist_top_k = int(getattr(config, "specialist_top_k", 1))
++        self.specialist_top_k_tau = float(
++            getattr(config, "specialist_top_k_tau", 0.9)
++        )
++        if self.token_moe_shared:
++            if self.router_scope != "token":
++                raise RuntimeError(
++                    "expert serving supports token-scope routing only, got "
++                    f"{self.router_scope!r}"
++                )
++            self.shared_expert = DFlashMLP(
++                config=config, quant_config=None, prefix="shared_expert"
++            )
++            self.specialists = nn.ModuleList(
++                [
++                    (
++                        DFlashMLP(
++                            config=config,
++                            quant_config=None,
++                            prefix=f"specialists.{i}",
++                        )
++                        if getattr(config, "specialist_full_width", False)
++                        else DFlashLowRankSpecialist(
++                            hidden_size, int(getattr(config, "specialist_rank", 512) or 512)
++                        )
++                    )
++                    for i in range(self.num_specialists)
++                ]
++            )
++            self.token_router = FP32Top1Router(hidden_size, self.num_specialists)
++            self.experts = None
++            self.mlp = None
++        elif self.token_moe:
++            self.experts = nn.ModuleList(
++                [
++                    DFlashMLP(config=config, quant_config=None, prefix=f"experts.{expert_id}")
++                    for expert_id in range(self.num_experts)
++                ]
++            )
++            self.token_router = (
++                FP32Top1Router(hidden_size, self.num_experts)
++                if self.router_scope == "token"
++                else None
++            )
++            self.mlp = None
++        else:
++            self.experts = None
++            self.token_router = None
++            self.mlp = DFlashMLP(config=config)
+ 
+     def forward(
+         self,
+@@ -224,12 +341,20 @@
+         hidden_states: torch.Tensor,
+         forward_batch: ForwardBatch,
+         residual: Optional[torch.Tensor],
+-    ) -> Tuple[torch.Tensor, torch.Tensor]:
++        shared_route_ids: Optional[torch.Tensor] = None,
++        group_router: Optional[FP32Top1Router] = None,
++        request_features: Optional[torch.Tensor] = None,
++    ) -> Tuple[
++        torch.Tensor,
++        torch.Tensor,
++        Optional[torch.Tensor],
++        Optional[torch.Tensor],
++    ]:
+         if hidden_states.numel() == 0:
+             # Keep return types consistent for upstream callers.
+             if residual is None:
+                 residual = hidden_states
+-            return hidden_states, residual
++            return hidden_states, residual, shared_route_ids, None
+ 
+         # Pre-norm attention with fused residual+norm when possible (Qwen3-style).
+         if residual is None:
+@@ -244,8 +369,85 @@
+             forward_batch=forward_batch,
+         )
+         hidden_states, residual = self.post_attention_layernorm(attn_out, residual)
+-        hidden_states = self.mlp(hidden_states)
+-        return hidden_states, residual
++        layer_route_ids = None
++        if self.token_moe_shared:
++            if self.token_router is None:
++                raise RuntimeError("expert layer is missing its router")
++            shared_out = self.shared_expert(hidden_states)
++            if int(getattr(self, "specialist_top_k", 1)) >= 2:
++                logits = F.linear(
++                    hidden_states.float(),
++                    self.token_router.weight,
++                    self.token_router.bias,
++                )
++                probabilities = torch.softmax(logits, dim=-1)
++                route_ids = torch.argmax(probabilities, dim=-1)
++                layer_route_ids = route_ids
++                tau = float(getattr(self, "specialist_top_k_tau", 0.9))
++                top2_idx = torch.topk(probabilities, k=2, dim=-1).indices
++                k1 = route_ids
++                k2 = torch.where(
++                    top2_idx[..., 0] != k1, top2_idx[..., 0], top2_idx[..., 1]
++                )
++                p1 = probabilities.gather(-1, k1.unsqueeze(-1)).squeeze(-1)
++                p2 = probabilities.gather(-1, k2.unsqueeze(-1)).squeeze(-1)
++                pair = p1 + p2
++                need2 = p1 <= tau
++                w1 = torch.where(need2, p1 / pair, torch.ones_like(p1))
++                w2 = torch.where(need2, p2 / pair, torch.zeros_like(p2))
++                selected = _dispatch_top1(hidden_states, k1, self.specialists)
++                selected2 = _dispatch_top1(hidden_states, k2, self.specialists)
++                correction = (
++                    w1.unsqueeze(-1).to(selected.dtype) * selected
++                    + w2.unsqueeze(-1).to(selected.dtype) * selected2
++                )
++                hidden_states = shared_out + correction
++            else:
++                route_ids, gate = self.token_router.route_and_gate(hidden_states)
++                layer_route_ids = route_ids
++                correction = _dispatch_top1(hidden_states, route_ids, self.specialists)
++                hidden_states = shared_out + gate.to(correction.dtype) * correction
++            return hidden_states, residual, shared_route_ids, layer_route_ids
++        if self.token_moe:
++            if self.experts is None:
++                raise RuntimeError("token_moe layer has no experts")
++            if self.router_scope == "token":
++                if self.token_router is None:
++                    raise RuntimeError("token router is missing")
++                layer_route_ids = self.token_router(hidden_states)
++                routed_ids = layer_route_ids
++            else:
++                if shared_route_ids is None:
++                    if group_router is None:
++                        raise RuntimeError("first group-routed layer requires group_router")
++                    batch_size = int(forward_batch.batch_size)
++                    block_size = hidden_states.shape[0] // batch_size
++                    block_hidden = hidden_states.view(batch_size, block_size, -1)
++                    if self.router_scope == "request":
++                        if request_features is None or request_features.shape != (
++                            batch_size,
++                            hidden_states.shape[-1],
++                        ):
++                            actual = None if request_features is None else tuple(request_features.shape)
++                            raise RuntimeError(
++                                "request routing requires cached prompt-only features; "
++                                f"expected {(batch_size, hidden_states.shape[-1])}, got {actual}"
++                            )
++                        decision_hidden = request_features
++                    elif self.router_scope == "block":
++                        decision_hidden = block_hidden[:, 0, :]
++                    else:
++                        raise RuntimeError(f"unsupported router_scope={self.router_scope!r}")
++                    shared_route_ids = group_router(decision_hidden)
++                routed_ids = shared_route_ids.repeat_interleave(
++                    hidden_states.shape[0] // int(forward_batch.batch_size)
++                )
++            hidden_states = _dispatch_top1(hidden_states, routed_ids, self.experts)
++        else:
++            if self.mlp is None:
++                raise RuntimeError("dense DFlash layer has no MLP")
++            hidden_states = self.mlp(hidden_states)
++        return hidden_states, residual, shared_route_ids, layer_route_ids
+ 
+ 
+ class DFlashDraftModel(nn.Module):
+@@ -261,6 +463,10 @@
+         super().__init__()
+         self.config = config
+ 
++        self.token_moe = bool(getattr(config, "token_moe", False))
++        self.router_scope = str(getattr(config, "router_scope", "token"))
++        self.num_experts = int(getattr(config, "num_experts", 1) or 1)
++
+         hidden_size = int(config.hidden_size)
+         num_layers = int(config.num_hidden_layers)
+         rms_norm_eps = float(getattr(config, "rms_norm_eps", 1e-6))
+@@ -268,17 +474,22 @@
+         self.layers = nn.ModuleList(
+             [DFlashDecoderLayer(config=config, layer_id=i) for i in range(num_layers)]
+         )
++        self.group_router = (
++            FP32Top1Router(hidden_size, self.num_experts)
++            if self.token_moe and self.router_scope in {"request", "block"}
++            else None
++        )
+         self.norm = RMSNorm(hidden_size, eps=rms_norm_eps)
+ 
+         # Project per-token target context features:
+         # concat(K * hidden_size) -> hidden_size, where K is the number of target-layer
+         # feature tensors concatenated per token (not necessarily equal to num_layers).
+         draft_config = parse_dflash_draft_config(draft_hf_config=config)
+-        target_num_layers = (
+-            int(draft_config.num_target_layers)
+-            if draft_config.num_target_layers is not None
+-            else num_layers
++        target_num_layers = int(
++            getattr(config, "target_num_hidden_layers", 0) or 0
+         )
++        if target_num_layers <= 0:
++            target_num_layers = int(draft_config.num_target_layers or num_layers)
+         target_layer_ids = draft_config.resolve_target_layer_ids(
+             target_num_layers=target_num_layers, draft_num_layers=num_layers
+         )
+@@ -291,6 +502,14 @@
+         self.hidden_norm = RMSNorm(hidden_size, eps=rms_norm_eps)
+ 
+         self.block_size = draft_config.resolve_block_size(default=16)
++        self._runtime_request_features: Optional[torch.Tensor] = None
++        self._last_route_ids: Optional[torch.Tensor] = None
++
++    def set_runtime_request_features(self, features: torch.Tensor) -> None:
++        self._runtime_request_features = features
++
++    def get_last_route_ids(self) -> Optional[torch.Tensor]:
++        return self._last_route_ids
+ 
+     def project_target_hidden(self, target_hidden: torch.Tensor) -> torch.Tensor:
+         """Project concatenated target-layer hidden states into draft hidden_size."""
+@@ -323,10 +542,36 @@
+         hidden_states = input_embeds
+         residual: Optional[torch.Tensor] = None
+ 
++        shared_route_ids = None
++        token_route_ids = []
++
+         for layer in self.layers:
+-            hidden_states, residual = layer(
+-                positions, hidden_states, forward_batch, residual
++            hidden_states, residual, shared_route_ids, layer_route_ids = layer(
++                positions,
++                hidden_states,
++                forward_batch,
++                residual,
++                shared_route_ids=shared_route_ids,
++                group_router=self.group_router,
++                request_features=self._runtime_request_features,
+             )
++            if layer_route_ids is not None:
++                token_route_ids.append(layer_route_ids)
++
++        if self.token_moe:
++            if self.router_scope == "token":
++                if len(token_route_ids) != len(self.layers):
++                    raise RuntimeError("the Arbora experts model did not emit one route tensor per layer")
++                batch_size = int(forward_batch.batch_size)
++                self._last_route_ids = torch.stack(token_route_ids).view(
++                    len(self.layers), batch_size, self.block_size
++                ).permute(1, 0, 2)
++            else:
++                if shared_route_ids is None:
++                    raise RuntimeError("group-routed DFlash emitted no shared route")
++                self._last_route_ids = shared_route_ids
++        else:
++            self._last_route_ids = None
+ 
+         if hidden_states.numel() != 0:
+             if residual is None:
+--- a/sglang/srt/models/qwen3_5.py
++++ b/sglang/srt/models/qwen3_5.py
+@@ -1111,7 +1111,10 @@
+                     forward_batch=forward_batch,
+                     captured_last_layer_outputs=(
+                         aux_hidden_states
+-                        if getattr(layer, "_is_layer_to_capture", False)
++                        if (
++                            getattr(layer, "_is_layer_to_capture", False)
++                            or layer_idx in self.layers_to_capture
++                        )
+                         else None
+                     ),
+                 )
+--- a/sglang/srt/models/qwen3_next.py
++++ b/sglang/srt/models/qwen3_next.py
+@@ -966,6 +966,7 @@
+         self.logits_processor = LogitsProcessor(config)
+         # For EAGLE3 support
+         self.capture_aux_hidden_states = False
++        self.hot_token_id = None
+ 
+         self._routed_experts_weights_of_layer = LazyValue(
+             lambda: {
+@@ -1059,6 +1060,13 @@
+         loaded_params: Set[str] = set()
+         for name, loaded_weight in weights:
+ 
++            if "d2t" in name:
++                self.hot_token_id = loaded_weight + torch.arange(loaded_weight.shape[0])
++                continue
++
++            if "t2d" in name:
++                continue
++
+             if is_mtp:
+ 
+                 if "mtp" not in name:
+--- a/sglang/srt/models/qwen3_next_mtp.py
++++ b/sglang/srt/models/qwen3_next_mtp.py
+@@ -84,6 +84,9 @@
+         )
+         self.logits_processor = LogitsProcessor(config)
+ 
++        self.capture_aux_hidden_states = False
++        self.hot_token_id = None
++
+     @torch.no_grad()
+     def forward(
+         self,
+--- a/sglang/srt/server_args.py
++++ b/sglang/srt/server_args.py
+@@ -597,6 +597,27 @@
+     speculative_adaptive_config: Optional[str] = None
+     speculative_skip_dp_mlp_sync: bool = False
+ 
++    enable_spec_training_mooncake: A[
++        bool,
++        "Enable EagleMooncakeStore for spec training hidden state transfer.",
++    ] = False
++    enable_aux_hidden_states: A[
++        bool,
++        "Enable capturing auxiliary hidden states for supported models.",
++    ] = False
++    aux_hidden_state_layer_ids: A[
++        Optional[List[int]],
++        "Layer IDs to capture as auxiliary hidden states. If omitted, model defaults are used.",
++    ] = None
++    spec_training_store_last_hidden_states: A[
++        bool,
++        Arg(
++            help="Whether to store last hidden states for spec training requests.",
++            action=argparse.BooleanOptionalAction,
++        ),
++    ] = True
++    spec_training_callback_url: Optional[str] = None
++
+     # Speculative decoding (ngram)
+     speculative_ngram_min_bfs_breadth: int = 1
+     speculative_ngram_max_bfs_breadth: int = 10
+@@ -4524,6 +4545,11 @@
+ 
+     @staticmethod
+     def add_cli_args(parser: argparse.ArgumentParser):
++        parser.add_argument("--enable-spec-training-mooncake", action="store_true", default=False)
++        parser.add_argument("--enable-aux-hidden-states", action="store_true", default=False)
++        parser.add_argument("--aux-hidden-state-layer-ids", type=int, nargs="*", default=None)
++        parser.add_argument("--spec-training-store-last-hidden-states", action=argparse.BooleanOptionalAction, default=True)
++        parser.add_argument("--spec-training-callback-url", type=str, default=None)
+ 
+         # Model and tokenizer
+         parser.add_argument(
+--- a/sglang/srt/speculative/dflash_worker.py
++++ b/sglang/srt/speculative/dflash_worker.py
+@@ -1,5 +1,7 @@
++import json
+ import logging
+ import math
++import os
+ from copy import deepcopy
+ from typing import Optional, Union
+ 
+@@ -139,6 +141,17 @@
+         draft_server_args.context_length = (
+             target_worker.model_runner.model_config.context_len
+         )
++        draft_config_path = os.path.join(
++            str(draft_server_args.speculative_draft_model_path), "config.json"
++        )
++        with open(draft_config_path, "r", encoding="utf-8") as handle:
++            draft_checkpoint_config = json.load(handle)
++        if bool(draft_checkpoint_config.get("token_moe", False)):
++            draft_server_args.disable_cuda_graph = True
++            logger.info(
++                "DFLASH Arbora experts draft uses eager execution because hard "
++                "top-1 token dispatch has dynamic indices."
++            )
+         saved_server_args = get_global_server_args()
+         self.draft_worker = TpModelWorker(
+             server_args=draft_server_args,
+@@ -158,6 +171,10 @@
+         set_global_server_args_for_scheduler(saved_server_args)
+         self.draft_model_runner = self.draft_worker.model_runner
+         self.draft_model = self.draft_model_runner.model
++        self._token_moe = bool(getattr(self.draft_model.config, "token_moe", False))
++        self._router_scope = str(
++            getattr(self.draft_model.config, "router_scope", "token")
++        )
+         draft_config = parse_dflash_draft_config(
+             draft_hf_config=self.draft_model_runner.model_config.hf_config
+         )
+@@ -200,6 +217,39 @@
+                 self._mask_token_id_override,
+             )
+ 
++        self._request_feature_cache: Optional[torch.Tensor] = None
++        if self._token_moe and self._router_scope == "request":
++            request_capacity = int(
++                self.draft_model_runner.req_to_token_pool.req_to_token.shape[0]
++            )
++            hidden_size = int(self.draft_model.config.hidden_size)
++            self._request_feature_cache = torch.empty(
++                (request_capacity, hidden_size),
++                dtype=torch.bfloat16,
++                device=self.device,
++            )
++
++        self._bench_trace_prefix = os.environ.get(
++            "SGLANG_DFLASH_BENCH_RID_PREFIX", "bench-eval:"
++        )
++        self._bench_block_indices: dict[str, int] = {}
++        self._bench_route_trace = None
++        self._bench_acceptance_trace = None
++        trace_dir = os.environ.get("SGLANG_DFLASH_BENCH_TRACE_DIR")
++        if trace_dir and self.tp_rank == 0:
++            os.makedirs(trace_dir, exist_ok=True)
++            if self._token_moe:
++                self._bench_route_trace = open(
++                    os.path.join(trace_dir, "routes.jsonl"),
++                    "x",
++                    encoding="utf-8",
++                )
++            self._bench_acceptance_trace = open(
++                os.path.join(trace_dir, "acceptance.jsonl"),
++                "x",
++                encoding="utf-8",
++            )
++
+         self._block_pos_offsets = torch.arange(
+             self.block_size, device=self.device, dtype=torch.int64
+         )
+@@ -311,6 +361,86 @@
+             self._use_fused_kv_materialize = False
+             self._fused_kv_helper = None
+ 
++    def _bench_prompt_id(self, req) -> Optional[str]:
++        rid = str(req.rid)
++        if not rid.startswith(self._bench_trace_prefix):
++            return None
++        return rid[len(self._bench_trace_prefix) :]
++
++    def _write_route_trace(self, batch: ScheduleBatch) -> None:
++        if self._bench_route_trace is None:
++            return
++        route_ids = self.draft_model.get_last_route_ids()
++        if route_ids is None:
++            raise RuntimeError("routed DFlash model emitted no route trace")
++        route_rows = route_ids.detach().to(device="cpu", dtype=torch.int64).tolist()
++        if len(route_rows) != batch.batch_size():
++            raise RuntimeError(
++                f"route trace batch mismatch: {len(route_rows)} vs {batch.batch_size()}"
++            )
++        for req, req_routes in zip(batch.reqs, route_rows):
++            prompt_id = self._bench_prompt_id(req)
++            if prompt_id is None:
++                continue
++            block_index = self._bench_block_indices.get(prompt_id, 0)
++            if self._router_scope == "request":
++                if block_index != 0:
++                    continue
++                record = {
++                    "schema_version": 1,
++                    "prompt_id": prompt_id,
++                    "scope": "request",
++                    "expert_id": int(req_routes),
++                }
++            elif self._router_scope == "block":
++                record = {
++                    "schema_version": 1,
++                    "prompt_id": prompt_id,
++                    "scope": "block",
++                    "block_index": block_index,
++                    "expert_id": int(req_routes),
++                }
++            elif self._router_scope == "token":
++                record = {
++                    "schema_version": 1,
++                    "prompt_id": prompt_id,
++                    "scope": "token",
++                    "block_index": block_index,
++                    "expert_ids": req_routes,
++                }
++            else:
++                raise RuntimeError(f"unsupported router scope {self._router_scope!r}")
++            self._bench_route_trace.write(json.dumps(record, separators=(",", ":")) + "\n")
++
++    def _write_acceptance_trace(
++        self,
++        batch: ScheduleBatch,
++        num_correct_drafts_per_req_cpu: list[int],
++    ) -> None:
++        if self._bench_acceptance_trace is None:
++            return
++        if len(num_correct_drafts_per_req_cpu) != batch.batch_size():
++            raise RuntimeError(
++                "acceptance trace batch mismatch: "
++                f"{len(num_correct_drafts_per_req_cpu)} vs {batch.batch_size()}"
++            )
++        for req, accepted in zip(batch.reqs, num_correct_drafts_per_req_cpu):
++            prompt_id = self._bench_prompt_id(req)
++            if prompt_id is None:
++                continue
++            block_index = self._bench_block_indices.get(prompt_id, 0)
++            record = {
++                "schema_version": 1,
++                "prompt_id": prompt_id,
++                "block_index": block_index,
++                "accepted_draft_tokens": int(accepted),
++            }
++            self._bench_acceptance_trace.write(
++                json.dumps(record, separators=(",", ":")) + "\n"
++            )
++            self._bench_block_indices[prompt_id] = block_index + 1
++        self._bench_acceptance_trace.flush()
++
+     def _ensure_draft_block_buffers(self, bs: int) -> None:
+         cap = (
+             0
+@@ -343,6 +473,16 @@
+         # Delegate anything not implemented yet to the target worker.
+         return getattr(self.target_worker, name)
+ 
++    def update_weights_from_disk(self, recv_req):
++        success, message = self.draft_worker.update_weights_from_disk(recv_req)
++        if success and self.tp_rank == 0:
++            logger.info(
++                "Updated DFLASH draft weights from %s (version=%s).",
++                recv_req.model_path,
++                recv_req.weight_version,
++            )
++        return success, message
++
+     def clear_cache_pool(self):
+         # The target worker owns the shared KV allocator/cache. For the compact
+         # sliding-window path, the draft req->token view is rebuilt from committed
+@@ -657,9 +797,17 @@
+             )
+ 
+             with torch.inference_mode():
++                if self._token_moe and self._router_scope == "request":
++                    if self._request_feature_cache is None:
++                        raise RuntimeError("request feature cache is not initialized")
++                    request_features = self._request_feature_cache.index_select(
++                        0, batch.req_pool_indices.to(torch.int64)
++                    )
++                    self.draft_model.set_runtime_request_features(request_features)
+                 draft_logits_output = self.draft_model_runner.forward(
+                     forward_batch
+                 ).logits_output
++                self._write_route_trace(batch)
+         finally:
+             # Drop the speculative block from the shared allocator (EAGLE3-style).
+             allocator.restore_state(token_to_kv_pool_state_backup)
+@@ -967,6 +1115,33 @@
+                     f"DFLASH ctx_hidden/cache_loc mismatch: {ctx_hidden.shape[0]} vs {ctx_cache_loc.numel()}."
+                 )
+ 
++            if (
++                self._token_moe
++                and self._router_scope == "request"
++                and (batch.forward_mode.is_extend() or batch.is_extend_in_batch)
++            ):
++                if bool((ctx_start != 0).any().item()):
++                    raise RuntimeError(
++                        "request routing requires the complete prompt feature; "
++                        "launch the server with radix cache disabled"
++                    )
++                if self._request_feature_cache is None:
++                    raise RuntimeError("request feature cache is not initialized")
++                request_features = []
++                offset = 0
++                for length in ctx_lens.to(device="cpu", dtype=torch.int64).tolist():
++                    request_features.append(ctx_hidden[offset : offset + length].mean(dim=0))
++                    offset += length
++                if offset != ctx_hidden.shape[0]:
++                    raise RuntimeError(
++                        f"request feature split mismatch: {offset} vs {ctx_hidden.shape[0]}"
++                    )
++                self._request_feature_cache.index_copy_(
++                    0,
++                    req_pool_indices,
++                    torch.stack(request_features).to(self._request_feature_cache.dtype),
++                )
++
+             if self._use_fused_kv_materialize and self._fused_kv_helper is not None:
+                 try:
+                     self._append_target_hidden_fused(
+@@ -1125,6 +1300,7 @@
+ 
+         if batch.forward_mode.is_extend() or batch.is_extend_in_batch:
+             model_worker_batch = batch.get_model_worker_batch()
++            model_worker_batch.spec_training_info = None
+             model_worker_batch.capture_hidden_mode = CaptureHiddenMode.FULL
+ 
+             batch_result = self.target_worker.forward_batch_generation(
+@@ -1222,6 +1398,23 @@
+             logits_output=logits_output,
+             page_size=self.page_size,
+         )
++        if batch.spec_training_info is not None:
++            hidden_offset = 0
++            for req, num_correct in zip(
++                batch.reqs, num_correct_drafts_per_req_cpu, strict=True
++            ):
++                commit_len = num_correct + 1
++                if batch.spec_training_info.has_request(req.rid):
++                    chunks = getattr(req, "_spec_decode_hs_chunks", None)
++                    if chunks is None:
++                        chunks = []
++                        req._spec_decode_hs_chunks = chunks
++                    chunks.append(
++                        next_target_hidden[
++                            hidden_offset : hidden_offset + commit_len
++                        ].clone()
++                    )
++                hidden_offset += commit_len
+         if need_mamba_verify_commit:
+             assert seq_lens_pre_verify is not None
+             self._update_target_mamba_state_after_verify(
+@@ -1240,6 +1433,7 @@
+         batch.forward_mode = ForwardMode.DECODE
+ 
+         num_correct_drafts = sum(num_correct_drafts_per_req_cpu)
++        self._write_acceptance_trace(batch, num_correct_drafts_per_req_cpu)
+         if not self._logged_first_verify and self.tp_rank == 0:
+             logger.info(
+                 "DFLASH verify completed. num_correct_drafts_per_req=%s",
+--- a/sglang/srt/speculative/spec_training_info.py
++++ b/sglang/srt/speculative/spec_training_info.py
+@@ -0,0 +1,42 @@
++from dataclasses import dataclass, field
++from typing import Dict, List, Optional
++
++
++@dataclass
++class SpecTrainingInfo:
++
++    data_ids: Dict[str, str] = field(default_factory=dict)
++    packed_loss_masks: Dict[str, str] = field(default_factory=dict)
++    mooncake_store_keys: Dict[str, List[str]] = field(default_factory=dict)
++
++    def add_request(
++        self,
++        rid: str,
++        data_id: Optional[str],
++        packed_loss_mask: Optional[str],
++    ):
++        if data_id is not None:
++            self.data_ids[rid] = data_id
++            self.packed_loss_masks[data_id] = packed_loss_mask
++            if data_id not in self.mooncake_store_keys:
++                self.mooncake_store_keys[data_id] = []
++
++    def has_request(self, rid: str) -> bool:
++        return rid in self.data_ids
++
++    def set_mooncake_store_keys(self, data_id: str, keys: List[str]):
++        if data_id in self.mooncake_store_keys:
++            self.mooncake_store_keys[data_id] = keys
++
++    def remove_request(self, rid: str):
++        data_id = self.data_ids.pop(rid, None)
++        if data_id is not None:
++            remaining_rids_with_data_id = [
++                r for r, d in self.data_ids.items() if d == data_id
++            ]
++            if not remaining_rids_with_data_id:
++                self.packed_loss_masks.pop(data_id, None)
++                self.mooncake_store_keys.pop(data_id, None)
++
++    def is_empty(self) -> bool:
++        return len(self.data_ids) == 0
+--- a/sglang/srt/utils/hf_transformers/common.py
++++ b/sglang/srt/utils/hf_transformers/common.py
+@@ -67,6 +67,10 @@
+ 
+ from transformers import PretrainedConfig
+ 
++class DFlashConfig(PretrainedConfig):
++    model_type = "dflash"
++
++
+ # ---------------------------------------------------------------------------
+ # Config registry
+ # ---------------------------------------------------------------------------
+@@ -74,6 +78,7 @@
+ _CONFIG_REGISTRY: Dict[str, Type[PretrainedConfig]] = {
+     cls.model_type: cls
+     for cls in [
++        DFlashConfig,
+         AfmoeConfig,
+         BailingHybridConfig,
+         ChatGLMConfig,

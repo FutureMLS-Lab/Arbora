@@ -1,0 +1,262 @@
+--- a/sglang/srt/models/dflash.py
++++ b/sglang/srt/models/dflash.py
+@@ -1732,10 +1732,12 @@
+         mlp_conv: Optional[DFlashGroupedConv] = None,
+         quant_config=None,
+         prefix: str = "",
++        attention_cls=None,
+     ) -> None:
+         super().__init__(
+             config=config,
+             layer_id=layer_id,
++            attention_cls=attention_cls or DFlashDecoderLayer.attention_cls,
+             attention_conv=attention_conv,
+             mlp_conv=mlp_conv,
+             quant_config=quant_config,
+--- a/sglang/srt/models/dflash2_minimax_multi.py
++++ b/sglang/srt/models/dflash2_minimax_multi.py
+@@ -0,0 +1,209 @@
++import logging
++import os
++
++import numpy as np
++import torch
++import triton
++import triton.language as tl
++
++PAGED = False
++_TILE = 4096
++_ROW_BLOCK = 1024
++_CHECK = int(os.environ.get("ARBORA_D2MM_CHECK", "0") or 0)
++logger = logging.getLogger(__name__)
++
++
++@triton.jit
++def _paged_rows_kernel(ids_ptr, pos_ptr, loc_ptr, rpi_ptr, seq_ptr, rt_ptr, rt_stride, sh_ptr, slot_ptr,
++                       ids_out, pos_out, loc_out, rpi_out, seq_out,
++                       P: tl.constexpr, N: tl.constexpr, PS: tl.constexpr, TP: tl.constexpr, BLOCK: tl.constexpr):
++    pid = tl.program_id(0)
++    r = pid // P
++    d = pid % P
++    rn = tl.arange(0, N)
++    tl.store(ids_out + pid * N + rn, tl.load(ids_ptr + r * N + rn))
++    tl.store(pos_out + pid * N + rn, tl.load(pos_ptr + r * N + rn))
++    seq = tl.load(seq_ptr + r)
++    tl.store(seq_out + pid, seq)
++    pre = seq.to(tl.int64)
++    o = pre % PS
++    t0 = pre - o
++    src = tl.load(rpi_ptr + r).to(tl.int64)
++    if d == 0:
++        tl.store(loc_out + pid * N + rn, tl.load(loc_ptr + r * N + rn).to(loc_out.dtype.element_ty))
++        tl.store(rpi_out + pid, src.to(rpi_out.dtype.element_ty))
++    else:
++        j = r * (P - 1) + d - 1
++        a = tl.load(slot_ptr + j * (2 * PS)).to(tl.int64)
++        b = tl.load(slot_ptr + j * (2 * PS) + PS).to(tl.int64)
++        k = o + rn
++        tl.store(loc_out + pid * N + rn, tl.where(k < PS, a + k, b + k - PS).to(loc_out.dtype.element_ty))
++        dst = tl.load(sh_ptr + j).to(tl.int64)
++        tl.store(rpi_out + pid, dst.to(rpi_out.dtype.element_ty))
++        ro = tl.arange(0, BLOCK)
++        for c in range(0, t0, BLOCK):
++            m = (c + ro) < t0
++            v = tl.load(rt_ptr + src * rt_stride + c + ro, mask=m)
++            tl.store(rt_ptr + dst * rt_stride + c + ro, v, mask=m)
++        rt = tl.arange(0, TP)
++        tail = tl.where(rt < PS, a + rt, b + rt - PS)
++        tl.store(rt_ptr + dst * rt_stride + t0 + rt, tail.to(rt_ptr.dtype.element_ty), mask=rt < o + N)
++
++
++@triton.jit
++def _tail_copy_kernel(data_ptrs, strides, rt_ptr, rt_stride, rpi_ptr, seq_ptr, slot_ptr,
++                      Q: tl.constexpr, PS: tl.constexpr, TILE: tl.constexpr, W8: tl.constexpr):
++    bid = tl.program_id(0)
++    j = tl.program_id(1)
++    t = tl.program_id(2).to(tl.int64)
++    r = j // Q
++    pre = tl.load(seq_ptr + r).to(tl.int64)
++    o = pre % PS
++    stride = tl.load(strides + bid).to(tl.int64)
++    nbytes = o * stride
++    if t * TILE < nbytes:
++        src_slot = tl.load(rt_ptr + tl.load(rpi_ptr + r).to(tl.int64) * rt_stride + (pre - o)).to(tl.int64)
++        src = (src_slot - src_slot % PS) * stride
++        dst = tl.load(slot_ptr + j * (2 * PS)).to(tl.int64) * stride
++        if W8:
++            base = tl.cast(tl.load(data_ptrs + bid), tl.pointer_type(tl.int64))
++            e = t * (TILE // 8) + tl.arange(0, TILE // 8)
++            m = e * 8 < nbytes
++            tl.store(base + dst // 8 + e, tl.load(base + src // 8 + e, mask=m), mask=m)
++        else:
++            base = tl.cast(tl.load(data_ptrs + bid), tl.pointer_type(tl.uint8))
++            e = t * TILE + tl.arange(0, TILE)
++            m = e < nbytes
++            tl.store(base + dst + e, tl.load(base + src + e, mask=m), mask=m)
++
++
++def expand_rows(rt, sh, slots, input_ids, positions, out_cache_loc, req_pool_indices, seq_lens, outs, P, n, ps):
++    bs = int(req_pool_indices.shape[0])
++    ids, pos, loc, rpi, seq = outs
++    _paged_rows_kernel[(bs * P,)](input_ids, positions, out_cache_loc, req_pool_indices, seq_lens, rt, rt.stride(0),
++                                  sh, slots, ids, pos, loc, rpi, seq, P=P, N=n, PS=ps,
++                                  TP=triton.next_power_of_2(ps + n), BLOCK=_ROW_BLOCK, num_warps=4)
++
++
++def kv_tables(pool, ps):
++    layout = getattr(pool, "kv_cache_layout", "nhd")
++    if layout != "nhd" or getattr(pool, "native_k_scale_buffer", None) is not None:
++        raise RuntimeError(f"ARBORA_D2_DRAFTERS with KV pages: the draft KV pool ({type(pool).__name__}, layout "
++                           f"{layout}) is not one slot row per token; the tail copy needs the NHD layout")
++    ptrs, strides = pool.data_ptrs, pool.data_strides
++    rows = [int(x) for x in strides.tolist()]
++    w8 = all(x % 8 == 0 for x in rows)
++    return ptrs, strides, triton.cdiv(ps * max(rows), _TILE), w8
++
++
++def copy_tail(tables, rt, req_pool_indices, seq_lens, slots, q, ps):
++    ptrs, strides, tiles, w8 = tables
++    bs = int(req_pool_indices.shape[0])
++    _tail_copy_kernel[(int(ptrs.numel()), bs * q, tiles)](ptrs, strides, rt, rt.stride(0), req_pool_indices, seq_lens,
++                                                         slots, Q=q, PS=ps, TILE=_TILE, W8=w8, num_warps=4)
++
++
++def _setup(w, st, MDRAFT, ps, n, dev):
++    alloc = w.draft_model_runner.token_to_kv_pool_allocator
++    if int(getattr(alloc, "page_size", ps)) != ps:
++        raise RuntimeError(f"ARBORA_D2_DRAFTERS: the KV allocator's page ({alloc.page_size} tokens) differs from the "
++                           f"draft runner's ({ps}); not supported")
++    if n > ps:
++        raise RuntimeError(f"ARBORA_D2_DRAFTERS: draft block {n} longer than a KV page ({ps})")
++    if w.draft_model_runner.runner_ids.is_translating:
++        raise RuntimeError("ARBORA_D2_DRAFTERS with KV pages: --enable-unified-memory (virtual KV ids) is not supported")
++    q = MDRAFT.P - 1
++    cap = int(w.model_runner.req_to_token_pool._d2m_extra_rows) // q
++    st["rows"] = MDRAFT._shadow_rows(w, cap * q, dev).view(cap, q).contiguous()
++    st["kv"] = kv_tables(w.draft_model_runner.token_to_kv_pool, ps)
++
++
++def _paged_forward(w, run, fb, a, k, st, MDRAFT, ps):
++    from sglang.srt.model_executor.forward_batch_info import ForwardBatch
++
++    P = MDRAFT.P
++    q = P - 1
++    bs, n = int(fb.batch_size), int(w.block_size)
++    dev = fb.input_ids.device
++    if "rows" not in st:
++        _setup(w, st, MDRAFT, ps, n, dev)
++    alloc = w.draft_model_runner.token_to_kv_pool_allocator
++    slots = alloc.alloc(2 * bs * q * ps)
++    if slots is None:
++        raise RuntimeError(f"ARBORA_D2_DRAFTERS: no {2 * bs * q} free KV pages for the drafter blocks")
++    emb = fb.input_embeds
++    key = (bs, fb.input_ids.dtype, fb.positions.dtype, fb.out_cache_loc.dtype, fb.req_pool_indices.dtype,
++           fb.seq_lens.dtype, None if emb is None else (emb.dtype, int(emb.shape[-1])))
++    buf = st.get(key)
++    if buf is None:
++        e = lambda shape, dt: torch.empty(shape, dtype=dt, device=dev)
++        buf = st[key] = (e(bs * P * n, fb.input_ids.dtype), e(bs * P * n, fb.positions.dtype),
++                         e(bs * P * n, fb.out_cache_loc.dtype), e(bs * P, fb.req_pool_indices.dtype),
++                         e(bs * P, fb.seq_lens.dtype), None if emb is None else e((bs, P, n, int(emb.shape[-1])), emb.dtype))
++    ids, pos, loc, rpi, seq, ebuf = buf
++    if emb is not None:
++        ebuf.copy_(emb.view(bs, 1, n, -1).expand(bs, P, n, emb.shape[-1]))
++    rt = w.model_runner.req_to_token_pool.req_to_token
++    expand_rows(rt, st["rows"][:bs], slots, fb.input_ids, fb.positions, fb.out_cache_loc, fb.req_pool_indices,
++                fb.seq_lens, (ids, pos, loc, rpi, seq), P, n, ps)
++    copy_tail(st["kv"], rt, fb.req_pool_indices, fb.seq_lens, slots, q, ps)
++    big = ForwardBatch(
++        forward_mode=fb.forward_mode,
++        batch_size=bs * P,
++        input_ids=ids,
++        req_pool_indices=rpi,
++        seq_lens=seq,
++        out_cache_loc=loc,
++        out_cache_loc_is_physical=fb.out_cache_loc_is_physical,
++        seq_lens_sum=int(fb.seq_lens_sum) * P,
++        seq_lens_cpu=None if fb.seq_lens_cpu is None else torch.from_numpy(np.repeat(fb.seq_lens_cpu.numpy(), P)),
++        positions=pos,
++        input_embeds=None if emb is None else ebuf.view(bs * P * n, -1),
++        spec_algorithm=fb.spec_algorithm,
++        spec_info=fb.spec_info,
++        capture_hidden_mode=fb.capture_hidden_mode,
++        can_run_decode_cuda_graph=fb.can_run_decode_cuda_graph,
++        global_num_token_non_padded_cpu=bs * P * n,
++        num_token_non_padded=(None if fb.num_token_non_padded is None
++                              else torch.full((), bs * P * n, dtype=fb.num_token_non_padded.dtype, device=dev)),
++    )
++    try:
++        out = run(big, *a, **k)
++    finally:
++        alloc.free_page_ids(slots[::ps] // ps)
++    if _CHECK:
++        check_drafters(out, bs, P, n, st)
++    return out
++
++
++def check_drafters(out, bs, P, n, st):
++    st["checks"] = st.get("checks", 0) + 1
++    hs = getattr(getattr(out, "logits_output", None), "hidden_states", None)
++    if st["checks"] % _CHECK or hs is None:
++        return None
++    h = hs[: bs * P * n].view(bs, P, n, -1).float()
++    diff = (h[:, 1:] - h[:, :1]).abs().amax(dim=(0, 2, 3)).tolist()
++    if not torch.distributed.is_initialized() or torch.distributed.get_rank() == 0:
++        logger.info("ARBORA_D2MM_CHECK forward %d (%d requests): max |drafter d - drafter 0| for d = 1..%d: %s",
++                    st["checks"], bs, P - 1, " ".join(f"{x:.3g}" for x in diff))
++    return diff
++
++
++def install_worker(g):
++    global PAGED
++    import sys
++
++    MDRAFT = sys.modules.get("sglang.srt.models.dflash2_multi_drafter")
++    if MDRAFT is None or not MDRAFT.ON:
++        return
++    prev = MDRAFT._expanded_forward
++    st = {}
++
++    def fwd(w, run, fb, *a, **k):
++        ps = int(w.page_size)
++        if ps == 1 or MDRAFT.P == 1:
++            return prev(w, run, fb, *a, **k)
++        return _paged_forward(w, run, fb, a, k, st, MDRAFT, ps)
++
++    MDRAFT._expanded_forward = fwd
++    PAGED = True
+--- a/sglang/srt/models/dflash2_multi_drafter.py
++++ b/sglang/srt/models/dflash2_multi_drafter.py
+@@ -211,8 +211,8 @@
+ 
+ def _draft_capture_bs(get_bs):
+ 
+-    def wrapped(model_runner, captured_req_width=1):
+-        cap, comp = get_bs(model_runner, captured_req_width)
++    def wrapped(model_runner, captured_req_width=1, **kw):
++        cap, comp = get_bs(model_runner, captured_req_width, **kw)
+         if not ON or P == 1 or not getattr(model_runner, "is_draft_worker", False):
+             return cap, comp
+         return sorted({b * P for b in cap}), sorted({b * P for b in comp})
+@@ -352,8 +352,10 @@
+             raise RuntimeError("ARBORA_D2_DRAFTERS: the draft has no candidate selector")
+         if self.use_compact_draft_cache:
+             raise RuntimeError("ARBORA_D2_DRAFTERS: the windowed (compact) draft cache is not supported")
+-        if int(self.page_size) != 1:
+-            raise RuntimeError(f"ARBORA_D2_DRAFTERS: page size {self.page_size} is not supported (needs 1)")
++        if int(self.page_size) != 1 and not getattr(__import__("sys").modules.get(
++                "sglang.srt.models.dflash2_minimax_multi"), "PAGED", False):
++            raise RuntimeError(f"ARBORA_D2_DRAFTERS: page size {self.page_size} needs the paged drafter layer "
++                               "(dflash2_minimax_multi)")
+         BLOCK = int(self.block_size)
+         runner = self.draft_model_runner
+         run = runner.forward
+--- a/sglang/srt/speculative/dflash_worker_v2.py
++++ b/sglang/srt/speculative/dflash_worker_v2.py
+@@ -3065,3 +3065,6 @@
+ 
+ from sglang.srt.models import dflash2_multi_fast as _d2mf
+ _d2mf.install_worker(globals())
++
++from sglang.srt.models import dflash2_minimax_multi as _d2mm
++_d2mm.install_worker(globals())

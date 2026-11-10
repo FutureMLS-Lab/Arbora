@@ -1,0 +1,33 @@
+Arbora
+Licensed under the Apache License, Version 2.0 (see LICENSE), except for the third-party components below.
+
+Third-party components
+----------------------
+serving/patches/*.patch
+  Modifications of SGLang (https://github.com/sgl-project/sglang), Apache License 2.0. The patches apply to
+  sglang 0.5.12.post1 and to the main-branch commits f5866545186f27a8a01c1a083e8c32809b5506f3 and
+  03aba9e6479788470750b884333f20cc270e06f6. Files copied from SGLang keep their original copyright headers.
+
+  sglang-0.5.12.post1-qwen3-8b.patch and sglang-0.5.12.post1-train-target.patch also carry changes that come from the
+  Aurora framework's changes to SGLang, MIT License (text in training/aurora/LICENSE), in these files under sglang/srt/:
+  entrypoints/engine.py, entrypoints/http_server.py, layers/logits_processor.py, managers/detokenizer_manager.py,
+  managers/io_struct.py, managers/schedule_batch.py, managers/scheduler.py, managers/scheduler_output_processor_mixin.py,
+  managers/scheduler_update_weights_mixin.py, managers/tokenizer_manager.py, model_executor/forward_batch_info.py,
+  model_executor/model_runner.py, models/dflash.py, models/qwen3_5.py, models/qwen3_next.py, models/qwen3_next_mtp.py,
+  server_args.py, speculative/dflash_worker.py, speculative/spec_training_info.py, utils/hf_transformers/common.py.
+
+training/speculators/patches/*.patch
+  Modifications of speculators (https://github.com/vllm-project/speculators) at commit
+  0a1b3e0a15d67d551041933529c2c41032f5b28d, Apache License 2.0.
+
+training/aurora/
+  Derived from TorchSpec (https://github.com/lightseekorg/TorchSpec, commit 15edde97db85e1621b0f9dff209524cfae8f6f61) and from
+  the Aurora framework, both MIT License. training/aurora/LICENSE holds their license texts and third-party notices. This
+  directory stays under the MIT License; the source files keep their copyright headers.
+
+Model weights
+-------------
+This repository contains no model weights. The target models and the released drafters keep their own licenses. The
+GLM-5.3-Flash DFlash2 drafter (incoai/GLM-5.3-Flash-DFlash2) is licensed under CC BY-NC-ND 4.0: no weights derived from it are
+distributed, neither the path scorer trained from its path selector nor the Arbora experts trained on it. The scripts here let
+a user who has downloaded the drafter train both for non-commercial research.

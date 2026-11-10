@@ -1,0 +1,103 @@
+--- a/sglang/srt/speculative/arbora_sample.py
++++ b/sglang/srt/speculative/arbora_sample.py
+@@ -0,0 +1,58 @@
++import os
++import sys
++
++import torch
++
++TEMP = float(os.environ.get("ARBORA_SAMPLE_TEMP", "0") or 0)
++SEED = int(os.environ.get("ARBORA_SAMPLE_SEED", "0") or 0)
++CHECK = os.environ.get("ARBORA_SAMPLE_CHECK", "0") == "1"
++SYNC = None
++_GEN = {}
++_CHECK_STATS = [0, 0]
++
++
++def _tp_broadcast(t):
++    from sglang.srt.distributed import get_tp_group
++
++    g = get_tp_group()
++    if g.world_size > 1:
++        g.broadcast(t, src=0)
++    return t
++
++
++def target_tokens(logits):
++    global SYNC
++    if TEMP <= 0:
++        return torch.argmax(logits, dim=-1)
++    g = _GEN.get(logits.device)
++    if g is None:
++        g = torch.Generator(device=logits.device)
++        g.manual_seed(SEED)
++        _GEN[logits.device] = g
++    u = torch.rand(logits.shape, dtype=torch.float64, device=logits.device, generator=g)
++    tok = torch.argmax(logits.double() / TEMP - torch.log(-torch.log(u)), dim=-1)
++    if SYNC is None:
++        SYNC = _tp_broadcast
++    return SYNC(tok)
++
++
++def check_siblings(tokens, parent):
++    if not CHECK:
++        return
++    tok, par = tokens.long().cpu(), parent.long().cpu()
++    bad = 0
++    for b in range(tok.shape[0]):
++        has_child = set(int(p) for p in par[b, 1:].tolist())
++        seen = set()
++        for i in range(1, tok.shape[1]):
++            if i not in has_child:
++                continue
++            key = (int(par[b, i]), int(tok[b, i]))
++            if key in seen:
++                bad += 1
++            seen.add(key)
++    _CHECK_STATS[0] += 1
++    _CHECK_STATS[1] += bad > 0
++    if bad or _CHECK_STATS[0] % 1000 == 0:
++        print(f"ARBORA_SAMPLE_CHECK steps={_CHECK_STATS[0]} steps_with_duplicate_inner_siblings={_CHECK_STATS[1]}",
++              file=sys.stderr, flush=True)
+--- a/sglang/srt/speculative/dflash2_tree.py
++++ b/sglang/srt/speculative/dflash2_tree.py
+@@ -233,7 +233,10 @@
+     target_out = w.target_worker.forward_batch_generation(
+         batch=None, forward_batch=verify_forward_batch, is_verify=True, skip_attn_backend_init=True)
+     logits_output = target_out.logits_output
+-    predict = logits_output.next_token_logits.argmax(dim=-1).view(bs, n)
++    from sglang.srt.speculative import arbora_sample as _arbora_sample
++
++    predict = _arbora_sample.target_tokens(logits_output.next_token_logits).view(bs, n)
++    _arbora_sample.check_siblings(draft_tokens, parent)
+ 
+     o = TK.tree_accept(draft_tokens, parent, depth, predict, anc, verify_out_cache_loc_2d, bufs["acc"][w._d2t_slot])
+     w._d2t_slot ^= 1
+--- a/sglang/srt/speculative/dflash_worker_v2.py
++++ b/sglang/srt/speculative/dflash_worker_v2.py
+@@ -4,6 +4,7 @@
+ from typing import TYPE_CHECKING, List, Optional, Tuple
+ 
+ import torch
++from sglang.srt.speculative import arbora_sample as _arbora_sample
+ 
+ from sglang.kernels.ops.speculative.cache_locs import (
+     assign_extend_cache_locs_func,
+@@ -2260,7 +2261,7 @@
+             out_tokens, commit_lens = _commit_accept(candidates, accept_len, bonus)
+         else:
+             if target_predict is None:
+-                target_predict = torch.argmax(next_token_logits, dim=-1)
++                target_predict = _arbora_sample.target_tokens(next_token_logits)
+             target_predict = target_predict.view(bs, int(self.block_size))
+             self._tp_sync.sync(SpecTpSyncSite.DFLASH_ACCEPT_GREEDY, target_predict)
+             if self._use_triton_accept_bonus:
+@@ -2931,7 +2932,7 @@
+         if target_lp is not None and target_lp.is_deferred_shard(
+             logits_output.next_token_logits
+         ):
+-            if self._can_skip_verify_logits(batch, sampling_info):
++            if self._can_skip_verify_logits(batch, sampling_info) and _arbora_sample.TEMP <= 0:
+                 target_predict = target_lp.deferred_argmax(
+                     logits_output.next_token_logits
+                 )

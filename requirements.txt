@@ -1,0 +1,11 @@
+# CPU environment for the offline tree analyses (eval/offline) and the unit tests (tests/).
+# The GPU environments (training and serving) are pinned in requirements/*.txt; ./setup.sh installs all of them.
+numpy==2.3.5
+scikit-learn==1.9.1
+scipy==1.18.1
+joblib==1.6.0
+threadpoolctl==3.7.0
+pytest==9.2.0
+iniconfig==2.3.1
+packaging==26.3
+pluggy==1.7.0

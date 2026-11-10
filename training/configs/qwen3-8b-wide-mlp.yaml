@@ -1,0 +1,207 @@
+# Wide-MLP control, constant-LR stage: the frozen drafter + one extra always-on MLP of width 12,288 per layer (as many
+# parameters as 8 experts of width 1,536). Only the extra MLP trains (dflash_freeze_non_specialist), objective decay. LR 1e-3
+# after 200 warm-up steps, then constant; checkpoints every 2,000 steps. The paper continues from the step-6,000 checkpoint
+# with qwen3-8b-wide-mlp-decay.yaml.
+# @NAME@ placeholders are filled by training/scripts/train_8b_aurora.sh.
+dataset:
+  chat_template: qwen3-8b-target-trajectory-v1
+  dataset_fingerprint: null
+  defer_tokenization: false
+  eval_data_path: '@EVAL_DATA@'
+  eval_dataset_fingerprint: null
+  eval_at_start: true
+  eval_seed: 7
+  eval_interval: 1000
+  eval_micro_batch_size: 1
+  eval_prompt_key: conversations
+  last_turn_loss_only: auto
+  min_loss_tokens: 32
+  prompt_key: conversations
+  shuffle_dataset: false
+  train_data_path: '@TRAIN_DATA@'
+  domain_map:
+    code: 0
+    math: 1
+    factual_qa: 2
+    creative_writing: 3
+    general: 4
+debug:
+  debug_inference_only: false
+  debug_train_only: false
+  enable_perf_metrics: true
+  max_dump_steps: 5
+  memory_recorder: torch
+  memory_snapshot_dir: .
+  memory_snapshot_num_steps: null
+  memory_snapshot_path: ''
+  profile_dir_name: /tmp/torchspec_profiles
+  profile_step_end: 0
+  profile_step_start: 0
+  profile_target:
+  - train_overall
+  record_memory_history: false
+  save_debug_train_data: null
+  use_pytorch_profiler: false
+decode:
+  cuda_graph_max_bs: null
+  max_new_tokens: 512
+  min_new_tokens: 2
+  stop_token_ids: null
+  max_running_requests: null
+  speculative_algorithm: null
+  speculative_draft_model_path: null
+  speculative_eagle_topk: null
+  speculative_num_draft_tokens: null
+  speculative_num_steps: null
+  temperature: 1.0
+  top_k: -1
+  top_p: 1.0
+  weight_sync_enabled: false
+  weight_sync_interval: 500
+inference:
+  aux_hidden_states_layers: null
+  inference_batch_size: 60
+  inference_buffer_threshold: 60
+  inference_engine_type: sgl
+  inference_fetch_batch: 1
+  inference_num_gpus: 2
+  inference_num_gpus_per_engine: 1
+  inference_num_gpus_per_node: 1
+  inference_node_ips: null
+  inference_node_selectors: null
+  last_hidden_states_prenorm: null
+  max_sample_pool_size: 180
+  store_last_hidden_states: false
+  sglang:
+    tp_size: 1
+    pp_size: 1
+    nnodes: 1
+    mem_fraction_static: 0.6
+    context_length: 4096
+    enable_metrics: false
+    enable_multimodal: false
+    dist_init_addr: null
+    dist_timeout: 60
+    init_timeout: 1800
+    extra_args:
+      dtype: bfloat16
+      attention_backend: triton
+      watchdog_timeout: 1800
+  vllm:
+    tp_size: 8
+    pp_size: 1
+    nnodes: 1
+    mem_fraction_static: null
+    enable_metrics: false
+    enable_multimodal: false
+    dist_init_addr: null
+    dist_timeout: 60
+    init_timeout: 300
+    extra_args: {}
+logging:
+  report_to: wandb
+  use_tensorboard: false
+  use_wandb: true
+  wandb_dir: null
+  wandb_group: qwen3-8b-wide-mlp
+  wandb_host: null
+  wandb_key: null
+  wandb_mode: offline
+  wandb_project: arbora
+  wandb_random_suffix: false
+  wandb_run_id: qwen3-8b-wide-mlp
+  wandb_team: null
+model:
+  draft_model_config: '@DRAFT_MODELS@/qwen3_8b_wide_mlp.json'
+  embedding_key: model.embed_tokens.weight
+  lm_head_key: lm_head.weight
+  norm_key: model.norm.weight
+  target_model_backend: sglang
+  target_model_path: '@TARGET_MODEL@'
+  trust_remote_code: true
+mooncake:
+  master_server_address: null
+  metadata_server: null
+  protocol: tcp
+  hidden_dim: 4096
+  global_segment_size: 32GB
+  local_buffer_size: 4GB
+  enable_hard_pin: true
+training:
+  attention_backend: fa4
+  colocate: false
+  continual_training: false
+  distributed_backend: nccl
+  distributed_timeout_minutes: 10
+  draft_accumulation_steps: 10
+  fsdp_reduce_dtype: bfloat16
+  fsdp_strategy: FULL_SHARD
+  placement_strategy: inference_first
+  training_node_ips: null
+  training_node_selectors: null
+  compile_model: false
+  sp_ring_size: 1
+  sp_ulysses_size: 1
+  gradient_checkpointing: false
+  learning_rate: 0.001
+  load_path: null
+  ckpt_step: null
+  strict_resume: false
+  resume_contract_fingerprint: null
+  strict_online_replay: false
+  fail_on_inference_sample_error: false
+  lr_decay_style: constant
+  lr_wsd_decay_ratio: 0.2
+  lr_wsd_decay_style: cosine
+  lr_total_steps: 16000
+  max_concurrent_batches: 1
+  max_grad_norm: 1.0
+  max_seq_length: 3072
+  min_lr: 0.0
+  weight_decay: 0.0
+  num_epochs: 5
+  num_train_steps: 16000
+  micro_batch_size: 1
+  prefetch_depth: 4
+  save_interval: 0
+  checkpoint_milestone_steps:
+  - 2000
+  - 4000
+  - 6000
+  - 8000
+  - 10000
+  - 12000
+  - 14000
+  - 16000
+  trajectory_export_steps: null
+  save_per_epoch: false
+  save_final_checkpoint: false
+  max_checkpoints: 8
+  seed: 42
+  train_backend: fsdp
+  train_env_vars: '{}'
+  train_with_decode: false
+  training_num_gpus_per_node: 6
+  training_num_nodes: 1
+  ttt_length: 7
+  ploss_weights: null
+  warmup_ratio: 0.0125
+  wsd_decay_ratio: 0.2
+  wsd_decay_style: null
+  dflash_block_size: 16
+  dflash_dpace_alpha: 0.5
+  dflash_loss_decay_gamma: 7.0
+  dflash_loss_objective: decay
+  dflash_num_anchors: 512
+  dflash_num_target_layers: 5
+  dflash_strict_warmstart: false
+  dflash_freeze_non_specialist: true
+  num_domains: 1
+  dflash_warmstart_path: '@WARMSTART@'
+  checkpoint_save_hf_format: true
+  fsdp_keep_unsharded_layers: 5
+  fsdp_explicit_prefetch: false
+  fsdp_reduce_every_microbatch: true
+cache_dir: '@CACHE_DIR@'
+model_download_dir: null
+output_dir: '@RUN_DIR@'

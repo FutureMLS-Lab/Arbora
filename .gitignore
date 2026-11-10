@@ -1,0 +1,20 @@
+/envs/
+/build/
+/models/
+/runs/
+# outputs of the documented commands (data/, training/ and eval/ READMEs)
+/inputs/
+/prepared/
+/gen8b/
+/gen27b/
+/checkpoints/
+/traces/
+/dumps/
+/results/
+/eval.contract.json
+/data/public/source/
+/data/public/built/
+/data/public/frozen/
+__pycache__/
+*.pyc
+.pytest_cache/

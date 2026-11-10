@@ -1,0 +1,944 @@
+--- a/sglang/srt/mem_cache/allocation_sizing.py
++++ b/sglang/srt/mem_cache/allocation_sizing.py
+@@ -8,6 +8,9 @@
+ )
+ 
+ 
++_ARBORA_DRAFT_BLOCK = int(__import__("os").environ.get("ARBORA_D2_DRAFT_BLOCK", "0") or 0)
++
++
+ def get_alloc_page_size() -> int:
+     # Mirrors _build_token_to_kv_pool_allocator's DCP branch; the platform
+     # allocators that skip it page smaller, so this is an upper bound for them.
+@@ -28,6 +31,8 @@
+     spec_steps = spec.speculative_num_steps or 1
+     spec_topk = spec.speculative_eagle_topk or 1
+     spec_tokens = max_speculative_num_draft_tokens()
++    if _ARBORA_DRAFT_BLOCK:
++        spec_tokens = max(spec_tokens or 0, _ARBORA_DRAFT_BLOCK)
+     page_size = get_alloc_page_size()
+ 
+     from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
+@@ -86,7 +91,7 @@
+     they cannot disagree after a post-publish override.
+     """
+     # FIXME(lsyin): temporary fix for the context length issue under spec decoding
+-    extra = 4 + (max_speculative_num_draft_tokens() or 0)
++    extra = 4 + max(max_speculative_num_draft_tokens() or 0, _ARBORA_DRAFT_BLOCK)
+     page_size = get_alloc_page_size()
+     if get_spec().speculative_algorithm is not None and page_size > 1:
+         # kv_allocated_len is page-aligned (eagle_prepare_for_decode), so near
+--- a/sglang/srt/model_executor/runner/eager_runner.py
++++ b/sglang/srt/model_executor/runner/eager_runner.py
+@@ -96,6 +96,7 @@
+                 num_tokens_per_req = max(
+                     get_spec().speculative_eagle_topk or 1,
+                     num_draft_tokens,
++                    int(__import__("os").environ.get("ARBORA_D2_DRAFT_BLOCK", "0") or 0),
+                     (
+                         2 * (get_spec().speculative_num_steps or 0)
+                         if get_spec().enable_multi_layer_eagle
+--- a/sglang/srt/models/dflash2_multi_drafter.py
++++ b/sglang/srt/models/dflash2_multi_drafter.py
+@@ -394,7 +394,7 @@
+         hid = draft_logits_output.hidden_states.view(bs * P, nb, -1)[:, 1:, :]
+         cand, sc, lp = scored(self.draft_model, hid, anchor_token_ids.repeat_interleave(P))
+         if getattr(self, "_d2t_eager", None) is None or self._d2t_eager["tokens"].shape[0] < bs:
+-            self._d2t_eager = T._alloc(max(bs, 8), hid.device, nb - 1)
++            self._d2t_eager = T._alloc(max(bs, 8), hid.device, T._paths(nb))
+         build_merged_into(self._d2t_eager, cand, sc, bs, lp=lp)
+         self._d2t_eager_fresh = True
+         return torch.zeros((bs, nb - 1), dtype=torch.int64, device=hid.device)
+--- a/sglang/srt/models/dflash2_multi_fast.py
++++ b/sglang/srt/models/dflash2_multi_fast.py
+@@ -525,9 +525,15 @@
+     tl.store(sib_out + b * N + rn, tl.where(nsb < (1 << 30), nsb, -1).to(tl.int64), mask=nm)
+ 
+ 
++from sglang.srt.speculative.arbora_tree_merge import build_merged_beam as MERGE_WIDE
++
++
+ def build_tree_sorted2(buf, cand, groups, p, sc=None, lp=None):
+     blocks, g, k = int(cand.shape[0]), int(cand.shape[1]), int(cand.shape[2])
+-    m = g
++    m = int(buf["tokens"].shape[1])
++    if m > g and MERGE_WIDE is not None:
++        MERGE_WIDE(buf, cand, groups, p, sc=sc, lp=lp)
++        return
+     mp = triton.next_power_of_2(m)
+     fp = mp * triton.next_power_of_2(k)
+     ap = triton.next_power_of_2(g * mp)
+@@ -553,7 +559,12 @@
+ 
+ def build_tree_sorted(buf, cand, groups, p, sc=None, lp=None):
+     blocks, g, k = int(cand.shape[0]), int(cand.shape[1]), int(cand.shape[2])
+-    m = g
++    m = int(buf["tokens"].shape[1])
++    if p == 1 and m > 15:
++        from sglang.srt.speculative.arbora_tree_beam import build_tree_beam
++
++        build_tree_beam(buf, cand, sc=sc, lp=lp)
++        return
+     pp = triton.next_power_of_2(p)
+     mp = triton.next_power_of_2(m)
+     fp = mp * triton.next_power_of_2(k)
+@@ -893,6 +904,8 @@
+     build = build_merged_triton if BUILD == "triton" else build_tree_sorted2
+ 
+     def into(buf, cand, sc, groups, lp=None):
++        if build is not build_tree_sorted2 and int(buf["tokens"].shape[1]) != int(cand.shape[1]):
++            raise RuntimeError("tree size N != draft block needs ARBORA_D2M_BUILD=sort")
+         build(buf, cand, groups, MDRAFT.P, sc=sc, lp=lp)
+ 
+     MDRAFT.build_merged_into = into
+--- a/sglang/srt/speculative/arbora_tree_beam.py
++++ b/sglang/srt/speculative/arbora_tree_beam.py
+@@ -0,0 +1,244 @@
++import torch
++import triton
++import triton.language as tl
++from triton.language.standard import _bitonic_merge_hypercube, _log2
++
++
++@triton.jit
++def _pack(score, idx):
++    b = score.to(tl.int32, bitcast=True)
++    k = b ^ ((b >> 31) & 0x7FFFFFFF)
++    return (k.to(tl.int64) << 32) | (4294967295 - idx.to(tl.int64))
++
++
++@triton.jit
++def _unidx(key):
++    return (4294967295 - (key & 4294967295)).to(tl.int32)
++
++
++@triton.jit
++def _unscore(key):
++    k = (key >> 32).to(tl.int32)
++    return (k ^ ((k >> 31) & 0x7FFFFFFF)).to(tl.float32, bitcast=True)
++
++
++@triton.jit
++def _topk_presorted(x, k: tl.constexpr):
++    log_n: tl.constexpr = _log2(x.shape[0])
++    log_k: tl.constexpr = _log2(k)
++    h = tl.reshape(x, [2] * log_n)
++    for i in tl.static_range(log_k + 1, log_n + 1):
++        h = tl.max(h, axis=(_log2(h.numel) - 1 - log_k))
++        h = _bitonic_merge_hypercube(h, log_k, 2 if i < log_n else 1)
++    return tl.reshape(h, [k])
++
++
++@triton.jit
++def _norm_kernel(sc_ptr, tn_ptr, G: tl.constexpr, K: tl.constexpr, M: tl.constexpr, MP: tl.constexpr,
++                 FP: tl.constexpr):
++    b = tl.program_id(0)
++    d = tl.program_id(1)
++    NEG = float("-inf")
++    rp = tl.arange(0, 1)
++    if d == 0:
++        rf = tl.arange(0, FP)
++        x = tl.load(sc_ptr + (b + rp[:, None]) * (G * K * K) + rf[None, :], mask=(rp[:, None] < 1) & (rf[None, :] < K),
++                    other=NEG).to(tl.float32)
++        mx = tl.max(x, 1)
++        x = x - mx[:, None] - tl.log(tl.sum(tl.where(rf[None, :] < K, tl.exp(x - mx[:, None]), 0.0), 1))[:, None]
++        tl.store(tn_ptr + b * (G * K * K) + rp[:, None] * 0 + rf[None, :], x, mask=rf[None, :] < K)
++    else:
++        rm = tl.arange(0, MP)
++        rk = tl.arange(0, K)
++        w3 = rm[None, :, None]
++        k3 = rk[None, None, :]
++        p3 = rp[:, None, None]
++        ok3 = (p3 < 1) & (w3 < M) & (k3 < K)
++        cw = (w3 % K).to(tl.int64)
++        tr = tl.load(sc_ptr + ((b + p3) * G + d) * (K * K) + cw * K + k3, mask=ok3, other=NEG).to(tl.float32)
++        tmx = tl.max(tr, 2)
++        tr = tr - tmx[:, :, None] - tl.log(tl.sum(tl.exp(tr - tmx[:, :, None]), 2))[:, :, None]
++        tl.store(tn_ptr + (b * G + d) * (K * K) + cw * K + k3, tr, mask=ok3 & (w3 < K))
++
++
++@triton.jit
++def _beam_tree_kernel(cand_ptr, tn_ptr, lp_ptr, si_ptr, sf_ptr, tok_out, par_out, dep_out, anc_out, nxt_out, sib_out,
++                      log_p, G: tl.constexpr, K: tl.constexpr, M: tl.constexpr, MP: tl.constexpr, FP: tl.constexpr,
++                      AP: tl.constexpr, NP: tl.constexpr, NS: tl.constexpr, SP: tl.constexpr, C: tl.constexpr,
++                      GKP: tl.constexpr, SEL: tl.constexpr, STAIR: tl.constexpr):
++    b = tl.program_id(0)
++    NEG = float("-inf")
++    LOW = -9223372036854775807 - 1
++    HIGH = 9223372036854775807
++    GM: tl.constexpr = G * MP
++    si = si_ptr + b * (3 * GM + MP + NP + C + GKP)
++    Ca = si
++    PIa = Ca + GM
++    NOa = PIa + GM
++    Xa = NOa + GM
++    PARa = Xa + MP
++    CPa = PARa + NP
++    CKa = CPa + C
++    Sa = sf_ptr + b * GM
++    rm = tl.arange(0, MP)
++    rk = tl.arange(0, K)
++    if SEL:
++        x = tl.load(tn_ptr + b * (G * K * K) + rk)
++    else:
++        x = tl.load(lp_ptr + b * (G * K) + rk).to(tl.float32)
++    tl.store(Xa + rk, tl.sort(_pack(x, rk), 0, descending=True))
++    tl.debug_barrier()
++    kk = tl.load(Xa + rm, mask=rm < K, other=LOW)
++    ok = (rm < M) & (rm < K)
++    c = tl.where(ok, _unidx(kk), 0)
++    tl.store(Sa + rm, tl.where(ok, _unscore(kk), NEG))
++    tl.store(Ca + rm, c.to(tl.int64))
++    tl.store(PIa + rm, tl.zeros([MP], tl.int64))
++    if STAIR:
++        GP: tl.constexpr = GKP // K
++        rg = tl.arange(0, GP)
++        lrow = tl.load(lp_ptr + b * (G * K) + rg[:, None] * K + rk[None, :], mask=rg[:, None] < G, other=0.0)
++        lrow = lrow.to(tl.float32)
++        tl.store(CKa + rg[:, None] * K + rk[None, :], tl.sort(_pack(lrow, rk[None, :]), 1, descending=True))
++    tl.debug_barrier()
++    rc = tl.arange(0, C)
++    if STAIR:
++        rs = tl.arange(0, SP)
++        js = tl.zeros([SP], tl.int32)
++        os = tl.zeros([SP], tl.int32)
++        off = M
++        for j in tl.static_range(1, K):
++            ge = rs >= off
++            js = tl.where(ge, j, js)
++            os = tl.where(ge, off, os)
++            off += (M - 1) // (j + 1) + 1
++        ws = rs - os
++        vs = rs < NS
++    w2 = rm[:, None]
++    k2 = rk[None, :]
++    ok2 = (w2 < M) & (k2 < K)
++    sprev = tl.where(ok, _unscore(kk), NEG)
++    cprev = c
++    for d in range(1, G):
++        if STAIR:
++            ckj = tl.load(CKa + d * K + js, mask=vs, other=0)
++            sws = tl.where(vs, tl.gather(sprev, tl.minimum(ws, MP - 1), 0), NEG)
++            top = tl.topk(tl.where(vs, _pack(sws + _unscore(ckj), ws * K + _unidx(ckj)), LOW), MP)
++        else:
++            if SEL:
++                tr = tl.load(tn_ptr + ((b * G + d) * K + cprev[:, None]) * K + k2)
++            else:
++                tr = tl.load(lp_ptr + (b * G + d) * K + k2 + w2 * 0).to(tl.float32)
++            tot = sprev[:, None] + tr
++            key2 = tl.where(ok2 & (tot > NEG), _pack(tot, w2 * K + k2), LOW)
++            rmax = tl.max(key2, 1)
++            nfin = tl.sum((rmax > LOW).to(tl.int32), 0)
++            lo = tl.min(tl.where(rm < M, rmax, HIGH), 0)
++            lo = tl.where(nfin >= M, lo, LOW + 1)
++            keyv = tl.reshape(key2, [FP])
++            svi = (keyv >= lo).to(tl.int32)
++            cnt = tl.sum(svi, 0)
++            if cnt <= C:
++                tl.store(CPa + tl.cumsum(svi, 0) - 1, keyv, mask=svi > 0)
++                tl.debug_barrier()
++                if cnt <= C // 2:
++                    rh = tl.arange(0, C // 2)
++                    kh = tl.load(CPa + rh, mask=rh < cnt, other=LOW)
++                    tl.debug_barrier()
++                    top = tl.topk(kh, MP)
++                else:
++                    kc = tl.load(CPa + rc, mask=rc < cnt, other=LOW)
++                    tl.debug_barrier()
++                    top = tl.topk(kc, MP)
++            else:
++                top = tl.topk(keyv, MP)
++        f = _unidx(top)
++        sprev = tl.where(rm < M, _unscore(top), NEG)
++        cprev = f % K
++        tl.store(Sa + d * MP + rm, sprev)
++        tl.store(Ca + d * MP + rm, cprev.to(tl.int64))
++        tl.store(PIa + d * MP + rm, (f // K).to(tl.int64))
++    tl.debug_barrier()
++    ra = tl.arange(0, AP)
++    dA = ra // MP
++    wA = tl.where(dA % 2 == 0, MP - 1 - ra % MP, ra % MP)
++    okA = (dA < G) & (wA < M)
++    SA = tl.load(Sa + dA * MP + wA, mask=okA, other=NEG)
++    keyA = tl.where(okA, _pack(SA - dA.to(tl.float32) * 1e-5, dA * MP + wA), LOW)
++    um = rm < M
++    e = tl.where(um, _unidx(_topk_presorted(keyA, MP)), 0)
++    s = tl.load(Sa + e, mask=um, other=NEG)
++    dep = e // MP
++    merged = s + tl.log(tl.exp(s - s)) - log_p
++    kb = tl.where(um, _pack(merged - dep.to(tl.float32) * 1e-5, rm), LOW)
++    rb = tl.sum((kb[None, :] > kb[:, None]).to(tl.int32), 1)
++    ko = tl.where(um, _pack(-(dep.to(tl.float32) * 1e4 - merged), rb), LOW)
++    node = tl.sum((ko[None, :] > ko[:, None]).to(tl.int32), 1) + 1
++    tl.store(NOa + e, node.to(tl.int64), mask=um)
++    tl.debug_barrier()
++    ppos = (dep - 1) * MP + tl.load(PIa + e, mask=um, other=0).to(tl.int32)
++    par = tl.where(dep == 0, 0, tl.load(NOa + ppos, mask=um & (dep > 0), other=0).to(tl.int32))
++    N: tl.constexpr = M + 1
++    nc = tl.load(Ca + e, mask=um, other=0)
++    tl.store(tok_out + b * M + node - 1, tl.load(cand_ptr + (b * G + dep) * K + nc, mask=um, other=0), mask=um)
++    tl.store(par_out + b * N + node, par.to(tl.int64), mask=um)
++    tl.store(dep_out + b * N + node, (dep + 1).to(tl.int64), mask=um)
++    tl.store(PARa + node, par.to(tl.int64), mask=um)
++    maxd = tl.max(tl.where(um, dep + 1, 0), 0)
++    tl.store(PARa + rm, tl.zeros([MP], tl.int64), mask=rm == 0)
++    tl.store(par_out + b * N + rm, tl.full([MP], -1, tl.int64), mask=rm == 0)
++    tl.store(dep_out + b * N + rm, tl.zeros([MP], tl.int64), mask=rm == 0)
++    tl.debug_barrier()
++    rn = tl.arange(0, NP)
++    nm = rn < N
++    on = (rn >= 1) & nm
++    par_n = tl.where(on, tl.load(PARa + rn, mask=on, other=0).to(tl.int32), -1)
++    ci = tl.arange(0, NP)
++    par_w = tl.where(on, par_n, 0)
++    a = rn
++    anc = ci[None, :] == rn[:, None]
++    for _ in range(maxd):
++        a = tl.gather(par_w, a, 0)
++        anc = anc | (ci[None, :] == a[:, None])
++    child = (par_n[None, :] == rn[:, None]) & (ci[None, :] > 0) & (ci[None, :] < N)
++    nxt = tl.min(tl.where(child, ci[None, :], 1 << 30), 1)
++    sib = (par_n[:, None] == par_n[None, :]) & (ci[None, :] > rn[:, None]) & (rn[:, None] > 0) & (ci[None, :] < N)
++    nsb = tl.min(tl.where(sib, ci[None, :], 1 << 30), 1)
++    tl.store(anc_out + b * N * N + rn[:, None] * N + ci[None, :], anc.to(tl.uint8), mask=nm[:, None] & (ci[None, :] < N))
++    tl.store(nxt_out + b * N + rn, tl.where(nxt < (1 << 30), nxt, -1).to(tl.int64), mask=nm)
++    tl.store(sib_out + b * N + rn, tl.where(nsb < (1 << 30), nsb, -1).to(tl.int64), mask=nm)
++
++
++_SCRATCH = {}
++
++
++def build_tree_beam(buf, cand, sc=None, lp=None, stair=None, compact=None, warps=None):
++    bs, g, k = int(cand.shape[0]), int(cand.shape[1]), int(cand.shape[2])
++    m = int(buf["tokens"].shape[1])
++    sel = sc is not None
++    stair = (not sel) if stair is None else bool(stair)
++    assert not (sel and stair), "the staircase needs the same child order for every parent (DDTree scores)"
++    assert not sel or m >= k, "selector scores: M >= K (_norm_kernel's [1, MP, K] rows hold the K candidate rows)"
++    mp = triton.next_power_of_2(m)
++    fp = mp * triton.next_power_of_2(k)
++    ap = triton.next_power_of_2(g * mp)
++    np_ = triton.next_power_of_2(m + 1)
++    ns = sum((m - 1) // (j + 1) + 1 for j in range(k))
++    c = 4 * mp if compact is None else compact
++    warps = (8 if mp >= 64 else 4) if warps is None else warps
++    gkp = triton.next_power_of_2(g * k)
++    key = (cand.device.index, bs, m, g, k, c)
++    z = _SCRATCH.get(key)
++    if z is None:
++        dev = cand.device
++        z = (torch.empty(bs * (3 * g * mp + mp + np_ + c + gkp), dtype=torch.int64, device=dev),
++             torch.empty(bs * g * mp, dtype=torch.float32, device=dev),
++             torch.empty((bs, g, k, k), dtype=torch.float32, device=dev))
++        _SCRATCH[key] = z
++    if sel:
++        _norm_kernel[(bs, g)](sc.contiguous(), z[2], G=g, K=k, M=m, MP=mp, FP=fp, num_warps=4)
++    _beam_tree_kernel[(bs,)](cand.contiguous(), z[2], cand if sel else lp.contiguous(),
++                             z[0], z[1], buf["tokens"], buf["parent"], buf["depth"], buf["anc"].view(torch.uint8),
++                             buf["next_token"], buf["next_sibling"], 0.0, G=g, K=k, M=m, MP=mp, FP=fp, AP=ap, NP=np_,
++                             NS=ns, SP=triton.next_power_of_2(ns), C=c, GKP=gkp, SEL=sel, STAIR=stair,
++                             num_warps=warps)
+--- a/sglang/srt/speculative/arbora_tree_merge.py
++++ b/sglang/srt/speculative/arbora_tree_merge.py
+@@ -0,0 +1,376 @@
++import math
++
++TB = 18
++TPW = 3
++WORDS = 5
++
++import torch
++import triton
++import triton.language as tl
++from triton.language.standard import _bitonic_merge_hypercube, _log2
++
++
++@triton.jit
++def _pack(score, idx):
++    b = score.to(tl.int32, bitcast=True)
++    k = b ^ ((b >> 31) & 0x7FFFFFFF)
++    return (k.to(tl.int64) << 32) | (4294967295 - idx.to(tl.int64))
++
++
++@triton.jit
++def _unidx(key):
++    return (4294967295 - (key & 4294967295)).to(tl.int32)
++
++
++@triton.jit
++def _unscore(key):
++    k = (key >> 32).to(tl.int32)
++    return (k ^ ((k >> 31) & 0x7FFFFFFF)).to(tl.float32, bitcast=True)
++
++
++@triton.jit
++def _topk_presorted(x, k: tl.constexpr):
++    log_n: tl.constexpr = _log2(x.shape[0])
++    log_k: tl.constexpr = _log2(k)
++    h = tl.reshape(x, [2] * log_n)
++    for i in tl.static_range(log_k + 1, log_n + 1):
++        h = tl.max(h, axis=(_log2(h.numel) - 1 - log_k))
++        h = _bitonic_merge_hypercube(h, log_k, 2 if i < log_n else 1)
++    return tl.reshape(h, [k])
++
++
++@triton.jit
++def _norm_kernel(sc_ptr, tn_ptr, G: tl.constexpr, K: tl.constexpr, MP: tl.constexpr, FP: tl.constexpr):
++    blk = tl.program_id(0)
++    d = tl.program_id(1)
++    NEG = float("-inf")
++    if d == 0:
++        rf = tl.arange(0, FP)
++        kmask = rf < K
++        x = tl.load(sc_ptr + blk * (G * K * K) + rf, mask=kmask, other=NEG).to(tl.float32)
++        mx = tl.max(x, 0)
++        x = x - mx - tl.log(tl.sum(tl.where(kmask, tl.exp(x - mx), 0.0), 0))
++        tl.store(tn_ptr + blk * (G * K * K) + rf, x, mask=kmask)
++    else:
++        rm = tl.arange(0, MP)
++        rk = tl.arange(0, K)
++        w2 = rm[:, None]
++        k2 = rk[None, :]
++        ok2 = (w2 < K) & (k2 < K)
++        cw = (w2 % K).to(tl.int64)
++        tr = tl.load(sc_ptr + (blk * G + d) * (K * K) + cw * K + k2, mask=ok2, other=NEG).to(tl.float32)
++        tmx = tl.max(tr, 1)
++        tr = tr - tmx[:, None] - tl.log(tl.sum(tl.exp(tr - tmx[:, None]), 1))[:, None]
++        tl.store(tn_ptr + (blk * G + d) * (K * K) + cw * K + k2, tr, mask=ok2)
++
++
++@triton.jit
++def _beam_kernel(cand_ptr, tn_ptr, lp_ptr, si_ptr, sf_ptr, u_ptr, uf_ptr, pw_ptr,
++                 P: tl.constexpr, G: tl.constexpr, K: tl.constexpr, M: tl.constexpr, MP: tl.constexpr,
++                 FP: tl.constexpr, AP: tl.constexpr, UP: tl.constexpr, XP: tl.constexpr, NS: tl.constexpr,
++                 SP: tl.constexpr, C: tl.constexpr, GKP: tl.constexpr, SEL: tl.constexpr, STAIR: tl.constexpr):
++    blk = tl.program_id(0)
++    req = blk // P
++    dr = blk % P
++    NEG = float("-inf")
++    LOW = -9223372036854775807 - 1
++    HIGH = 9223372036854775807
++    GM: tl.constexpr = G * MP
++    si = si_ptr + blk * (3 * GM + XP + C + GKP)
++    Ca = si
++    PIa = Ca + GM
++    Ha = PIa + GM
++    Xa = Ha + GM
++    CPa = Xa + XP
++    CKa = CPa + C
++    Sa = sf_ptr + blk * GM
++    cb = cand_ptr + blk * (G * K)
++    rm = tl.arange(0, MP)
++    rk = tl.arange(0, K)
++    if SEL:
++        x = tl.load(tn_ptr + blk * (G * K * K) + rk)
++    else:
++        x = tl.load(lp_ptr + blk * (G * K) + rk).to(tl.float32)
++    tl.store(Xa + rk, tl.sort(_pack(x, rk), 0, descending=True))
++    tl.debug_barrier()
++    kk = tl.load(Xa + rm, mask=rm < K, other=LOW)
++    ok = (rm < M) & (rm < K)
++    c = tl.where(ok, _unidx(kk), 0)
++    t0 = tl.load(cb + c, mask=ok, other=0)
++    sprev = tl.where(ok, _unscore(kk), NEG)
++    cprev = c
++    hprev = t0 + 1
++    PW = pw_ptr + blk * (5 * GM)
++    w0 = t0.to(tl.int64)
++    w1 = tl.zeros([MP], tl.int64)
++    w2_ = tl.zeros([MP], tl.int64)
++    w3 = tl.zeros([MP], tl.int64)
++    w4 = tl.zeros([MP], tl.int64)
++    tl.store(PW + 0 * GM + rm, w0)
++    tl.store(PW + 1 * GM + rm, w1)
++    tl.store(PW + 2 * GM + rm, w2_)
++    tl.store(PW + 3 * GM + rm, w3)
++    tl.store(PW + 4 * GM + rm, w4)
++    tl.store(Sa + rm, sprev)
++    tl.store(Ca + rm, c.to(tl.int64))
++    tl.store(PIa + rm, tl.zeros([MP], tl.int64))
++    tl.store(Ha + rm, hprev)
++    if STAIR:
++        GP: tl.constexpr = GKP // K
++        rg = tl.arange(0, GP)
++        lrow = tl.load(lp_ptr + blk * (G * K) + rg[:, None] * K + rk[None, :], mask=rg[:, None] < G, other=0.0)
++        lrow = lrow.to(tl.float32)
++        tl.store(CKa + rg[:, None] * K + rk[None, :], tl.sort(_pack(lrow, rk[None, :]), 1, descending=True))
++    tl.debug_barrier()
++    rc = tl.arange(0, C)
++    if STAIR:
++        rs = tl.arange(0, SP)
++        js = tl.zeros([SP], tl.int32)
++        os = tl.zeros([SP], tl.int32)
++        off = M
++        for j in tl.static_range(1, K):
++            ge = rs >= off
++            js = tl.where(ge, j, js)
++            os = tl.where(ge, off, os)
++            off += (M - 1) // (j + 1) + 1
++        ws = rs - os
++        vs = rs < NS
++    w2 = rm[:, None]
++    k2 = rk[None, :]
++    ok2 = (w2 < M) & (k2 < K)
++    um = rm < M
++    for d in range(1, G):
++        if STAIR:
++            ckj = tl.load(CKa + d * K + js, mask=vs, other=0)
++            sws = tl.where(vs, tl.gather(sprev, tl.minimum(ws, MP - 1), 0), NEG)
++            top = tl.topk(tl.where(vs, _pack(sws + _unscore(ckj), ws * K + _unidx(ckj)), LOW), MP)
++        else:
++            if SEL:
++                tr = tl.load(tn_ptr + ((blk * G + d) * K + cprev[:, None]) * K + k2)
++            else:
++                tr = tl.load(lp_ptr + (blk * G + d) * K + k2 + w2 * 0).to(tl.float32)
++            tot = sprev[:, None] + tr
++            key2 = tl.where(ok2 & (tot > NEG), _pack(tot, w2 * K + k2), LOW)
++            rmax = tl.max(key2, 1)
++            nfin = tl.sum((rmax > LOW).to(tl.int32), 0)
++            lo = tl.min(tl.where(um, rmax, HIGH), 0)
++            lo = tl.where(nfin >= M, lo, LOW + 1)
++            keyv = tl.reshape(key2, [FP])
++            svi = (keyv >= lo).to(tl.int32)
++            cnt = tl.sum(svi, 0)
++            if cnt <= C:
++                tl.store(CPa + tl.cumsum(svi, 0) - 1, keyv, mask=svi > 0)
++                tl.debug_barrier()
++                if cnt <= C // 2:
++                    rh = tl.arange(0, C // 2)
++                    kh = tl.load(CPa + rh, mask=rh < cnt, other=LOW)
++                    tl.debug_barrier()
++                    top = tl.topk(kh, MP)
++                else:
++                    kc = tl.load(CPa + rc, mask=rc < cnt, other=LOW)
++                    tl.debug_barrier()
++                    top = tl.topk(kc, MP)
++            else:
++                top = tl.topk(keyv, MP)
++        f = _unidx(top)
++        pi = tl.where(um, f // K, 0)
++        nc = tl.where(um, f % K, 0)
++        nt = tl.load(cb + d * K + nc, mask=um, other=0)
++        hprev = tl.gather(hprev, pi, 0) * 1000003 + nt + 1
++        wi = d // 3
++        tv = (nt.to(tl.int64) & 262143) << ((d % 3) * 18).to(tl.int64)
++        w0 = tl.gather(w0, pi, 0) | tl.where(wi == 0, tv, 0)
++        w1 = tl.gather(w1, pi, 0) | tl.where(wi == 1, tv, 0)
++        w2_ = tl.gather(w2_, pi, 0) | tl.where(wi == 2, tv, 0)
++        w3 = tl.gather(w3, pi, 0) | tl.where(wi == 3, tv, 0)
++        w4 = tl.gather(w4, pi, 0) | tl.where(wi == 4, tv, 0)
++        tl.store(PW + 0 * GM + d * MP + rm, w0)
++        tl.store(PW + 1 * GM + d * MP + rm, w1)
++        tl.store(PW + 2 * GM + d * MP + rm, w2_)
++        tl.store(PW + 3 * GM + d * MP + rm, w3)
++        tl.store(PW + 4 * GM + d * MP + rm, w4)
++        sprev = tl.where(um, _unscore(top), NEG)
++        cprev = nc
++        tl.store(Sa + d * MP + rm, sprev)
++        tl.store(Ca + d * MP + rm, nc.to(tl.int64))
++        tl.store(PIa + d * MP + rm, pi.to(tl.int64))
++        tl.store(Ha + d * MP + rm, hprev)
++    tl.debug_barrier()
++    ra = tl.arange(0, AP)
++    dA = ra // MP
++    wA = tl.where(dA % 2 == 0, MP - 1 - ra % MP, ra % MP)
++    okA = (dA < G) & (wA < M)
++    SA = tl.load(Sa + dA * MP + wA, mask=okA, other=NEG)
++    keyA = tl.where(okA, _pack(SA - dA.to(tl.float32) * 1e-5, dA * MP + wA), LOW)
++    e = tl.where(um, _unidx(_topk_presorted(keyA, MP)), 0)
++    de = e // MP
++    deep = um & (de > 0)
++    pie = tl.load(PIa + e, mask=deep, other=0).to(tl.int32)
++    ph = tl.where(deep, tl.load(Ha + (de - 1) * MP + pie, mask=deep, other=0), 0)
++    ce = tl.load(Ca + e, mask=um, other=0)
++    dst = dr * M + rm
++    ub = u_ptr + req * (9 * UP)
++    for q in tl.static_range(5):
++        tl.store(ub + (4 + q) * UP + dst, tl.load(PW + q * GM + e, mask=um, other=0), mask=um)
++    tl.store(uf_ptr + req * (2 * UP) + dst, tl.load(Sa + e, mask=um, other=NEG), mask=um)
++    tl.store(ub + 0 * UP + dst, tl.load(Ha + e, mask=um, other=0), mask=um)
++    tl.store(ub + 1 * UP + dst, ph, mask=um)
++    tl.store(ub + 2 * UP + dst, tl.load(cb + de * K + ce, mask=um, other=0), mask=um)
++    tl.store(ub + 3 * UP + dst, de.to(tl.int64), mask=um)
++
++
++@triton.jit
++def _merge_kernel(u_ptr, uf_ptr, scr_ptr, tok_out, par_out, dep_out, anc_out, nxt_out, sib_out, log_p,
++                  P: tl.constexpr, M: tl.constexpr, MP: tl.constexpr, UP: tl.constexpr, IB: tl.constexpr,
++                  NP: tl.constexpr):
++    b = tl.program_id(0)
++    NEG = float("-inf")
++    LOW = -9223372036854775807 - 1
++    HIGH = 9223372036854775807
++    BIG = 1 << 30
++    U: tl.constexpr = P * M
++    ub = u_ptr + b * (9 * UP)
++    uf = uf_ptr + b * (2 * UP)
++    srt = scr_ptr + b * (UP + 2 * MP)
++    ru = tl.arange(0, UP)
++    rm = tl.arange(0, MP)
++    um = ru < U
++    h = tl.load(ub + 0 * UP + ru, mask=um, other=0)
++    hm = h * -7046029254386353131
++    hm = hm ^ ((hm >> 29) & 34359738367)
++    hm = hm * -4658895280553007687
++    hm = hm ^ ((hm >> 32) & 4294967295)
++    hk = tl.where(um, (hm >> 1) & 4611686018427387903, tl.full([UP], HIGH, tl.int64))
++    hk = ((hk >> IB) << IB) | ru.to(tl.int64)
++    tl.store(srt + ru, tl.sort(hk, 0))
++    tl.debug_barrier()
++    ei = (tl.load(srt + ru) & (UP - 1)).to(tl.int32)
++    vi = ei < U
++    hi = tl.load(ub + 0 * UP + ei)
++    di = tl.load(ub + 3 * UP + ei)
++    p0 = tl.load(ub + 4 * UP + ei)
++    p1 = tl.load(ub + 5 * UP + ei)
++    p2 = tl.load(ub + 6 * UP + ei)
++    p3 = tl.load(ub + 7 * UP + ei)
++    p4 = tl.load(ub + 8 * UP + ei)
++    mx = tl.full([UP], NEG, tl.float32)
++    first = tl.full([UP], BIG, tl.int32)
++    for o in tl.static_range(1 - P, P):
++        j = ru + o
++        inb = (j >= 0) & (j < UP)
++        ej = (tl.load(srt + j, mask=inb, other=0) & (UP - 1)).to(tl.int32)
++        hj = tl.load(ub + 0 * UP + ej, mask=inb, other=0)
++        sj = tl.load(uf + ej, mask=inb, other=NEG)
++        same = (hj == hi) & (tl.load(ub + 3 * UP + ej, mask=inb, other=-1) == di)
++        same = same & (tl.load(ub + 4 * UP + ej, mask=inb, other=-1) == p0) & (tl.load(ub + 5 * UP + ej, mask=inb, other=-1) == p1)
++        same = same & (tl.load(ub + 6 * UP + ej, mask=inb, other=-1) == p2) & (tl.load(ub + 7 * UP + ej, mask=inb, other=-1) == p3)
++        same = same & (tl.load(ub + 8 * UP + ej, mask=inb, other=-1) == p4)
++        mem = inb & vi & (ej < U) & same
++        mx = tl.maximum(mx, tl.where(mem, sj, NEG))
++        first = tl.minimum(first, tl.where(mem, ej, BIG))
++    tot = tl.zeros([UP], tl.float32)
++    for o in tl.static_range(1 - P, P):
++        j = ru + o
++        inb = (j >= 0) & (j < UP)
++        ej = (tl.load(srt + j, mask=inb, other=0) & (UP - 1)).to(tl.int32)
++        hj = tl.load(ub + 0 * UP + ej, mask=inb, other=0)
++        sj = tl.load(uf + ej, mask=inb, other=NEG)
++        same = (hj == hi) & (tl.load(ub + 3 * UP + ej, mask=inb, other=-1) == di)
++        same = same & (tl.load(ub + 4 * UP + ej, mask=inb, other=-1) == p0) & (tl.load(ub + 5 * UP + ej, mask=inb, other=-1) == p1)
++        same = same & (tl.load(ub + 6 * UP + ej, mask=inb, other=-1) == p2) & (tl.load(ub + 7 * UP + ej, mask=inb, other=-1) == p3)
++        same = same & (tl.load(ub + 8 * UP + ej, mask=inb, other=-1) == p4)
++        mem = inb & vi & (ej < U) & same
++        tot += tl.where(mem, tl.exp(sj - mx), 0.0)
++    merged = mx + tl.log(tot) - log_p
++    fo = vi & (first == ei)
++    dep = tl.load(ub + 3 * UP + ei, mask=vi, other=0).to(tl.int32)
++    tl.store(uf + UP + ei, merged, mask=vi)
++    top = tl.topk(tl.where(fo, _pack(merged - dep.to(tl.float32) * 1e-5, ei), LOW), MP)
++    tl.debug_barrier()
++    pk = tl.where(rm < M, _unidx(top), 0)
++    pdep = tl.load(ub + 3 * UP + pk, mask=rm < M, other=0).to(tl.float32)
++    pmg = tl.load(uf + UP + pk, mask=rm < M, other=0.0)
++    okey = tl.sort(tl.where(rm < M, _pack(-(pdep * 1e4 - pmg), rm), LOW), 0, descending=True)
++    tl.store(srt + UP + rm, pk.to(tl.int64))
++    tl.store(srt + UP + MP + rm, okey)
++    tl.debug_barrier()
++    rn = tl.arange(0, NP)
++    on = (rn >= 1) & (rn < M + 1)
++    ordj = _unidx(tl.load(srt + UP + MP + rn - 1, mask=on, other=0))
++    ent = tl.load(srt + UP + ordj, mask=on, other=0).to(tl.int32)
++    nh = tl.load(ub + 0 * UP + ent, mask=on, other=-1)
++    nph = tl.load(ub + 1 * UP + ent, mask=on, other=-2)
++    nt = tl.load(ub + 2 * UP + ent, mask=on, other=0)
++    nd = tl.load(ub + 3 * UP + ent, mask=on, other=0).to(tl.int32)
++    ci = tl.arange(0, NP)
++    match = (nd[:, None] == nd[None, :] + 1) & on[None, :]
++    for q in tl.static_range(5):
++        wq = tl.load(ub + (4 + q) * UP + ent, mask=on, other=-1)
++        tmask = tl.full([NP], 262143, tl.int64) << ((nd % 3) * 18).to(tl.int64)
++        own = tl.where(nd // 3 == q, wq & ~tmask, wq)
++        match = match & (own[:, None] == wq[None, :])
++    pmn = tl.min(tl.where(match, ci[None, :], BIG), 1)
++    par_n = tl.where(on, tl.where(nd == 0, 0, pmn), -1)
++    dep_n = tl.where(on, nd + 1, 0)
++    N: tl.constexpr = M + 1
++    nm = rn < N
++    par_w = tl.where(on & (par_n >= 0) & (par_n < N), par_n, -1)
++    a = rn
++    anc = ci[None, :] == rn[:, None]
++    maxd = tl.max(dep_n, 0)
++    for _ in range(maxd):
++        a = tl.where(a > 0, tl.gather(par_w, tl.maximum(a, 0), 0), -1)
++        anc = anc | (ci[None, :] == a[:, None])
++    child = (par_n[None, :] == rn[:, None]) & (ci[None, :] > 0) & (ci[None, :] < N)
++    nxt = tl.min(tl.where(child, ci[None, :], BIG), 1)
++    sib = (par_n[:, None] == par_n[None, :]) & (ci[None, :] > rn[:, None]) & (rn[:, None] > 0) & (ci[None, :] < N)
++    nsb = tl.min(tl.where(sib, ci[None, :], BIG), 1)
++    tl.store(tok_out + b * M + rn - 1, nt, mask=on)
++    tl.store(par_out + b * N + rn, par_n.to(tl.int64), mask=nm)
++    tl.store(dep_out + b * N + rn, dep_n.to(tl.int64), mask=nm)
++    tl.store(anc_out + b * N * N + rn[:, None] * N + ci[None, :], anc.to(tl.uint8), mask=nm[:, None] & (ci[None, :] < N))
++    tl.store(nxt_out + b * N + rn, tl.where(nxt < BIG, nxt, -1).to(tl.int64), mask=nm)
++    tl.store(sib_out + b * N + rn, tl.where(nsb < BIG, nsb, -1).to(tl.int64), mask=nm)
++
++
++_SCRATCH = {}
++
++
++def build_merged_beam(buf, cand, groups, p, sc=None, lp=None, stair=None, compact=None, warps=None, merge_warps=4):
++    blocks, g, k = int(cand.shape[0]), int(cand.shape[1]), int(cand.shape[2])
++    m = int(buf["tokens"].shape[1])
++    sel = sc is not None
++    stair = (not sel) if stair is None else bool(stair)
++    assert not (sel and stair), "the staircase needs the same child order for every parent (DDTree scores)"
++    assert k == triton.next_power_of_2(k), "K must be a power of two (as in _beam_sort_kernel)"
++    mp = triton.next_power_of_2(m)
++    assert not sel or mp >= k, "selector scores: next_power_of_2(M) >= K (_norm_kernel's [MP, K] rows hold the K rows)"
++    fp = mp * k
++    ap = triton.next_power_of_2(g * mp)
++    up = triton.next_power_of_2(p * m)
++    xp = max(mp, k)
++    np_ = triton.next_power_of_2(m + 1)
++    ns = sum((m - 1) // (j + 1) + 1 for j in range(k))
++    c = 4 * mp if compact is None else compact
++    gkp = triton.next_power_of_2(g * k)
++    warps = (8 if mp >= 64 else 4) if warps is None else warps
++    assert g <= 3 * 5, g
++    key = ("merge-open", cand.device.index, blocks, groups, p, m, g, k, c)
++    z = _SCRATCH.get(key)
++    if z is None:
++        dev = cand.device
++        e = lambda n, dt: torch.empty(n, dtype=dt, device=dev)
++        z = (e(blocks * (3 * g * mp + xp + c + gkp), torch.int64), e(blocks * g * mp, torch.float32),
++             e(blocks * g * k * k if sel else 1, torch.float32),
++             e(groups * 9 * up, torch.int64), e(groups * 2 * up, torch.float32), e(groups * (up + 2 * mp), torch.int64),
++             e(blocks * 5 * g * mp, torch.int64))
++        _SCRATCH[key] = z
++    cand = cand.contiguous()
++    if sel:
++        _norm_kernel[(blocks, g)](sc.contiguous(), z[2], G=g, K=k, MP=mp, FP=fp, num_warps=4)
++    _beam_kernel[(blocks,)](cand, z[2], cand if sel else lp.contiguous(), z[0], z[1], z[3], z[4], z[6],
++                            P=p, G=g, K=k, M=m, MP=mp, FP=fp, AP=ap, UP=up, XP=xp, NS=ns,
++                            SP=triton.next_power_of_2(ns), C=c, GKP=gkp, SEL=sel, STAIR=stair, num_warps=warps)
++    _merge_kernel[(groups,)](z[3], z[4], z[5], buf["tokens"], buf["parent"], buf["depth"], buf["anc"].view(torch.uint8),
++                             buf["next_token"], buf["next_sibling"], math.log(p), P=p, M=m, MP=mp, UP=up,
++                             IB=int(math.log2(up)), NP=np_, num_warps=merge_warps)
+--- a/sglang/srt/speculative/dflash2_tree.py
++++ b/sglang/srt/speculative/dflash2_tree.py
+@@ -61,7 +61,7 @@
+ 
+     def init(self, *, draft_model, block_size, max_bs, device):
+         init0(self, draft_model=draft_model, block_size=block_size, max_bs=max_bs, device=device)
+-        self.d2t = _alloc(int(max_bs), device, int(block_size) - 1)
++        self.d2t = _alloc(int(max_bs), device, _paths(block_size))
+ 
+     def call(self, hidden_states, input_ids):
+         bs = hidden_states.shape[0] // self.block_size
+@@ -83,7 +83,7 @@
+                        anchor_token_ids=anchor_token_ids, sampling_info=sampling_info)
+         hid = draft_logits_output.hidden_states.view(bs, int(self.block_size), -1)[:, 1:, :]
+         if getattr(self, "_d2t_eager", None) is None or self._d2t_eager["tokens"].shape[0] < bs:
+-            self._d2t_eager = _alloc(max(bs, 8), hid.device, hid.shape[1])
++            self._d2t_eager = _alloc(max(bs, 8), hid.device, _paths(self.block_size))
+         if SCORE == "ddtree":
+             _ddtree_into(self._d2t_eager, self.draft_model, hid)
+         else:
+@@ -196,6 +196,13 @@
+ 
+     n = int(block_size)
+     device = block_ids.device
++    wide = None
++    if int(getattr(w, "tree_nodes", n)) != n:
++        n = int(w.tree_nodes)
++        wide = _wide_verify(w, batch, bs, n, prefix_lens, device)
++        draft_loc_2d = verify_out_cache_loc_2d
++        verify_out_cache_loc_2d = wide["loc"][:bs]
++        verify_out_cache_loc = verify_out_cache_loc_2d.reshape(-1)
+     if batch.has_grammar or batch.return_logprob:
+         raise RuntimeError("ARBORA_D2_TREE: grammar and logprobs are not supported in tree mode")
+     if folded:
+@@ -208,7 +215,7 @@
+     parent, depth, anc = src["parent"][:bs], src["depth"][:bs], src["anc"][:bs]
+     next_token, next_sibling = src["next_token"][:bs], src["next_sibling"][:bs]
+ 
+-    draft_tokens = w._draft_block_tokens_buf[:bs]
++    draft_tokens = w._draft_block_tokens_buf[:bs] if wide is None else wide["tok"][:bs]
+     bufs = _step_bufs(w, bs, n, device)
+     positions = bufs["positions"][: bs * n]
+     fb = _full_attn_backend(w)
+@@ -288,14 +295,26 @@
+     if hidden is None:
+         raise RuntimeError("DFLASH verify requires target hidden states, but got None.")
+     hidden = hidden.view(bs, n, -1)
+-    path_hidden = hidden.gather(1, path[:, :, None].expand(-1, -1, hidden.shape[-1]))
+-    w._append_target_hidden_to_draft_kv_by_loc(
+-        target_hidden=path_hidden.reshape(-1, hidden.shape[-1]),
+-        cache_loc=verify_out_cache_loc,
+-        cache_loc_2d=verify_out_cache_loc_2d,
+-        positions=positions_2d.reshape(-1),
+-        commit_lens=commit_lens,
+-    )
++    if wide is None:
++        path_hidden = hidden.gather(1, path[:, :, None].expand(-1, -1, hidden.shape[-1]))
++        w._append_target_hidden_to_draft_kv_by_loc(
++            target_hidden=path_hidden.reshape(-1, hidden.shape[-1]),
++            cache_loc=verify_out_cache_loc,
++            cache_loc_2d=verify_out_cache_loc_2d,
++            positions=positions_2d.reshape(-1),
++            commit_lens=commit_lens,
++        )
++    else:
++        k = min(n, int(block_size))
++        path_hidden = hidden.gather(1, path[:, :k, None].expand(-1, -1, hidden.shape[-1]))
++        loc_2d, pos_2d = (draft_loc_2d, positions_2d) if k == int(block_size) else (wide["loc"][:bs], wide["pos"][:bs])
++        w._append_target_hidden_to_draft_kv_by_loc(
++            target_hidden=path_hidden.reshape(-1, hidden.shape[-1]),
++            cache_loc=loc_2d.reshape(-1),
++            cache_loc_2d=loc_2d,
++            positions=pos_2d.reshape(-1),
++            commit_lens=commit_lens,
++        )
+     logits_output.hidden_states = None
+     next_draft_input = w._make_next_draft_input_decode(bonus_tokens=bonus, new_seq_lens=new_seq_lens)
+     return GenerationBatchResult(
+@@ -309,3 +328,41 @@
+         routed_experts_output=target_out.routed_experts_output,
+         indexer_topk_output=target_out.indexer_topk_output,
+     )
++
++
++import triton
++import triton.language as tl
++
++DRAFT_BLOCK = int(os.environ.get("ARBORA_D2_DRAFT_BLOCK", "0") or 0)
++
++
++def _paths(block_size):
++    if not DRAFT_BLOCK:
++        return int(block_size) - 1
++    from sglang.srt.runtime_context import get_spec
++
++    return int(get_spec().speculative_num_draft_tokens) - 1
++
++
++@triton.jit
++def _verify_slots_kernel(rt_ptr, stride, rpi_ptr, pre_ptr, loc_out, pos_out, N: tl.constexpr, NP: tl.constexpr):
++    b = tl.program_id(0)
++    i = tl.arange(0, NP)
++    m = i < N
++    r = tl.load(rpi_ptr + b).to(tl.int64)
++    pre = tl.load(pre_ptr + b).to(tl.int64)
++    loc = tl.load(rt_ptr + r * stride + pre + i, mask=m, other=0)
++    tl.store(loc_out + b * N + i, loc.to(tl.int64), mask=m)
++    tl.store(pos_out + b * N + i, pre + i, mask=m)
++
++
++def _wide_verify(w, batch, bs, n, prefix_lens, device):
++    b = getattr(w, "_d2t_wide", None)
++    if b is None or b["cap"] < bs:
++        cap = max(bs, 8, 2 * (b["cap"] if b else 0))
++        e = lambda *shape: torch.empty(shape, dtype=torch.int64, device=device)
++        b = w._d2t_wide = {"cap": cap, "tok": e(cap, n), "loc": e(cap, n), "pos": e(cap, n)}
++    rt = w.model_runner.req_to_token_pool.req_to_token
++    _verify_slots_kernel[(bs,)](rt, rt.stride(0), batch.req_pool_indices, prefix_lens, b["loc"], b["pos"],
++                                N=n, NP=triton.next_power_of_2(n), num_warps=1)
++    return b
+--- a/sglang/srt/speculative/dflash2_tree_build.py
++++ b/sglang/srt/speculative/dflash2_tree_build.py
+@@ -22,7 +22,7 @@
+         beam_s.append(s)
+         beam_c.append(flat % k)
+         beam_par.append(flat // k)
+-    w = beam_s[0].shape[1]
++    w = max(x.shape[1] for x in beam_s)
+     all_s = torch.stack([torch.nn.functional.pad(x, (0, w - x.shape[1]), value=float("-inf")) for x in beam_s], 1)
+     flat_s = all_s.reshape(b, -1)
+     depth_pen = torch.arange(gamma, device=flat_s.device, dtype=flat_s.dtype).repeat_interleave(w) * 1e-5
+--- a/sglang/srt/speculative/dflash2_tree_build_kernel.py
++++ b/sglang/srt/speculative/dflash2_tree_build_kernel.py
+@@ -111,7 +111,7 @@
+ 
+ def build_tree_arrays(cand, buf, sc=None, lp=None):
+     bs, g, k = int(cand.shape[0]), int(cand.shape[1]), int(cand.shape[2])
+-    m = g
++    m = int(buf["tokens"].shape[1])
+     sel = sc is not None
+     src_sc = sc.contiguous() if sel else cand
+     src_lp = lp.contiguous() if not sel else cand
+--- a/sglang/srt/speculative/dflash_info_v2.py
++++ b/sglang/srt/speculative/dflash_info_v2.py
+@@ -14,6 +14,8 @@
+ from sglang.srt.speculative.spec_info import SpecInput, SpecInputType
+ from sglang.srt.utils.common import is_pin_memory_available
+ 
++_ARBORA_DRAFT_BLOCK = int(__import__("os").environ.get("ARBORA_D2_DRAFT_BLOCK", "0") or 0)
++
+ _OVERLAP_PLAN_STREAMS: dict[str, torch.cuda.Stream] = {}
+ 
+ 
+@@ -144,7 +146,7 @@
+             raise ValueError(
+                 f"DFLASH invalid speculative_num_draft_tokens={block_size}."
+             )
+-        reserve = 2 * block_size
++        reserve = 2 * max(block_size, _ARBORA_DRAFT_BLOCK)
+         page_size = batch.token_to_kv_pool_allocator.page_size
+ 
+         cur_kv_lens, nxt_kv_lens, num_needed_tokens = page_aligned_decode_alloc_lens(
+--- a/sglang/srt/speculative/dflash_worker_v2.py
++++ b/sglang/srt/speculative/dflash_worker_v2.py
+@@ -277,6 +277,9 @@
+         self.q_out[:bs].copy_(q_rows)
+ 
+ 
++_ARBORA_DRAFT_BLOCK = int(__import__("os").environ.get("ARBORA_D2_DRAFT_BLOCK", "0") or 0)
++
++
+ class DFlashWorkerV2(BaseSpecWorker):
+     """DFLASH speculative decoding worker (spec-v2).
+ 
+@@ -332,7 +335,7 @@
+             # Should not happen (ServerArgs should have inferred it), but keep a fallback.
+             self.block_size = int(draft_config.resolve_block_size(default=16))
+         else:
+-            self.block_size = int(get_spec().speculative_num_draft_tokens)
++            self.block_size = _ARBORA_DRAFT_BLOCK or int(get_spec().speculative_num_draft_tokens)
+             model_block_size = draft_config.block_size
+             if model_block_size is None:
+                 model_block_size = getattr(self.draft_model, "block_size", None)
+@@ -346,6 +349,20 @@
+                 )
+         self.draft_model.set_block_size(self.block_size)
+         self.speculative_num_draft_tokens = int(self.block_size)
++        self.tree_nodes = int(get_spec().speculative_num_draft_tokens or self.block_size)
++        if self.tree_nodes != self.block_size:
++            import os as _os
++            import sys as _sys
++
++            if _os.environ.get("ARBORA_D2_TREE", "0") != "1":
++                raise RuntimeError("ARBORA_D2_DRAFT_BLOCK differs from --speculative-num-draft-tokens: needs ARBORA_D2_TREE=1")
++            if getattr(_sys.modules.get("sglang.srt.models.dflash2_multi_drafter"), "ON", False) and (
++                _os.environ.get("ARBORA_D2M_TREEN", "0") != "1"
++            ):
++                raise RuntimeError("ARBORA_D2_DRAFT_BLOCK differs from --speculative-num-draft-tokens: one drafter only "
++                                   "(ARBORA_D2_DRAFTERS is not supported yet)")
++            if self.use_compact_draft_cache:
++                raise RuntimeError("ARBORA_D2_DRAFT_BLOCK differs from --speculative-num-draft-tokens: no draft window")
+ 
+         self._mask_token = draft_config.mask_token
+         self._mask_token_id_override = draft_config.mask_token_id
+--- a/sglang/srt/speculative/spec_info.py
++++ b/sglang/srt/speculative/spec_info.py
+@@ -29,6 +29,9 @@
+     from sglang.srt.speculative.ragged_verify import RaggedVerifyLayout
+ 
+ 
++_ARBORA_DRAFT_BLOCK = int(__import__("os").environ.get("ARBORA_D2_DRAFT_BLOCK", "0") or 0)
++
++
+ class SpeculativeAlgorithm(Enum):
+     """Builtin speculative decoding algorithms. Plugin-registered ones are
+     ``CustomSpecAlgo`` instances; ``from_string`` returns either type, and
+@@ -272,6 +275,8 @@
+         # Here, we expose this interface to allow the other use cases.
+         if self.is_dspark() and is_draft_worker:
+             return num_draft_tokens - 1
++        if _ARBORA_DRAFT_BLOCK and is_draft_worker and self.is_dflash():
++            return _ARBORA_DRAFT_BLOCK
+         return num_draft_tokens
+ 
+     def get_num_tokens_per_bs_for_target_verify(
