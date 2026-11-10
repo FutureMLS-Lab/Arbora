@@ -80,8 +80,8 @@ sampling.
 <br><sub><i>SGLang, thinking mode enabled. Prompts: 500 held-out evaluation prompts.</i></sub>
 </p>
 
-At T = 0, Arbora runs 3.3× as fast as the target decoding alone on Qwen3-8B and 3.7× on Qwen3.8-27B (the target alone:
-155.3 and 87.5 tok/s); DFlash2 runs 2.7× and 3.1× as fast.
+With greedy decoding, Arbora runs 3.3×, 3.7×, 2.5× and 2.2× as fast as the target decoding alone on Qwen3-8B,
+Qwen3.8-27B, GLM-5.3-Flash and MiniMax-M3.1-Flash (DFlash2: 2.7×, 3.1×, 2.0× and 1.7×).
 
 ### Public benchmarks
 
