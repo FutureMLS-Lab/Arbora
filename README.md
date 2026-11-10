@@ -85,35 +85,15 @@ At T = 0, Arbora runs 3.3× as fast as the target decoding alone on Qwen3-8B and
 
 ### Public benchmarks
 
-On public code and chat benchmarks, Arbora raises throughput over DFlash2 by **18.6–28.6%** on Qwen3-8B and
-**21.5–27.7%** on Qwen3.8-27B, with the largest gains on MT-Bench; on GSM8K and MATH-500 the gains are 14.9–17.9%
-(Appendix D.1 of the paper).
+On public code, chat and math benchmarks, Arbora is the fastest method on every benchmark, with its largest gains on
+MT-Bench ([as a table](docs/public-benchmarks.md)).
 
-<div align="center">
-
-<table>
-<thead>
-<tr><th rowspan="2" align="left">Benchmark</th><th colspan="2">DFlash2</th><th colspan="2">DFlash2<br>+ DDTree</th><th colspan="2">Arbora</th></tr>
-<tr><th align="right">AL</th><th align="right">tok/s</th><th align="right">AL</th><th align="right">tok/s</th><th align="right">AL</th><th align="right">tok/s</th></tr>
-</thead>
-<tbody>
-<tr><td colspan="7"><b>Qwen3-8B</b></td></tr>
-<tr><td valign="top">HumanEval</td><td align="right" valign="top">5.21<br><sub>&nbsp;</sub></td><td align="right" valign="top">513.7<br><sub>&nbsp;</sub></td><td align="right" valign="top">5.75<br><sub>+10.4%</sub></td><td align="right" valign="top">558.5<br><sub>+8.7%</sub></td><td align="right" valign="top"><b>6.51</b><br><sub>+24.9%</sub></td><td align="right" valign="top"><b>612.7</b><br><sub>+19.3%</sub></td></tr>
-<tr><td valign="top">MBPP</td><td align="right" valign="top">5.17<br><sub>&nbsp;</sub></td><td align="right" valign="top">511.3<br><sub>&nbsp;</sub></td><td align="right" valign="top">5.67<br><sub>+9.7%</sub></td><td align="right" valign="top">564.2<br><sub>+10.4%</sub></td><td align="right" valign="top"><b>6.45</b><br><sub>+24.7%</sub></td><td align="right" valign="top"><b>606.2</b><br><sub>+18.6%</sub></td></tr>
-<tr><td valign="top">MT-Bench turn 1</td><td align="right" valign="top">3.93<br><sub>&nbsp;</sub></td><td align="right" valign="top">383.7<br><sub>&nbsp;</sub></td><td align="right" valign="top">4.63<br><sub>+17.8%</sub></td><td align="right" valign="top">454.9<br><sub>+18.6%</sub></td><td align="right" valign="top"><b>5.19</b><br><sub>+32.1%</sub></td><td align="right" valign="top"><b>493.4</b><br><sub>+28.6%</sub></td></tr>
-<tr><td valign="top">MT-Bench turn 2</td><td align="right" valign="top">3.89<br><sub>&nbsp;</sub></td><td align="right" valign="top">363.4<br><sub>&nbsp;</sub></td><td align="right" valign="top">4.59<br><sub>+18.1%</sub></td><td align="right" valign="top">432.5<br><sub>+19.0%</sub></td><td align="right" valign="top"><b>5.12</b><br><sub>+31.7%</sub></td><td align="right" valign="top"><b>467.4</b><br><sub>+28.6%</sub></td></tr>
-<tr><td colspan="7"><b>Qwen3.8-27B</b></td></tr>
-<tr><td valign="top">HumanEval</td><td align="right" valign="top">5.07<br><sub>&nbsp;</sub></td><td align="right" valign="top">300.6<br><sub>&nbsp;</sub></td><td align="right" valign="top">5.50<br><sub>+8.5%</sub></td><td align="right" valign="top">328.1<br><sub>+9.2%</sub></td><td align="right" valign="top"><b>6.39</b><br><sub>+26.1%</sub></td><td align="right" valign="top"><b>372.0</b><br><sub>+23.8%</sub></td></tr>
-<tr><td valign="top">MBPP</td><td align="right" valign="top">5.66<br><sub>&nbsp;</sub></td><td align="right" valign="top">333.0<br><sub>&nbsp;</sub></td><td align="right" valign="top">6.16<br><sub>+8.9%</sub></td><td align="right" valign="top">365.2<br><sub>+9.6%</sub></td><td align="right" valign="top"><b>7.02</b><br><sub>+24.1%</sub></td><td align="right" valign="top"><b>404.6</b><br><sub>+21.5%</sub></td></tr>
-<tr><td valign="top">MT-Bench turn 1</td><td align="right" valign="top">4.04<br><sub>&nbsp;</sub></td><td align="right" valign="top">240.2<br><sub>&nbsp;</sub></td><td align="right" valign="top">4.60<br><sub>+14.0%</sub></td><td align="right" valign="top">275.3<br><sub>+14.6%</sub></td><td align="right" valign="top"><b>5.18</b><br><sub>+28.2%</sub></td><td align="right" valign="top"><b>301.9</b><br><sub>+25.7%</sub></td></tr>
-<tr><td valign="top">MT-Bench turn 2</td><td align="right" valign="top">3.72<br><sub>&nbsp;</sub></td><td align="right" valign="top">221.6<br><sub>&nbsp;</sub></td><td align="right" valign="top">4.34<br><sub>+16.8%</sub></td><td align="right" valign="top">260.4<br><sub>+17.5%</sub></td><td align="right" valign="top"><b>4.85</b><br><sub>+30.4%</sub></td><td align="right" valign="top"><b>282.9</b><br><sub>+27.7%</sub></td></tr>
-</tbody>
-</table>
-
-<sub>Greedy decoding, up to 512 output tokens, the fastest of three rounds; one request, H100, 16 draft tokens per step. Second line: gain over
-DFlash2. MT-Bench turn 2 uses the target's own turn-1 answer.</sub>
-
-</div>
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/table-dark.svg">
+  <img width="92%" alt="Public benchmarks, greedy decoding: Arbora's gain over DFlash2 in throughput and acceptance length, and the measured AL and tokens per second of DFlash2, DFlash2 + DDTree and Arbora on HumanEval, MBPP, MT-Bench turns 1 and 2, GSM8K and MATH-500, for Qwen3-8B and Qwen3.8-27B. The same numbers are in docs/public-benchmarks.md." src="docs/assets/table-light.svg">
+</picture>
+</p>
 
 <br>
 
