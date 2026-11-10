@@ -56,9 +56,8 @@ DFlash2 + DDTree's (11.2%) and its throughput gain nearly twice (11.8%).
 <sub>AL (acceptance length): tokens produced per decoding step. tok/s: output throughput. Second line: gain over
 DFlash2, from the unrounded measurements. Ten rounds per method: tok/s is the mean of the three fastest; AL is the mean
 of the same three at T = 0 and of all ten at T = 1.<br>
-Setting: one request at a time, H100 GPUs, SGLang, 16 draft tokens verified per step, thinking mode enabled, up to 128
-output tokens; all methods use the same drafter. Prompts: 500 held-out evaluation prompts (100 each of code, math,
-factual questions, creative writing and chat), which are not released; the public benchmarks below are.</sub>
+Setting: one request at a time, H100 GPUs, SGLang, 16 draft tokens verified per step, thinking mode enabled; all
+methods use the same drafter. Prompts: 500 held-out evaluation prompts.</sub>
 
 At T = 0, Arbora runs 3.3× as fast as the target decoding alone on Qwen3-8B and 3.7× on Qwen3.8-27B (the target alone:
 155.3 and 87.5 tok/s); DFlash2 runs 2.7× and 3.1× as fast. 
