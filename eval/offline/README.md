@@ -76,14 +76,14 @@ Verification is exact, so the outputs are the target's greedy outputs whatever d
 `summary.json` (`reproduction`) also confirms that the offline blocks equal the served ones on at least 97% of the
 steps; with a trace served by another chain this check is expected to fail, which does not affect the dumps.
 
-**Checkpoints (Qwen3-8B).** Exported drafter directories (`config.json`, `model.safetensors`). `ANON_HF/<name>` are
-placeholders for checkpoints to be released; every script takes local directories. The other checkpoints are trained with
+**Checkpoints (Qwen3-8B).** Exported drafter directories (`config.json`, `model.safetensors`). Our trained weights are on
+Hugging Face under `arbora-anon/<name>`; every script also takes local directories. The other checkpoints are trained with
 the configs named below; the commands are in `../../training/README.md`, "Other rows of Table 11".
 
 | Directory under `$CKPT` | Contents |
 |---|---|
-| `drafter` | the frozen drafter: the z-lab Qwen3-8B DFlash drafter (block 16) trained 5 more epochs on the target's responses, learning rate 1e-3, step 66,625 (`ANON_HF/arbora-qwen3-8b-drafter`) |
-| `experts-e8-s11000` | 8 Arbora experts of width 1/8 (1,536) per draft layer on the frozen drafter, no router, multiple-choice learning; 10,000 steps at constant learning rate 1e-3, then 1,000 steps of a 2,000-step cosine decay to 0 (step 11,000; `ANON_HF/arbora-qwen3-8b-experts`) |
+| `drafter` | the frozen drafter: the z-lab Qwen3-8B DFlash drafter (block 16) trained 5 more epochs on the target's responses, learning rate 1e-3, step 66,625 (`arbora-anon/arbora-qwen3-8b-drafter`) |
+| `experts-e8-s11000` | 8 Arbora experts of width 1/8 (1,536) per draft layer on the frozen drafter, no router, multiple-choice learning; 10,000 steps at constant learning rate 1e-3, then 1,000 steps of a 2,000-step cosine decay to 0 (step 11,000; `arbora-anon/arbora-qwen3-8b-experts`) |
 | `experts-e8-s2000` | the same run at step 2,000 (constant learning rate) |
 | `experts-e8-s2000-s43` | the same recipe with training seed 43 (same initial weights), step 2,000 |
 | `experts-e4-eighth-s2000` | 4 Arbora experts of width 1/8, same recipe, step 2,000 (`qwen3-8b-arbora-experts-e4-eighth.yaml`) |
@@ -91,7 +91,7 @@ the configs named below; the commands are in `../../training/README.md`, "Other 
 | `experts-e8-random-s2000` | the 8 Arbora experts' recipe, except that each block trains a randomly chosen expert instead of the best one, step 2,000 (`qwen3-8b-arbora-experts-random.yaml`) |
 | `drafter-more` | the frozen drafter trained 10,662 more steps, all parameters (`qwen3-8b-drafter-more-stage1.yaml`, then `qwen3-8b-drafter-more-stage2.yaml`) |
 | `wide12288-s8000` | one extra always-on MLP of width 12,288 per draft layer (as many parameters as the 8 experts) trained on the frozen drafter with the same data: 6,000 steps at 1e-3, then 2,000 steps of cosine decay to 0 (`qwen3-8b-wide-mlp.yaml`, `qwen3-8b-wide-mlp-decay.yaml`) |
-| `drafter-lr6e4`, `drafter-scratch`, `drafter-lr1e4-e2`, `drafter-cont` | the four other separately trained drafters of the ensemble row: 5 epochs at 6e-4 (`qwen3-8b-drafter-lr6e4.yaml`, `ANON_HF/arbora-qwen3-8b-drafter-lr6e-4`); 5 epochs at 1e-3 trained from scratch (`qwen3-8b-drafter-scratch.yaml`); the epoch-2 checkpoint of a run at 1e-4 (`qwen3-8b-drafter-lr1e4.yaml`); the frozen drafter trained one more epoch with the learning rate decayed to 0 (`qwen3-8b-drafter-cont.yaml`) |
+| `drafter-lr6e4`, `drafter-scratch`, `drafter-lr1e4-e2`, `drafter-cont` | the four other separately trained drafters of the ensemble row: 5 epochs at 6e-4 (`qwen3-8b-drafter-lr6e4.yaml`, `arbora-anon/arbora-qwen3-8b-drafter-lr6e-4`); 5 epochs at 1e-3 trained from scratch (`qwen3-8b-drafter-scratch.yaml`); the epoch-2 checkpoint of a run at 1e-4 (`qwen3-8b-drafter-lr1e4.yaml`); the frozen drafter trained one more epoch with the learning rate decayed to 0 (`qwen3-8b-drafter-cont.yaml`) |
 
 **Lattice dumps (Qwen3.8-27B).** Produced by `training/path_scorer/dump_lattice.sh` (SGLang, one request at a time,
 the evaluation prompt file, 128 output tokens, every output position of the target's greedy output used as an anchor; see
@@ -104,9 +104,9 @@ request comes from the prompt file (`$EVAL`). Dumps used (checkpoints under `$CK
 
 | Variable | Drafter and path scorer | Options |
 |---|---|---|
-| `$L_ORIG` | Qwen3.8-27B drafter (z-lab DFlash2 drafter trained 3 more epochs on the target's responses, `ANON_HF/arbora-qwen3.8-27b-drafter`) with its own path selector, the one the DFlash2 row uses | marginal fields |
-| `$L_ARB` | the same drafter with the trained path scorer (18,400 steps, `ANON_HF/arbora-qwen3.8-27b-path-scorer`) | none |
-| `$L_EXP` | the same drafter with 8 Arbora experts of width 1/8 (2,176) per layer, step 5,000, and the trained path scorer (`ANON_HF/arbora-qwen3.8-27b-experts`) | one pass per Arbora expert (`single`) |
+| `$L_ORIG` | Qwen3.8-27B drafter (z-lab DFlash2 drafter trained 3 more epochs on the target's responses, `arbora-anon/arbora-qwen3.8-27b-drafter`) with its own path selector, the one the DFlash2 row uses | marginal fields |
+| `$L_ARB` | the same drafter with the trained path scorer (18,400 steps, `arbora-anon/arbora-qwen3.8-27b-path-scorer`) | none |
+| `$L_EXP` | the same drafter with 8 Arbora experts of width 1/8 (2,176) per layer, step 5,000, and the trained path scorer (`arbora-anon/arbora-qwen3.8-27b-experts`) | one pass per Arbora expert (`single`) |
 
 ```bash
 P=training/path_scorer; PY=envs/sglang-main/bin/python

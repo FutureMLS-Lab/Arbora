@@ -48,25 +48,31 @@ in the paper.
 
 - Models. Targets and released drafters are loaded by their Hugging Face ids (table of ids and revisions in
   [`docs/models-and-data.md`](../../docs/models-and-data.md); to pin a revision, download it and pass the directory with `TARGET` and `RELEASED_DRAFTER`;
-  `DRAFT` replaces the draft of every row of a run). Our trained checkpoints are referred to as `ANON_HF/<name>`: these
-  are placeholders for checkpoints to be released, and every script takes local directories. Download or train them and
+  `DRAFT` replaces the draft of every row of a run). Our trained weights are on Hugging Face under `arbora-anon/<name>`;
+  every script also takes local directories. Download (or train) them and
   place them under `${ARBORA_MODELS:-models}/` with the local names listed at the top of `methods.sh`, or give any path
   with the `TARGET`, `DRAFT`, `PATH_SCORER` and `CHAIN_SELECTOR` variables:
 
-  | Placeholder | Local name under `ARBORA_MODELS` |
+  | Hugging Face repository | Local name under `ARBORA_MODELS` |
   |---|---|
-  | `ANON_HF/arbora-qwen3-8b-drafter` | `qwen3-8b-drafter` |
-  | `ANON_HF/arbora-qwen3-8b-selector-ce` (CE-trained path selector of the Qwen3-8B DFlash2 row) | `qwen3-8b-selector.safetensors` |
-  | `ANON_HF/arbora-qwen3-8b-path-scorer` (tree-loss path scorer, step 12,000) | `qwen3-8b-path-scorer.safetensors` |
-  | `ANON_HF/arbora-qwen3-8b-experts` | `qwen3-8b-experts` |
-  | `ANON_HF/arbora-qwen3.8-27b-drafter` | `qwen3.8-27b-drafter` (after `export_d2_for_sglang.py`, below) |
-  | `ANON_HF/arbora-qwen3.8-27b-experts` | `qwen3.8-27b-experts` (after `export_d2_for_sglang.py`) |
-  | `ANON_HF/arbora-qwen3.8-27b-path-scorer` | put into both by `build_scorer_export.py`: `qwen3.8-27b-drafter-path-scorer`, `qwen3.8-27b-experts-path-scorer` |
-  | `ANON_HF/arbora-minimax-m3.1-flash-experts` | `minimax-m3.1-flash-experts` (before the path scorer is put in) |
-  | `ANON_HF/arbora-minimax-m3.1-flash-path-scorer` | put into the released drafter and into the Arbora experts by `build_scorer_export.py`: `minimax-m3.1-flash-drafter-path-scorer`, `minimax-m3.1-flash-experts-path-scorer` |
-  | `ANON_HF/arbora-qwen3.6-35b-a3b-path-scorer` | put into the released drafter: `qwen3.6-35b-a3b-drafter-path-scorer` |
-  | `ANON_HF/arbora-muse-glimmer-30b-path-scorer` | put into the released drafter: `muse-glimmer-30b-drafter-path-scorer` |
-  | `ANON_HF/arbora-gemma-4-31b-it-path-scorer` | put into `gemma-4-31b-it-drafter` (below): `gemma-4-31b-it-drafter-path-scorer` |
+  | `arbora-anon/arbora-qwen3-8b-drafter` | `qwen3-8b-drafter` |
+  | `arbora-anon/arbora-qwen3-8b-selector-ce` (CE-trained path selector of the Qwen3-8B DFlash2 row) | `qwen3-8b-selector.safetensors` |
+  | `arbora-anon/arbora-qwen3-8b-path-scorer` (tree-loss path scorer, step 12,000) | `qwen3-8b-path-scorer.safetensors` |
+  | `arbora-anon/arbora-qwen3-8b-experts` | `qwen3-8b-experts` |
+  | `arbora-anon/arbora-qwen3.8-27b-drafter` | `qwen3.8-27b-drafter` (after `export_d2_for_sglang.py`, below) |
+  | `arbora-anon/arbora-qwen3.8-27b-experts` | `qwen3.8-27b-experts` (after `export_d2_for_sglang.py`) |
+  | `arbora-anon/arbora-qwen3.8-27b-path-scorer` | put into both by `build_scorer_export.py`: `qwen3.8-27b-drafter-path-scorer`, `qwen3.8-27b-experts-path-scorer` |
+  | `arbora-anon/arbora-minimax-m3.1-flash-experts` | `minimax-m3.1-flash-experts` (before the path scorer is put in) |
+  | `arbora-anon/arbora-minimax-m3.1-flash-path-scorer` | put into the released drafter and into the Arbora experts by `build_scorer_export.py`: `minimax-m3.1-flash-drafter-path-scorer`, `minimax-m3.1-flash-experts-path-scorer` |
+  | `arbora-anon/arbora-qwen3.6-35b-a3b-path-scorer` | put into the released drafter: `qwen3.6-35b-a3b-drafter-path-scorer` |
+  | `arbora-anon/arbora-muse-glimmer-30b-path-scorer` | put into the released drafter: `muse-glimmer-30b-drafter-path-scorer` |
+  | `arbora-anon/arbora-gemma-4-31b-it-path-scorer` | put into `gemma-4-31b-it-drafter` (below): `gemma-4-31b-it-drafter-path-scorer` |
+
+  A single-file repository is downloaded with `hf download arbora-anon/<repo> <file name> --local-dir $ARBORA_MODELS`
+  (the file name is the local name above); a directory with `hf download arbora-anon/<repo> --local-dir
+  $ARBORA_MODELS/<local name>`. The two MiniMax-M3.1-Flash repositories are under the MiniMax Community License, for
+  non-commercial use only. GLM-5.3-Flash's path scorer and Arbora experts are not released (its drafter's license does not
+  allow distributing derived weights); train them with `training/`.
 
 - Evaluation data: the evaluation prompt file (`$EVAL`; format in [`../../data/README.md`](../../data/README.md)) and
   the public sets built by `data/public/`, as JSONL files. Rows carry `id`, `domain` (label for per-domain
@@ -87,7 +93,7 @@ in the paper.
   toolkit on the host ([`docs/setup.md`](../../docs/setup.md), "Setup").
 
 Our Qwen3.8-27B checkpoints are in the speculators layout; convert them and add the path scorer (the scorer file is
-the `model.safetensors` of `ANON_HF/arbora-qwen3.8-27b-path-scorer`):
+the `model.safetensors` of `arbora-anon/arbora-qwen3.8-27b-path-scorer`):
 
 ```bash
 M=${ARBORA_MODELS:-models}; P=training/path_scorer; PY=envs/sglang-main/bin/python
@@ -116,7 +122,7 @@ MiniMax-M3.1-Flash and the three more targets of Appendix D.2 (More Targets: Qwe
 Gemma-4-31B-it): the path scorer goes into a local copy of the released drafter (Gemma-4-31B-it: into the converted
 `gemma-4-31b-it-drafter` above) and, on MiniMax-M3.1-Flash, into the Arbora experts, which go to
 `$M/minimax-m3.1-flash-experts` first. Each scorer file is the `.safetensors` file of its
-`ANON_HF/arbora-<target>-path-scorer`. When you train them yourself, the commands of
+`arbora-anon/arbora-<target>-path-scorer`. When you train them yourself, the commands of
 [`../../training/path_scorer/README.md`](../../training/path_scorer/README.md) (section "Targets with a released DFlash2
 drafter") and [`../../training/README.md`](../../training/README.md) write these directories directly.
 
@@ -571,9 +577,9 @@ On the public sets, Qwen3.8-27B runs the measured pass directly after the 10 war
 ### Table 22 (Appendix E.1, An Arbora Expert for a New Domain)
 
 Serving AL with up to 512 tokens and thinking off, Qwen3-8B, the drafter's most probable token per position as one chain.
-The three drafters: the general drafter, trained at learning rate 6e-4 (`ANON_HF/arbora-qwen3-8b-drafter-lr6e-4`); the
+The three drafters: the general drafter, trained at learning rate 6e-4 (`arbora-anon/arbora-qwen3-8b-drafter-lr6e-4`); the
 whole drafter retrained on SWE data; and the general drafter with the SWE expert merged in
-(`ANON_HF/arbora-qwen3-8b-swe-expert`). [`../../training/README.md`](../../training/README.md) (section "SWE expert")
+(`arbora-anon/arbora-qwen3-8b-swe-expert`). [`../../training/README.md`](../../training/README.md) (section "SWE expert")
 trains all three; the SWE-500 file comes from [`../../data/swe/README.md`](../../data/swe/README.md).
 
 ```bash

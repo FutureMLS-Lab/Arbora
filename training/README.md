@@ -56,13 +56,13 @@ existing checkout (`all` skips it), so remove the directory to rebuild it.
 
 Models: `Qwen/Qwen3-8B`, `Qwen/Qwen3.8-27B`, `zai-org/GLM-5.3-Flash`, `MiniMaxAI/MiniMax-M3.1-Flash`, and the released
 drafters `z-lab/Qwen3-8B-DFlash-b16`, `z-lab/Qwen3.8-27B-DFlash2`, `incoai/GLM-5.3-Flash-DFlash2`,
-`incoai/MiniMax-M3.1-Flash-DFlash2`, each downloaded to a local directory. Our trained checkpoints are referred to as
-`ANON_HF/<name>`: these are placeholders for checkpoints to be released, and every script takes local directories.
-The runs below produce `ANON_HF/arbora-qwen3-8b-drafter`, `ANON_HF/arbora-qwen3-8b-experts`,
-`ANON_HF/arbora-qwen3-8b-swe-expert`, `ANON_HF/arbora-qwen3.8-27b-drafter`, `ANON_HF/arbora-qwen3.8-27b-experts` and
-`ANON_HF/arbora-minimax-m3.1-flash-experts`; the path scorers (`ANON_HF/arbora-qwen3-8b-path-scorer`,
-`ANON_HF/arbora-qwen3-8b-selector-ce`, `ANON_HF/arbora-qwen3.8-27b-path-scorer`,
-`ANON_HF/arbora-minimax-m3.1-flash-path-scorer` and those of the three more targets of Appendix D.2) come from
+`incoai/MiniMax-M3.1-Flash-DFlash2`, each downloaded to a local directory. Our trained weights are on Hugging Face
+under `arbora-anon/<name>`; every script also takes local directories.
+The runs below produce `arbora-anon/arbora-qwen3-8b-drafter`, `arbora-anon/arbora-qwen3-8b-experts`,
+`arbora-anon/arbora-qwen3-8b-swe-expert`, `arbora-anon/arbora-qwen3.8-27b-drafter`, `arbora-anon/arbora-qwen3.8-27b-experts` and
+`arbora-anon/arbora-minimax-m3.1-flash-experts`; the path scorers (`arbora-anon/arbora-qwen3-8b-path-scorer`,
+`arbora-anon/arbora-qwen3-8b-selector-ce`, `arbora-anon/arbora-qwen3.8-27b-path-scorer`,
+`arbora-anon/arbora-minimax-m3.1-flash-path-scorer` and those of the three more targets of Appendix D.2) come from
 [`path_scorer/`](path_scorer/README.md). No weights derived
 from the GLM-5.3-Flash drafter are released (its license is CC BY-NC-ND 4.0): download the released drafter and train the
 path scorer and the Arbora experts with the scripts here. Training data are built from a user-supplied prompt file
@@ -98,7 +98,7 @@ WARMSTART=<z-lab Qwen3-8B-DFlash-b16 dir> \
 ```
 
 5 epochs (66,625 steps, 60 sequences per step, up to 512 anchor blocks of 16 tokens per sequence, sequences up to
-3,072 tokens), LR 1e-3 with 0.5% warm-up and cosine to 0. Result (`ANON_HF/arbora-qwen3-8b-drafter`): `runs/qwen3-8b-drafter/checkpoints/iter_0066625/hf`.
+3,072 tokens), LR 1e-3 with 0.5% warm-up and cosine to 0. Result (`arbora-anon/arbora-qwen3-8b-drafter`): `runs/qwen3-8b-drafter/checkpoints/iter_0066625/hf`.
 About 630 GPU-hours.
 
 The step counts of the Qwen3-8B drafter configs (13,325 steps per epoch, 66,625 for 5 epochs) and their per-epoch
@@ -130,7 +130,7 @@ WARMSTART=runs/qwen3-8b-experts/checkpoints/iter_0010000/hf \
   decay-weighted cross-entropy (objective `wta_experts`). LR 1e-3, 200 warm-up steps, then constant;
   checkpoints every 2,000 steps (all kept, about 50 GB each). The paper stops after step 10,000, then decays the LR to 0
   over 2,000 steps (cosine, no warm-up) from that checkpoint, keeping model, optimizer, RNG and data position. Result used
-  in the paper (`ANON_HF/arbora-qwen3-8b-experts`): `runs/qwen3-8b-experts-decay/checkpoints/iter_0011000/hf`.
+  in the paper (`arbora-anon/arbora-qwen3-8b-experts`): `runs/qwen3-8b-experts-decay/checkpoints/iter_0011000/hf`.
 - About 255 GPU-hours to step 11,000.
 
 ### SWE expert (Table 22, Appendix E.1, An Arbora Expert for a New Domain)
@@ -159,7 +159,7 @@ envs/aurora/bin/python training/scripts/swe/merge_swe_expert.py \
 ```
 
 The SWE runs train 2 epochs (2,760 steps) with 99 warm-up steps and cosine to 0 at LR 6e-4, on SWE rows only, with
-the loss on the last assistant turn. The merged drafter (MLP width 15,360; `ANON_HF/arbora-qwen3-8b-swe-expert`) serves SWE requests; the other requests
+the loss on the last assistant turn. The merged drafter (MLP width 15,360; `arbora-anon/arbora-qwen3-8b-swe-expert`) serves SWE requests; the other requests
 run the unchanged LR-6e-4 drafter, so the code and other columns of row 3 equal row 1.
 
 ### Other rows of Table 11 (Appendix C.3, Arbora Experts)
@@ -273,7 +273,7 @@ INIT=inputs/qwen3.8-27b-zlab-b16 training/scripts/train_speculators.sh qwen3.8-2
 ```
 
 A 4-epoch schedule at LR 1e-4 (0.5% warm-up, cosine), one checkpoint per epoch. The paper uses the epoch-3
-checkpoint `runs/qwen3.8-27b-drafter/checkpoints/2` (three more epochs; `ANON_HF/arbora-qwen3.8-27b-drafter`). About 520 GPU-hours to epoch 3.
+checkpoint `runs/qwen3.8-27b-drafter/checkpoints/2` (three more epochs; `arbora-anon/arbora-qwen3.8-27b-drafter`). About 520 GPU-hours to epoch 3.
 
 Appendix C.3 compares the Arbora experts with this drafter trained for 47,800 more steps, all parameters, from the
 epoch-3 checkpoint: 36,800 steps at LR 1e-4, then 11,000 steps at LR 3e-5, each a cosine schedule to 0 with 0.5%
@@ -295,7 +295,7 @@ envs/speculators/bin/python training/scripts/build_expert_init.py \
   --src runs/qwen3.8-27b-drafter/checkpoints/2 --dst inputs/qwen3.8-27b-experts-init --width 2176 --experts 8
 # constant-LR stage; the paper uses its step-4,000 checkpoint
 INIT=inputs/qwen3.8-27b-experts-init training/scripts/train_speculators.sh qwen3.8-27b experts runs/qwen3.8-27b-experts
-# decay stage: checkpoints/step1000 (global step 5,000) is the paper checkpoint (`ANON_HF/arbora-qwen3.8-27b-experts`)
+# decay stage: checkpoints/step1000 (global step 5,000) is the paper checkpoint (`arbora-anon/arbora-qwen3.8-27b-experts`)
 INIT=runs/qwen3.8-27b-experts/checkpoints/step4000 \
   training/scripts/train_speculators.sh qwen3.8-27b experts-decay runs/qwen3.8-27b-experts-decay
 ```
@@ -334,8 +334,8 @@ INIT=runs/minimax/inputs/init training/scripts/train_speculators.sh minimax-m3.1
 INIT=runs/minimax/experts/checkpoints/0 \
   training/scripts/train_speculators.sh minimax-m3.1-flash experts-decay runs/minimax/experts-decay
 
-# serving layout (`ANON_HF/arbora-minimax-m3.1-flash-experts`), then the same with the path scorer of
-# path_scorer/README.md (`ANON_HF/arbora-minimax-m3.1-flash-path-scorer`): the directory that the rows
+# serving layout (`arbora-anon/arbora-minimax-m3.1-flash-experts`), then the same with the path scorer of
+# path_scorer/README.md (`arbora-anon/arbora-minimax-m3.1-flash-path-scorer`): the directory that the rows
 # Arbora w/o path scorer and Arbora read
 M=${ARBORA_MODELS:-models}
 envs/speculators/bin/python training/path_scorer/export_d2_for_sglang.py \

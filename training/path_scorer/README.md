@@ -51,15 +51,15 @@ are created by `setup.sh`.
 - Trained path scorers: safetensors with `candidate_selector.{predecessor_codebook, successor_codebook,
   hidden_projection.weight}` (bf16).
 
-Our trained checkpoints are referred to as `ANON_HF/<name>`: these are placeholders for checkpoints to be released,
-and every script takes local directories. Used here: `ANON_HF/arbora-qwen3-8b-drafter` (Qwen3-8B drafter, Aurora HF
-export), `ANON_HF/arbora-qwen3.8-27b-drafter` (Qwen3.8-27B drafter, speculators layout),
-`ANON_HF/arbora-qwen3.8-27b-experts`, and the trained scorers `ANON_HF/arbora-qwen3-8b-path-scorer` (tree loss,
-step 12,000), `ANON_HF/arbora-qwen3-8b-selector-ce` (CE-trained selector of the Qwen3-8B DFlash2 row) and
-`ANON_HF/arbora-qwen3.8-27b-path-scorer`; for MiniMax-M3.1-Flash `ANON_HF/arbora-minimax-m3.1-flash-path-scorer` (the three
-`candidate_selector` tensors, as `train_dump.py` writes them) and `ANON_HF/arbora-minimax-m3.1-flash-experts` (its Arbora
-experts in the SGLang layout); for the three more targets of Appendix D.2 `ANON_HF/arbora-qwen3.6-35b-a3b-path-scorer`,
-`ANON_HF/arbora-muse-glimmer-30b-path-scorer` and `ANON_HF/arbora-gemma-4-31b-it-path-scorer`. The GLM-5.3-Flash path
+Our trained weights are on Hugging Face under `arbora-anon/<name>`; every script also takes local
+directories. Used here: `arbora-anon/arbora-qwen3-8b-drafter` (Qwen3-8B drafter, Aurora HF
+export), `arbora-anon/arbora-qwen3.8-27b-drafter` (Qwen3.8-27B drafter, speculators layout),
+`arbora-anon/arbora-qwen3.8-27b-experts`, and the trained scorers `arbora-anon/arbora-qwen3-8b-path-scorer` (tree loss,
+step 12,000), `arbora-anon/arbora-qwen3-8b-selector-ce` (CE-trained selector of the Qwen3-8B DFlash2 row) and
+`arbora-anon/arbora-qwen3.8-27b-path-scorer`; for MiniMax-M3.1-Flash `arbora-anon/arbora-minimax-m3.1-flash-path-scorer` (the three
+`candidate_selector` tensors, as `train_dump.py` writes them) and `arbora-anon/arbora-minimax-m3.1-flash-experts` (its Arbora
+experts in the SGLang layout); for the three more targets of Appendix D.2 `arbora-anon/arbora-qwen3.6-35b-a3b-path-scorer`,
+`arbora-anon/arbora-muse-glimmer-30b-path-scorer` and `arbora-anon/arbora-gemma-4-31b-it-path-scorer`. The GLM-5.3-Flash path
 scorer is not released (see below). Prompt files are supplied by
 the user in the format of [`../../data/README.md`](../../data/README.md).
 
@@ -239,7 +239,7 @@ $PY $P/build_scorer_export.py <MiniMax-M3.1-Flash-DFlash2 dir> runs/minimax/scor
 
 The Arbora experts of MiniMax-M3.1-Flash and GLM-5.3-Flash take the same path scorer
 ([`../README.md`](../README.md): `$M/minimax-m3.1-flash-experts-path-scorer`, `$M/glm-5.3-flash-experts-path-scorer`).
-`ANON_HF/arbora-minimax-m3.1-flash-path-scorer` is the paper's `lr3e-5.safetensors`: with it in place of
+`arbora-anon/arbora-minimax-m3.1-flash-path-scorer` is the paper's `lr3e-5.safetensors`: with it in place of
 `runs/minimax/scorer/lr3e-5.safetensors`, the last command alone builds the directory. The other targets, the same way
 (released drafters downloaded to local directories):
 

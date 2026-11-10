@@ -1,6 +1,6 @@
 # Models, weights and data
 
-The models the paper used, the placeholder names of our trained weights, and what data is released. Back to the [repository README](../README.md).
+The models the paper used, where our trained weights are, and what data is released. Back to the [repository README](../README.md).
 
 ## Models and weights
 
@@ -27,26 +27,27 @@ the revisions the paper used. To pin one, download it and pass the directory (`T
 | `google/gemma-4-31B-it` | `842da3794eaa0b77d5f08bae87a17459d91ff475` | Apache-2.0 |
 | `RedHatAI/gemma-4-31B-it-speculator.dflash2` | `b0cd01b4918aae6b6388272950c4f9851734674b` | Apache-2.0 |
 
-Our trained weights are referred to as `ANON_HF/<name>`. **These are placeholders**: the paper is under anonymous review, and
-before the code becomes public they are replaced by the real locations. Every script takes local directories, so weights
-trained with `training/` can be used directly.
+Our trained weights are on Hugging Face under `arbora-anon/<name>`; every script also takes local directories.
 
-| Placeholder | Content |
+| Hugging Face repository | Content |
 |---|---|
-| `ANON_HF/arbora-qwen3-8b-drafter` | Qwen3-8B drafter |
-| `ANON_HF/arbora-qwen3-8b-selector-ce` | cross-entropy path selector of the Qwen3-8B DFlash2 row |
-| `ANON_HF/arbora-qwen3-8b-path-scorer` | Qwen3-8B path scorer |
-| `ANON_HF/arbora-qwen3-8b-experts` | Qwen3-8B Arbora experts |
-| `ANON_HF/arbora-qwen3-8b-drafter-lr6e-4` | Qwen3-8B drafter trained at learning rate 6e-4: the general drafter of Table 22 (Appendix E.1) and the base of the SWE expert |
-| `ANON_HF/arbora-qwen3-8b-swe-expert` | the Arbora expert for SWE requests, merged into `arbora-qwen3-8b-drafter-lr6e-4` |
-| `ANON_HF/arbora-qwen3.8-27b-drafter` | Qwen3.8-27B drafter |
-| `ANON_HF/arbora-qwen3.8-27b-path-scorer` | Qwen3.8-27B path scorer |
-| `ANON_HF/arbora-qwen3.8-27b-experts` | Qwen3.8-27B Arbora experts |
-| `ANON_HF/arbora-minimax-m3.1-flash-path-scorer` | MiniMax-M3.1-Flash path scorer (tree loss, learning rate 3e-5, step 1,000) |
-| `ANON_HF/arbora-minimax-m3.1-flash-experts` | MiniMax-M3.1-Flash Arbora experts (step 5,000) |
-| `ANON_HF/arbora-qwen3.6-35b-a3b-path-scorer` | Qwen3.6-35B-A3B path scorer (learning rate 3e-5, step 1,000) |
-| `ANON_HF/arbora-muse-glimmer-30b-path-scorer` | Muse-Glimmer-30B path scorer (learning rate 1e-5, step 1,100) |
-| `ANON_HF/arbora-gemma-4-31b-it-path-scorer` | Gemma-4-31B-it path scorer (learning rate 3e-5, step 900) |
+| `arbora-anon/arbora-qwen3-8b-drafter` | Qwen3-8B drafter |
+| `arbora-anon/arbora-qwen3-8b-selector-ce` | cross-entropy path selector of the Qwen3-8B DFlash2 row |
+| `arbora-anon/arbora-qwen3-8b-path-scorer` | Qwen3-8B path scorer |
+| `arbora-anon/arbora-qwen3-8b-experts` | Qwen3-8B Arbora experts |
+| `arbora-anon/arbora-qwen3-8b-drafter-lr6e-4` | Qwen3-8B drafter trained at learning rate 6e-4: the general drafter of Table 22 (Appendix E.1) and the base of the SWE expert |
+| `arbora-anon/arbora-qwen3-8b-swe-expert` | the Arbora expert for SWE requests, merged into `arbora-qwen3-8b-drafter-lr6e-4` |
+| `arbora-anon/arbora-qwen3.8-27b-drafter` | Qwen3.8-27B drafter |
+| `arbora-anon/arbora-qwen3.8-27b-path-scorer` | Qwen3.8-27B path scorer |
+| `arbora-anon/arbora-qwen3.8-27b-experts` | Qwen3.8-27B Arbora experts |
+| `arbora-anon/arbora-minimax-m3.1-flash-path-scorer` | MiniMax-M3.1-Flash path scorer (tree loss, learning rate 3e-5, step 1,000) |
+| `arbora-anon/arbora-minimax-m3.1-flash-experts` | MiniMax-M3.1-Flash Arbora experts (step 5,000) |
+| `arbora-anon/arbora-qwen3.6-35b-a3b-path-scorer` | Qwen3.6-35B-A3B path scorer (learning rate 3e-5, step 1,000) |
+| `arbora-anon/arbora-muse-glimmer-30b-path-scorer` | Muse-Glimmer-30B path scorer (learning rate 1e-5, step 1,100) |
+| `arbora-anon/arbora-gemma-4-31b-it-path-scorer` | Gemma-4-31B-it path scorer (learning rate 3e-5, step 900) |
+| `arbora-anon/arbora-qwen3-8b-online-expert` | the last version of online learning on Qwen3-8B: the added Arbora expert trained together with the path scorer (`new-expert-and-path-scorer/`) and trained alone (`new-expert/`) |
+
+The two MiniMax-M3.1-Flash repositories are under the MiniMax Community License, for non-commercial use only.
 
 GLM-5.3-Flash: the drafter's license (CC BY-NC-ND 4.0) does not allow distributing weights derived from it, so neither its path
 scorer nor its Arbora experts are released. The repository has the scripts: download the released drafter and train both

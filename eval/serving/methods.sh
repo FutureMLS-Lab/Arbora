@@ -36,25 +36,25 @@
 # (qwen3.8-27b-released, qwen3-8b-released) have target, dflash2, ddtree and arbora-no-experts. Models qwen3-8b-upstream
 # and qwen3.8-27b-upstream are the same targets on unpatched SGLang: target, dflash2 with the released drafter, and ngram.
 #
-# Checkpoints of this paper. ANON_HF/<name> are placeholders for checkpoints to be released; every script takes local
+# Checkpoints of this paper: arbora-anon/<name> on Hugging Face; every script also takes local
 # directories. Default local names under ARBORA_MODELS (override with TARGET, DRAFT, PATH_SCORER, CHAIN_SELECTOR):
-#   qwen3-8b-drafter                       ANON_HF/arbora-qwen3-8b-drafter (HF format)
-#   qwen3-8b-selector.safetensors          ANON_HF/arbora-qwen3-8b-selector-ce: CE-trained DFlash2 path selector for it,
+#   qwen3-8b-drafter                       arbora-anon/arbora-qwen3-8b-drafter (HF format)
+#   qwen3-8b-selector.safetensors          arbora-anon/arbora-qwen3-8b-selector-ce: CE-trained DFlash2 path selector for it,
 #                                          used by the DFlash2 chain
-#   qwen3-8b-path-scorer.safetensors       ANON_HF/arbora-qwen3-8b-path-scorer (tree loss, step 12,000)
-#   qwen3-8b-experts                       ANON_HF/arbora-qwen3-8b-experts (HF format)
-#   qwen3.8-27b-drafter                    ANON_HF/arbora-qwen3.8-27b-drafter converted to the SGLang layout
+#   qwen3-8b-path-scorer.safetensors       arbora-anon/arbora-qwen3-8b-path-scorer (tree loss, step 12,000)
+#   qwen3-8b-experts                       arbora-anon/arbora-qwen3-8b-experts (HF format)
+#   qwen3.8-27b-drafter                    arbora-anon/arbora-qwen3.8-27b-drafter converted to the SGLang layout
 #                                          (training/path_scorer/export_d2_for_sglang.py)
-#   qwen3.8-27b-drafter-path-scorer        the same with ANON_HF/arbora-qwen3.8-27b-path-scorer in place of the selector
+#   qwen3.8-27b-drafter-path-scorer        the same with arbora-anon/arbora-qwen3.8-27b-path-scorer in place of the selector
 #                                          (training/path_scorer/build_scorer_export.py)
-#   qwen3.8-27b-experts                    ANON_HF/arbora-qwen3.8-27b-experts converted to the SGLang layout
-#   qwen3.8-27b-experts-path-scorer        the same with ANON_HF/arbora-qwen3.8-27b-path-scorer
-#   minimax-m3.1-flash-drafter-path-scorer the released drafter with ANON_HF/arbora-minimax-m3.1-flash-path-scorer in place
+#   qwen3.8-27b-experts                    arbora-anon/arbora-qwen3.8-27b-experts converted to the SGLang layout
+#   qwen3.8-27b-experts-path-scorer        the same with arbora-anon/arbora-qwen3.8-27b-path-scorer
+#   minimax-m3.1-flash-drafter-path-scorer the released drafter with arbora-anon/arbora-minimax-m3.1-flash-path-scorer in place
 #                                          of its path selector (training/path_scorer/build_scorer_export.py)
-#   minimax-m3.1-flash-experts-path-scorer ANON_HF/arbora-minimax-m3.1-flash-experts with the same path scorer
-#   qwen3.6-35b-a3b-drafter-path-scorer    the released drafter with ANON_HF/arbora-qwen3.6-35b-a3b-path-scorer
-#   muse-glimmer-30b-drafter-path-scorer   the released drafter with ANON_HF/arbora-muse-glimmer-30b-path-scorer
-#   gemma-4-31b-it-drafter-path-scorer     gemma-4-31b-it-drafter with ANON_HF/arbora-gemma-4-31b-it-path-scorer
+#   minimax-m3.1-flash-experts-path-scorer arbora-anon/arbora-minimax-m3.1-flash-experts with the same path scorer
+#   qwen3.6-35b-a3b-drafter-path-scorer    the released drafter with arbora-anon/arbora-qwen3.6-35b-a3b-path-scorer
+#   muse-glimmer-30b-drafter-path-scorer   the released drafter with arbora-anon/arbora-muse-glimmer-30b-path-scorer
+#   gemma-4-31b-it-drafter-path-scorer     gemma-4-31b-it-drafter with arbora-anon/arbora-gemma-4-31b-it-path-scorer
 # No weights derived from the GLM-5.3-Flash drafter are distributed. Train them with training/README.md and export to:
 #   glm-5.3-flash-drafter-path-scorer      the released drafter with your trained path scorer
 #   glm-5.3-flash-experts-path-scorer      your Arbora experts on the released drafter, with the same path scorer

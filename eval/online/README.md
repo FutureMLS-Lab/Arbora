@@ -3,7 +3,9 @@
 Serving side of the paper's Section 4.5 and Appendix E.2 (Learning a New Domain Online): Table 23 (the stream), Table 24
 (held-out sets) and Figure 6, on Qwen3-8B. The trainer and the group launcher are in
 [`../../training/online/`](../../training/online/); the request stream and the held-out sets are built in
-[`../../data/online/`](../../data/online/README.md). The server runs on the stack `qwen3-8b-online`.
+[`../../data/online/`](../../data/online/README.md). The server runs on the stack `qwen3-8b-online`. To see the last
+version of the paper's online learning directly, load the files of `arbora-anon/arbora-qwen3-8b-online-expert` on top of
+the drafter and the Arbora experts on the `qwen3-8b-online` stack.
 
 Each online group serves on one GPU and trains on two; after every request the driver records the prompt and answer tokens,
 the trainer trains on them asynchronously and writes new weights that the server loads in place every 120 s, without a

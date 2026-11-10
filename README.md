@@ -7,6 +7,7 @@ Unleashing the Parallelism of Block Diffusion Drafters in Speculative Decoding
 
 <p align="center">
   <a href="https://huggingface.co/datasets/arbora-anon/arbora-public-benchmarks"><img src="https://img.shields.io/badge/Data-public_benchmarks-FFB000.svg" alt="Public benchmarks on Hugging Face"></a>
+  <a href="docs/models-and-data.md"><img src="https://img.shields.io/badge/Weights-Hugging_Face-8170AE.svg" alt="Trained weights"></a>
   <a href="#citation"><img src="https://img.shields.io/badge/Cite-BibTeX-2A78D6.svg" alt="BibTeX"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-green.svg" alt="License"></a>
 </p>
@@ -46,26 +47,11 @@ Among the compared methods, Arbora has the highest AL and throughput on every ta
 sampling its mean gains over DFlash2 are **29.2%** and **24.2%**. With greedy decoding its AL gain is more than twice
 DFlash2 + DDTree's (11.2%) and its throughput gain nearly twice (11.8%).
 
-<table>
-<thead>
-<tr><th rowspan="2" align="left">Target</th><th colspan="2">DFlash2</th><th colspan="2">DFlash2<br>+ DDTree</th><th colspan="2">Arbora</th></tr>
-<tr><th align="right">AL</th><th align="right">tok/s</th><th align="right">AL</th><th align="right">tok/s</th><th align="right">AL</th><th align="right">tok/s</th></tr>
-</thead>
-<tbody>
-<tr><td colspan="7"><b>Greedy decoding (T = 0)</b></td></tr>
-<tr><td valign="top">Qwen3-8B</td><td align="right" valign="top">4.51<br><sub>&nbsp;</sub></td><td align="right" valign="top">422.1<br><sub>&nbsp;</sub></td><td align="right" valign="top">5.08<br><sub>+12.5%</sub></td><td align="right" valign="top">475.7<br><sub>+12.7%</sub></td><td align="right" valign="top"><b>5.72</b><br><sub>+26.7%</sub></td><td align="right" valign="top"><b>510.9</b><br><sub>+21.0%</sub></td></tr>
-<tr><td valign="top">Qwen3.8-27B</td><td align="right" valign="top">5.03<br><sub>&nbsp;</sub></td><td align="right" valign="top">271.7<br><sub>&nbsp;</sub></td><td align="right" valign="top">5.52<br><sub>+9.6%</sub></td><td align="right" valign="top">298.2<br><sub>+9.8%</sub></td><td align="right" valign="top"><b>6.31</b><br><sub>+25.3%</sub></td><td align="right" valign="top"><b>327.8</b><br><sub>+20.7%</sub></td></tr>
-<tr><td valign="top">GLM-5.3-Flash</td><td align="right" valign="top">4.43<br><sub>&nbsp;</sub></td><td align="right" valign="top">370.0<br><sub>&nbsp;</sub></td><td align="right" valign="top">4.85<br><sub>+9.5%</sub></td><td align="right" valign="top">413.2<br><sub>+11.7%</sub></td><td align="right" valign="top"><b>5.61</b><br><sub>+26.5%</sub></td><td align="right" valign="top"><b>458.9</b><br><sub>+24.0%</sub></td></tr>
-<tr><td valign="top">MiniMax-M3.1-Flash</td><td align="right" valign="top">3.61<br><sub>&nbsp;</sub></td><td align="right" valign="top">340.4<br><sub>&nbsp;</sub></td><td align="right" valign="top">4.10<br><sub>+13.4%</sub></td><td align="right" valign="top">385.2<br><sub>+13.2%</sub></td><td align="right" valign="top"><b>4.75</b><br><sub>+31.5%</sub></td><td align="right" valign="top"><b>420.4</b><br><sub>+23.5%</sub></td></tr>
-<tr><td>Mean gain</td><td colspan="2" align="center">—</td><td align="right">+11.2%</td><td align="right">+11.8%</td><td align="right"><b>+27.5%</b></td><td align="right"><b>+22.3%</b></td></tr>
-<tr><td colspan="7"><b>Sampling (T = 1)</b></td></tr>
-<tr><td valign="top">Qwen3-8B</td><td align="right" valign="top">4.07<br><sub>&nbsp;</sub></td><td align="right" valign="top">379.3<br><sub>&nbsp;</sub></td><td align="right" valign="top">4.70<br><sub>+15.4%</sub></td><td align="right" valign="top">436.0<br><sub>+15.0%</sub></td><td align="right" valign="top"><b>5.28</b><br><sub>+29.6%</sub></td><td align="right" valign="top"><b>468.8</b><br><sub>+23.6%</sub></td></tr>
-<tr><td valign="top">Qwen3.8-27B</td><td align="right" valign="top">3.79<br><sub>&nbsp;</sub></td><td align="right" valign="top">209.6<br><sub>&nbsp;</sub></td><td align="right" valign="top">4.42<br><sub>+16.8%</sub></td><td align="right" valign="top">244.7<br><sub>+16.8%</sub></td><td align="right" valign="top"><b>4.81</b><br><sub>+27.1%</sub></td><td align="right" valign="top"><b>258.6</b><br><sub>+23.4%</sub></td></tr>
-<tr><td valign="top">GLM-5.3-Flash</td><td align="right" valign="top">3.98<br><sub>&nbsp;</sub></td><td align="right" valign="top">335.2<br><sub>&nbsp;</sub></td><td align="right" valign="top">4.41<br><sub>+10.9%</sub></td><td align="right" valign="top">378.4<br><sub>+12.9%</sub></td><td align="right" valign="top"><b>5.07</b><br><sub>+27.4%</sub></td><td align="right" valign="top"><b>416.7</b><br><sub>+24.3%</sub></td></tr>
-<tr><td valign="top">MiniMax-M3.1-Flash</td><td align="right" valign="top">3.14<br><sub>&nbsp;</sub></td><td align="right" valign="top">298.0<br><sub>&nbsp;</sub></td><td align="right" valign="top">3.65<br><sub>+16.2%</sub></td><td align="right" valign="top">345.8<br><sub>+16.0%</sub></td><td align="right" valign="top"><b>4.17</b><br><sub>+32.7%</sub></td><td align="right" valign="top"><b>373.9</b><br><sub>+25.5%</sub></td></tr>
-<tr><td>Mean gain</td><td colspan="2" align="center">—</td><td align="right">+14.8%</td><td align="right">+15.2%</td><td align="right"><b>+29.2%</b></td><td align="right"><b>+24.2%</b></td></tr>
-</tbody>
-</table>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/results-dark.svg">
+  <img width="100%" alt="Gain over DFlash2 in acceptance length and throughput on Qwen3-8B, Qwen3.8-27B, GLM-5.3-Flash and MiniMax-M3.1-Flash, with greedy decoding and with sampling. Arbora: +26.7%, +25.3%, +26.5% and +31.5% in AL and +21.0%, +20.7%, +24.0% and +23.5% in throughput at T = 0, mean +27.5% and +22.3%; DFlash2 + DDTree: mean +11.2% and +11.8%. At T = 1 the means are +29.2% and +24.2% for Arbora and +14.8% and +15.2% for DFlash2 + DDTree." src="docs/assets/results-light.svg">
+</picture>
+
 
 <sub>AL (acceptance length): tokens produced per decoding step. tok/s: output throughput. Second line: gain over
 DFlash2, from the unrounded measurements. Ten rounds per method: tok/s is the mean of the three fastest; AL is the mean
@@ -103,6 +89,7 @@ gains are 14.9–17.9% (Appendix D.1 of the paper).
 <sub>Greedy decoding, up to 512 output tokens, the fastest of three rounds, otherwise as above. MT-Bench turn 2 uses the
 target's own turn-1 answer.</sub>
 
+
 The paper also reports high load (4 to 32 concurrent requests on Qwen3-8B, 4 to 16 on Qwen3.8-27B), more tokens verified
 per step, and three more targets.
 
@@ -127,9 +114,11 @@ token is drawn from the target's distribution.
 
 ## Getting started
 
-No trained weights are released: the commands below read a trained drafter, path scorer and experts from
-`${ARBORA_MODELS:-models}/`, which [`training/README.md`](training/README.md) trains. The evaluation prompts can be the
-public benchmarks built by [`data/`](data/README.md).
+The commands below read the trained drafter, path scorer and experts from `${ARBORA_MODELS:-models}/`. Download the
+released weights from Hugging Face (`arbora-anon/<name>`, listed in [`docs/models-and-data.md`](docs/models-and-data.md))
+and the commands run as they are; GLM-5.3-Flash's path scorer and experts are not released, so train them with
+[`training/README.md`](training/README.md). The evaluation prompts can be the public benchmarks built by
+[`data/`](data/README.md).
 
 ### 1. Install
 
@@ -181,6 +170,9 @@ most 2.0% of the mean at T = 0, and the AL standard deviation at most 0.02 at T 
 
 ## Repository layout
 
+<details>
+<summary>Directories and what they contain</summary>
+
 | Directory | What it contains |
 |:---|:---|
 | [`serving/`](serving) | Patches to SGLang and the script that builds the patched serving stacks |
@@ -191,17 +183,18 @@ most 2.0% of the mean at T = 0, and the AL standard deviation at most 0.02 at T 
 | [`requirements/`](requirements) | Pinned versions of every Python environment |
 | [`docs/`](docs) | [Method](docs/method.md), [setup](docs/setup.md), [models and data](docs/models-and-data.md), [full reproduction map](docs/reproducing.md) |
 
+</details>
+
 ## What is released
 
 - **Code:** the code and configurations to train, serve and evaluate every method in the paper.
 - **Evaluation data:** the public-benchmark files the paper used (HumanEval, MT-Bench, GSM8K, MATH-500, MBPP), at
   [Hugging Face](https://huggingface.co/datasets/arbora-anon/arbora-public-benchmarks). The training prompts and the 500
   held-out evaluation prompts are not released, so the main table cannot be rerun on the same prompts.
-- **No trained weights are released.** The scripts and docs refer to our trained weights as `ANON_HF/<name>`; these are
-  placeholder names, not downloadable models. Every script takes local directories, so weights trained with
-  `training/` can be used directly. Weights derived from the GLM-5.3-Flash DFlash2 drafter (CC BY-NC-ND 4.0) cannot be
-  distributed in any case. The placeholder list, and the Hugging Face ids and revisions of the target models and
-  released drafters the paper used, are in [`docs/models-and-data.md`](docs/models-and-data.md).
+- **Trained weights:** on Hugging Face under `arbora-anon/<name>`, ready to download; they can also be trained with
+  `training/`. Weights derived from the GLM-5.3-Flash DFlash2 drafter (CC BY-NC-ND 4.0) cannot be distributed, so its path
+  scorer and Arbora experts are not released. The list of repositories, and the Hugging Face ids and revisions of the
+  target models and released drafters the paper used, are in [`docs/models-and-data.md`](docs/models-and-data.md).
 
 ## Status
 
