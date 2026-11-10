@@ -95,7 +95,6 @@ largest gains on MT-Bench ([as a table](docs/public-benchmarks.md)).
 </picture>
 </p>
 
-<br>
 
 The paper also reports high load (4 to 32 concurrent requests on Qwen3-8B, 4 to 16 on Qwen3.8-27B), more tokens verified
 per step, and three more targets.
@@ -202,6 +201,8 @@ deviation is at most 2.0% of the mean at T = 0, and the AL standard deviation at
   year   = {2026}
 }
 ```
+
+<br>
 
 ## <img src="docs/assets/icon-license.svg" width="34" height="34" align="absmiddle" alt=""> License
 
