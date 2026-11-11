@@ -190,14 +190,16 @@ deviation is at most 2.0% of the mean at T = 0, and the AL standard deviation at
 
 ## <img src="docs/assets/icon-citation.svg" width="34" height="34" align="absmiddle" alt=""> Citation
 
-<p align="center">Yongzhe Wang<sup>1,2</sup>, Fengxiang Bie<sup>1,2</sup>, Yiyang Guo<sup>3</sup>, Shuaiwen Leon Song<sup>1</sup>, Zhongzhu Zhou<sup>2,4,*</sup><br>
-<sub><sup>1</sup>University of Sydney · <sup>2</sup>FutureMLS (Future Machine Learning &amp; Systems Lab) · <sup>3</sup>University of California, Santa Cruz · <sup>4</sup>Together AI<br>
+<p align="center">Yongzhe Wang<sup>1,2</sup>, Fengxiang Bie<sup>1,2</sup>, Yiyang Guo<sup>3</sup>, Chen Luo<sup>4</sup>, Zunhai Su<sup>5</sup>,<br>
+Xiaoxia Wu<sup>6</sup>, Tianyi Zhang<sup>6</sup>, Shuaiwen Leon Song<sup>1</sup>, Zhongzhu Zhou<sup>2,*</sup><br>
+<sub><sup>1</sup>University of Sydney · <sup>2</sup>FutureMLS (Future Machine Learning &amp; Systems Lab) · <sup>3</sup>University of California, Santa Cruz<br>
+<sup>4</sup>Amazon · <sup>5</sup>Tsinghua University · <sup>6</sup>Together AI<br>
 <sup>*</sup>Corresponding author: zhongzhu.zhou@sydney.edu.au</sub></p>
 
 ```bibtex
 @misc{arbora2026,
   title  = {Arbora: Unleashing the Parallelism of Block Diffusion Drafters in Speculative Decoding},
-  author = {Wang, Yongzhe and Bie, Fengxiang and Guo, Yiyang and Song, Shuaiwen Leon and Zhou, Zhongzhu},
+  author = {Wang, Yongzhe and Bie, Fengxiang and Guo, Yiyang and Luo, Chen and Su, Zunhai and Wu, Xiaoxia and Zhang, Tianyi and Song, Shuaiwen Leon and Zhou, Zhongzhu},
   year   = {2026}
 }
 ```
