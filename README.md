@@ -190,7 +190,7 @@ deviation is at most 2.0% of the mean at T = 0, and the AL standard deviation at
 
 ## <img src="docs/assets/icon-citation.svg" width="34" height="34" align="absmiddle" alt=""> Citation
 
-<p align="center">Yongzhe Wang<sup>1,2</sup>, Fengxiang Bie<sup>1,2</sup>, Yiyang Guo<sup>3</sup>, Chen Luo<sup>4</sup>, Zunhai Su<sup>5</sup>,<br>
+<p align="center">Yongzhe Wang<sup>1,2</sup>, Fengxiang Bie<sup>1,2</sup>, Yiyang Guo<sup>2,3</sup>, Chen Luo<sup>4</sup>, Zunhai Su<sup>5</sup>,<br>
 Xiaoxia Wu<sup>6</sup>, Tianyi Zhang<sup>6</sup>, Shuaiwen Leon Song<sup>1</sup>, Zhongzhu Zhou<sup>2,*</sup><br>
 <sub><sup>1</sup>University of Sydney · <sup>2</sup>FutureMLS (Future Machine Learning &amp; Systems Lab) · <sup>3</sup>University of California, Santa Cruz<br>
 <sup>4</sup>Amazon · <sup>5</sup>Tsinghua University · <sup>6</sup>Together AI<br>
