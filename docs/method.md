@@ -26,8 +26,11 @@ one forward pass, as a tree of paths that start at the anchor. The paper uses N 
 When the target rejects a draft token, the token it wanted is either among the candidates but off the verified path, or
 not a candidate at all. On Qwen3.8-27B, in a replay of recorded candidates and target outputs with N = 16, the first
 case accounts for 86% of these steps and the second for 14%. If the target's path were placed as deep as the candidates
-allow, the AL in this replay would be 9.14, against 5.07 for DFlash2. Arbora addresses both cases and keeps the drafter
-frozen.
+allow, the AL in this replay would be 9.14, against 5.07 for DFlash2.
+
+Arbora addresses both cases by post-training. It starts from a trained DFlash2 drafter, keeps the drafter frozen, and
+trains only the path scorer and the Arbora experts. It is candidate-aware, because both parts are trained on the frozen
+drafter's candidates.
 
 ## Path scorer
 
@@ -41,7 +44,8 @@ selected path is selected too, and the paths form a tree. Where the drafter is c
 several candidates have similar probabilities, it branches. The selection runs on the GPU with a fixed number of
 batched sorts.
 
-The path scorer is trained on the trees it builds. For each training block, the tree is built as at inference, and the
+The path scorer starts from the weights of DFlash2's path selector and is trained on the trees it builds. For each
+training block, the tree is built as at inference, and the
 tree loss raises the score of every prefix of the target's own path that falls outside the tree above the score of the
 path it competes with for a place. The path scorer is trained with the tree loss plus 0.1 times DFlash2's
 cross-entropy. It reads the hidden states that the draft pass already computes and adds no forward pass of the drafter.
@@ -51,7 +55,8 @@ cross-entropy. It reads the hidden states that the draft pass already computes a
 In every layer of the frozen drafter, eight Arbora experts are added beside its MLP. Each is an MLP with 1/8 of the
 hidden size of the frozen MLP, and its output is added to the output of the frozen MLP. Draft e uses expert e in every
 layer and at every position; no router chooses among the experts. The drafts share all other weights of the drafter,
-which the paper calls the shared drafter, and run in one batched forward pass.
+which the paper calls the shared drafter, and run in one batched forward pass. The shared drafter with one Arbora
+expert is one speculator, and together they form the mixture of speculators.
 
 The path scorer selects the best paths of each draft from that draft's own hidden states. When several drafts select
 the same path, the merge keeps it once and adds its scores, and the N - 1 merged paths with the highest scores form the

@@ -18,8 +18,9 @@
   <a href="#license"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/pill-apache-dark.svg"><img height="28" alt="MIT and Apache-2.0 licenses" src="docs/assets/pill-apache-light.svg"></picture></a>&nbsp;
 </p>
 
-<p align="center">Arbora makes better use of the candidate tokens that a block diffusion drafter proposes, so the target
-accepts more draft tokens per step in speculative decoding, losslessly.</p>
+<p align="center">Arbora is a candidate-aware post-training method for block diffusion drafters. It makes better use of
+the candidate tokens that a trained, frozen drafter proposes, so the target accepts more draft tokens per step in
+speculative decoding, losslessly.</p>
 
 <p align="center">
 <picture>
@@ -45,7 +46,9 @@ pass. A block diffusion drafter such as DFlash2 drafts a whole block in one pass
 position, but the target verifies only one path through them. When the target rejects a draft token, the token it
 wanted is usually among the candidates but not on this path: on Qwen3.8-27B, this is the case in 86% of the steps that
 stop before the end of the block. Where the drafter is unsure and gives several tokens close scores, the wanted token
-can also rank too low or not be a candidate at all. Arbora addresses both and keeps the drafter frozen:
+can also rank too low or not be a candidate at all. Arbora addresses both by post-training. It starts from a trained
+DFlash2 drafter, keeps the drafter frozen, and trains only the two parts below. It is candidate-aware, because both
+parts are trained on the frozen drafter's candidates.
 
 <table>
 <tr>
@@ -53,13 +56,15 @@ can also rank too low or not be a candidate at all. Arbora addresses both and ke
 <b>Path scorer</b><br>
 It scores each candidate given the token before it, like DFlash2's path selector, but it ranks whole paths by these
 scores instead of keeping only the best next token. The target verifies a tree of the highest-scoring paths in one
-forward pass. The path scorer is trained on the trees it builds.
+forward pass. The path scorer starts from the weights of DFlash2's path selector and is trained on the trees it
+builds.
 </td>
 <td width="50%" valign="top">
 <b>Arbora experts</b><br>
 Small MLPs added beside the frozen MLP in every drafter layer. Each expert gives its own draft of the block, and all
-drafts run in one batched forward pass. On each training block, only the expert with the most accepted tokens is
-trained, so the experts learn to prefer different tokens where the drafter is unsure.
+drafts run in one batched forward pass. Each Arbora expert with the frozen drafter is one speculator, and together
+they form a mixture of speculators. On each training block, only the expert with the most accepted tokens is trained,
+so the experts learn to prefer different tokens where the drafter is unsure.
 </td>
 </tr>
 </table>
