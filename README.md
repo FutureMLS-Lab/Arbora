@@ -30,7 +30,7 @@ speculative decoding, losslessly.</p>
 <p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/glance-dark.svg">
-  <img width="88%" alt="At a glance: over DFlash2, averaged over four targets on public benchmarks, Arbora raises acceptance length by 25.5% and throughput by 21.6% at T=0 and by 27.6% and 23.9% at T=1; on Qwen3-8B it runs 4.6 times as fast as the target alone (public benchmarks, T=0); verification is exact, so it is lossless." src="docs/assets/glance-light.svg">
+  <img width="88%" alt="At a glance: over DFlash2, averaged over four targets on public benchmarks, Arbora raises accept length by 25.5% and throughput by 21.6% at T=0 and by 27.6% and 23.9% at T=1; on Qwen3-8B it runs 4.6 times as fast as the target alone (public benchmarks, T=0); verification is exact, so it is lossless." src="docs/assets/glance-light.svg">
 </picture>
 </p>
 
@@ -52,8 +52,8 @@ position, but the target verifies only one path through them. When the target re
 wanted is usually among the candidates but not on this path: on Qwen3.8-27B, this is the case in 86% of the steps that
 stop before the end of the block. Where the drafter is unsure and gives several tokens close scores, the wanted token
 can also rank too low or not be a candidate at all. Arbora addresses both by post-training. It starts from a trained
-DFlash2 drafter, keeps the drafter frozen, and trains only the two parts below. It is candidate-aware, because both
-parts are trained on the frozen drafter's candidates.
+DFlash2 drafter, keeps the drafter frozen, and trains only the two parts below. The post-training is candidate-aware,
+because it trains both parts to make better use of the candidates that the frozen drafter already proposes.
 
 <table>
 <tr>
@@ -67,8 +67,8 @@ builds.
 <td width="50%" valign="top">
 <b>Arbora experts</b><br>
 Small MLPs added beside the frozen MLP in every drafter layer. Each expert gives its own draft of the block, and all
-drafts run in one batched forward pass. Each Arbora expert with the frozen drafter is one speculator, and together
-they form a mixture of speculators. On each training block, only the expert with the most accepted tokens is trained,
+drafts run in one batched forward pass. Together, the Arbora experts on the frozen drafter form a mixture of
+speculators. On each training block, only the expert with the most accepted tokens is trained,
 so the experts learn to prefer different tokens where the drafter is unsure.
 </td>
 </tr>
@@ -80,7 +80,7 @@ frozen. Verification is exact, so Arbora is lossless. [Method in detail](docs/me
 <p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/method-dark.svg">
-  <img width="100%" alt="Overview of Arbora (the method figure of the paper). Center, one decoding step: (1) drafting, the frozen drafter makes E drafts in one pass from the target's hidden states; (2) candidates, the top K per draft, with candidates added by the Arbora experts; (3) scored paths, the best paths of each draft; (4) one tree, the N-1 best paths of all drafts; (5) verified, the accepted path plus the bonus token. Right: the path scorer multiplies pair scores into path scores and is trained with the tree loss, which brings the target's path into the tree; the merge adds the scores of a path that several drafts list; the target verifies the tree with tree attention. Left: in every drafter layer each draft adds its own Arbora expert to the frozen MLP, and only the expert with the most accepted tokens is trained. Bottom: online training on a new domain, where a trainer trains a new Arbora expert and the path scorer on finished requests and updates the server asynchronously." src="docs/assets/method-light.svg">
+  <img width="100%" alt="Overview of Arbora (the method figure of the paper). Center, one decoding step: (1) drafting, the frozen drafter makes E drafts in one pass from the target's hidden states; (2) candidates, the top K per draft, with candidates added by the Arbora experts; (3) scored paths, the best paths of each draft; (4) one tree, the N-1 best paths of all drafts; (5) verified, the accepted path plus the bonus token. Right: the path scorer multiplies pair scores into path scores and is trained with the tree loss, which brings the target's path into the tree; the merge adds the scores of a path that several drafts list; the target verifies the tree with tree attention. Left: in every drafter layer each draft adds its own Arbora expert to the frozen MLP, and only the expert with the most accepted tokens is trained. Bottom: online training on a new domain, where a trainer trains a new Arbora expert and the path scorer on completed requests and updates the server asynchronously." src="docs/assets/method-light.svg">
 </picture>
 <br><sub><i>Overview of Arbora: one decoding step from drafting to the verified output (center), the path scorer, the
 merge of the drafts and tree verification (right), the Arbora experts and their training (left), and online training
@@ -95,12 +95,12 @@ verified per step.</i></sub>
 ## <img src="docs/assets/icon-results.svg" width="34" height="34" align="absmiddle" alt=""> Results
 
 Public benchmarks: HumanEval, MBPP, GSM8K, MATH-500 and both turns of MT-Bench, at temperature T = 0 and T = 1.
-Acceptance length (AL) is the number of tokens each decoding step produces.
+Accept length (AL) is the number of tokens each decoding step produces.
 
 <p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/results-dark.svg">
-  <img width="92%" alt="Mean gain of Arbora over DFlash2 on six public benchmarks, one card per target, for acceptance length and throughput at T=0 and T=1. Qwen3-8B: AL +22.5% and throughput +17.0% at T=0, +26.1% and +20.7% at T=1. Qwen3.8-27B: +26.2% and +23.5% at T=0, +27.8% and +25.2% at T=1. GLM-5.3-Flash: +24.0% and +22.6% at T=0, +25.7% and +24.7% at T=1. MiniMax-M3.1-Flash: +29.3% and +23.3% at T=0, +30.9% and +25.1% at T=1." src="docs/assets/results-light.svg">
+  <img width="92%" alt="Mean gain of Arbora over DFlash2 on the public benchmarks (five benchmarks, MT-Bench in two turns), one card per target, for accept length and throughput at T=0 and T=1. Qwen3-8B: AL +22.5% and throughput +17.0% at T=0, +26.1% and +20.7% at T=1. Qwen3.8-27B: +26.2% and +23.5% at T=0, +27.8% and +25.2% at T=1. GLM-5.3-Flash: +24.0% and +22.6% at T=0, +25.7% and +24.7% at T=1. MiniMax-M3.1-Flash: +29.3% and +23.3% at T=0, +30.9% and +25.1% at T=1." src="docs/assets/results-light.svg">
 </picture>
 <br><sub><i>Served with the SGLang inference engine, with the targets' thinking (reasoning) mode enabled.</i></sub>
 </p>
@@ -115,7 +115,7 @@ Acceptance length (AL) is the number of tokens each decoding step produces.
 </p>
 
 **Speedup over the target alone**<br><sub>throughput relative to the target model decoding without a drafter; public benchmarks,
-T = 0, mean over the six benchmarks above</sub>
+T = 0, mean over the five benchmarks above with MT-Bench in two turns</sub>
 
 <div align="center">
 
@@ -135,19 +135,29 @@ T = 0, mean over the six benchmarks above</sub>
 </picture>
 </p>
 
-**Throughput gain over DFlash2 under load**<br><sub>held-out set; from four concurrent requests on, the server runs the path scorer without Arbora experts</sub>
+**High load**<br><sub>throughput (tok/s) on the held-out set, T = 0; under high load, the number of Arbora experts (in
+parentheses) can be reduced according to the hardware and the system load</sub>
 
 <div align="center">
 
-| Concurrent requests | 1 | 4 | 8 | 16 |
-|:---|:---:|:---:|:---:|:---:|
-| Qwen3-8B | +18.5% | +15.2% | +13.9% | +13.9% |
-| Qwen3.8-27B | +22.4% | +16.6% | +13.6% | +14.4% |
+| Concurrent requests | DFlash2 | Arbora |
+|:---|---:|---:|
+| *Qwen3-8B* | | |
+| 1 | 514.2 | **609.2** (8) |
+| 4 | 1,740.7 | **2,004.5** (0) |
+| 8 | 2,974.8 | **3,387.3** (0) |
+| 16 | 4,443.9 | **5,062.3** (0) |
+| 32 | 6,074.7 | **6,970.4** (0) |
+| *Qwen3.8-27B* | | |
+| 1 | 269.0 | **329.3** (8) |
+| 4 | 804.8 | **938.6** (0) |
+| 8 | 1,224.5 | **1,391.2** (0) |
+| 16 | 1,863.2 | **2,131.4** (0) |
 
 </div>
 
-**Learning a new domain online**<br><sub>Qwen3-8B, a stream of 20,000 software-engineering requests; the drafter and the eight Arbora experts stay
-frozen</sub>
+**Learning a new domain online**<br><sub>Qwen3-8B, a stream of 20,000 software-engineering requests; Arbora keeps its drafter and its eight
+Arbora experts frozen, and DFlash2 updates its whole drafter</sub>
 
 <p align="center">
 <picture>
@@ -263,9 +273,7 @@ options may change; throughput depends on the GPU, driver and host.</sub>
 | Data: the target's answers, training files, public benchmarks | [data](arbora/docs/details.md#data), [public benchmarks](docs/models-and-data.md#data) |
 
 [`docs/reproducing.md`](docs/reproducing.md) gives the commands of the paper's measurement scripts in
-`arbora/serving/` and the measurement protocol. Over the four passes of one method over the held-out set at T = 0, the standard deviation of the throughput is at
-most 0.5% of its mean and that of the AL at most 0.024; over the four rounds at T = 1, the AL standard deviation is at
-most 0.05.
+`arbora/serving/` and the [measurement protocol](docs/reproducing.md#measurement-protocol).
 
 </details>
 
@@ -297,8 +305,7 @@ most 0.05.
 - **Models:** the targets and the released drafters, with the revisions the paper used
   ([list](docs/models-and-data.md#models)).
 - **Evaluation data:** the public-benchmark files the paper used, on
-  [Hugging Face](https://huggingface.co/datasets/arbora-anon/arbora-public-benchmarks). The training prompts and the 500
-  prompts of the held-out set are not released.
+  [Hugging Face](https://huggingface.co/datasets/arbora-anon/arbora-public-benchmarks).
 
 <br>
 
@@ -306,11 +313,11 @@ most 0.05.
 
 ## <img src="docs/assets/icon-citation.svg" width="34" height="34" align="absmiddle" alt=""> Citation
 
-<p align="center">Yongzhe Wang<sup>1,2</sup>, Fengxiang Bie<sup>1,2</sup>, Yiyang Guo<sup>2,3</sup>, Cheng Luo, Zunhai Su<sup>4</sup>,<br>
-Xiaoxia Wu<sup>5</sup>, Tianyi Zhang<sup>5</sup>, Shuaiwen Leon Song<sup>1</sup>, Zhongzhu Zhou<sup>2,*</sup><br>
+<p align="center">Yongzhe Wang<sup>1,2,†</sup>, Fengxiang Bie<sup>1,2,†</sup>, Yiyang Guo<sup>2,3</sup>, Cheng Luo, Zunhai Su<sup>4</sup>,<br>
+Xiaoxia Wu<sup>5</sup>, Tianyi Zhang<sup>5</sup>, Shuaiwen Leon Song<sup>1</sup>, Zhongzhu Zhou<sup>2,†</sup><br>
 <sub><sup>1</sup>University of Sydney · <sup>2</sup>FutureMLS (Future Machine Learning &amp; Systems Lab) · <sup>3</sup>University of California, Santa Cruz<br>
 <sup>4</sup>Tsinghua University · <sup>5</sup>Together AI<br>
-<sup>*</sup>Corresponding author: zhongzhu.zhou@sydney.edu.au</sub></p>
+<sup>†</sup>Core contributors. Correspondence to zhongzhu.zhou@sydney.edu.au</sub></p>
 
 ```bibtex
 @misc{arbora2026,

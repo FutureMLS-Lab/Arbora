@@ -7,7 +7,9 @@ collectors read the drivers' output directories and print or write JSON with unr
 Every run starts a new server and sends 10 warm-up requests that are not timed. Requests are served one at a time,
 except in `load.sh`. 16 tokens are verified per step, except in `nscan.sh`. AL is the number of generated tokens
 divided by the number of verification steps, summed over a pass. tok/s is the number of generated tokens divided by the
-sum of the request times. The rows of one comparison run on the same GPUs.
+sum of the request times. The rows of one comparison run on the same GPUs. As the paper explains, on a shared
+cluster other users' jobs can slow a run down but never speed it up, so the fastest rounds are the least disturbed;
+every method is measured with the same rules, and the rows of a comparison alternate within each round.
 
 Variables that every driver reads:
 
@@ -27,6 +29,7 @@ Variables that every driver reads:
 | `collect_pub.py <run dir> <target> <0\|1> [methods]` | Cells of one target and temperature. | T=0: every cell is its fastest round, with the tok/s and the AL of that round. T=1: the tok/s of the fastest round and the mean AL of the 3 rounds. | `<run dir>` = `$OUT/pub/<target>` | JSON on stdout: `"target\|T\|set\|method"` → `[tok/s, AL, rounds]` |
 | `merge_pub.py <values.json> <target cells.json> <cells.json> ...` | Merges collected cells into one values file and prints the gains. | Gain per cell = Arbora / DFlash2 − 1; per target, the mean over the six sets. The target-alone cell is a greedy value and serves both temperatures. | Files written by `collect_pub.py`; the target-alone cells in the same key format | `<values.json>`; one line per target and temperature on stdout |
 | `q27_serving.sh` | fixed-500 greedy main rows on Qwen3.8-27B, 128 tokens. Rows `dflash2`, `arbora-no-experts` and `arbora` alternate over 2 rounds of 2 passes. Row `target` runs 1 round of 2 passes. | See `collect_rows.py`. | `ARBORA_ROOT`, `FIXED500`, `OUT`, `GPUS`, `CPUS`, `PORT` | `$OUT/q27-serving/<method>/r<k>/` |
+| `big_serving.sh <glm-5.3-flash\|minimax-m3.1-flash>` | fixed-500 greedy main rows on GLM-5.3-Flash or MiniMax-M3.1-Flash, 128 tokens. Rows `dflash2`, `arbora-no-experts` and `arbora` alternate over 2 rounds of 2 passes, every run on a new server. Row `target` runs 1 round of 2 passes. | See `collect_rows.py`. | `ARBORA_ROOT`, `FIXED500`, `OUT`, `GPUS`, `CPUS`, `PORT` | `$OUT/<target>-serving/<method>/r<k>/` |
 | `q8_serving.sh` | fixed-500 rows on Qwen3-8B, 128 tokens. T=0: rows `dflash2`, `arbora-no-experts`, `arbora-no-scorer` and `arbora` alternate over 2 rounds of 2 passes; row `target` runs 1 round of 2 passes. T=1: the four rows alternate over 4 rounds of 1 pass, round k uses seed k. | See `collect_rows.py`. | `ARBORA_ROOT`, `FIXED500`, `OUT`, `GPUS`, `CPUS`, `PORT` | `$OUT/q8-serving/<t0\|t1>/<method>/r<k>/` |
 | `f500_extra.sh <target>` | fixed-500 rows besides the greedy main rows, 128 tokens. T=0: row `arbora-no-scorer`, 2 rounds of 2 passes. T=1: rows `dflash2`, `arbora-no-experts`, `arbora-no-scorer` and `arbora` alternate over 4 rounds of 1 pass, round k uses seed k. | See `collect_rows.py`. | `ARBORA_ROOT`, `FIXED500`, `OUT`, `GPUS`, `CPUS`, `PORT` | `$OUT/f500/<target>/<t0\|t1>/<method>/r<k>/` |
 | `collect_rows.py <run dir> ...` | fixed-500 rows of one or more run directories. | T=0 (2 rounds of 2 passes): tok/s = mean of the fastest 3 of the 4 passes, AL = mean of the 4 passes. The target alone has 2 passes and reports their mean. T=1 (4 rounds of 1 pass): tok/s = mean of the fastest 3 rounds, AL = mean of the 4 rounds. | Run directories that hold `<method>/r<k>/pass<p>/` | JSON on stdout, keyed by the run directories' base names; every pass is listed |
@@ -52,7 +55,9 @@ separate file with the same keys. To make it, serve each set once with the targe
 builds a full serving directory from a start checkpoint and a later version. `ONLINE_EVAL` holds the two held-out sets
 as `swe500.jsonl` and `fixed500.jsonl`; the collectors read the results by these names.
 `arbora/data/online/make_eval_sets.py` writes the second file as `other.jsonl`; link or copy it to `fixed500.jsonl`.
-The paper's DFlash2 row of the online-learning table is `GROUP=dflash2-lr1e-5`.
+The paper's online-learning runs are the groups `dflash2-lr1e-5`, `dflash2` (drafter learning rate 3e-5),
+`dflash2-lr1e-4`, `arbora-scorer`, `arbora-expert` and `arbora-expert-scorer`; the DFlash2 run of its main comparison
+is `dflash2-lr1e-5`.
 
 `pub_big.sh` reads the six sets of its target from one file (`EVAL`, default `pub6_<target>.jsonl`): the five sets that
 do not depend on the target plus the second turn of MT-Bench built from that target's first-turn answers.

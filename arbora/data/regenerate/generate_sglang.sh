@@ -12,8 +12,7 @@ gen_self_distill.py against each, GPU k taking the prompts whose row index is k 
 written to <output dir>/shard<k>.jsonl (resumable: rerun to finish missing ids); merge the shards with
 merge_shards.py. Suggested settings for Qwen3-8B: SGLang server with --tp-size 1 --dtype bfloat16
 --attention-backend fa4 --mem-fraction-static 0.85 --cuda-graph-max-bs 256; client concurrency 256, greedy,
-thinking on, max tokens 4096. The generation settings of the paper's corpus are not recorded; some of its answers are
-longer than 4,096 tokens, and training reads the first 3,072 tokens.
+thinking on, max tokens 4096. Training reads the first 3,072 tokens of each sequence.
 Environment:
   PYTHON_AURORA         python of the aurora env (default: <repo>/envs/aurora/bin/python)
   SGLANG_STACK          directory holding the sglang/ package put first on PYTHONPATH

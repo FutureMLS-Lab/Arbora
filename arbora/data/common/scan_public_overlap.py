@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Find training prompts that contain a public evaluation question (exact, whitespace-normalized).
 
-    scan_public_overlap.py <corpus.jsonl> <overlap.json> [--built-dir data/public/built]
+    scan_public_overlap.py <corpus.jsonl> <overlap.json> [--built-dir arbora/data/public/built]
 
 A training row matches when its whitespace-normalized first user turn contains a whole whitespace-normalized
-question of gsm8k, humaneval, math500, mbpp_full or mt_bench_turn1 (built by data/public/build_public_eval.py;
+question of gsm8k, humaneval, math500, mbpp_full or mt_bench_turn1 (built by arbora/data/public/build_public_eval.py;
 mt_bench_turn2 shares its first turn with turn 1); for MBPP the task text without its test asserts is matched too.
-No semantic or fuzzy search. The output lists every match; filter_rows.py / clean_trajectory.py drop the matched
+No semantic or fuzzy search. The output lists every match; arbora/data/qwen3-8b/filter_rows.py drops the matched
 training ids.
 """
 import argparse

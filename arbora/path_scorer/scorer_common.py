@@ -6,7 +6,7 @@ codebook B (vocab x 256 each) and a hidden projection W (256 x hidden). With h_i
 (the row the lm_head reads) and z_i(c) the draft logit of candidate c:
     s_i(p, c) = z_i(c) + <A[p] * W h_i, B[c]>,   pi_i(. | p) = softmax of s_i over the 16 candidates,
     S_k = sum_{i <= k} log pi_i(x_i | x_{i-1}).
-The tree search and the per-prefix thresholds are tree_loss.py, the same functions the speculators patch installs.
+The tree search and the per-prefix thresholds are tree_loss.py, the same functions as torchspec/models/ops/selector_tree.py.
 
 Cached inputs: one npz per request with output_ids [O], anchor [T], cand [T, 15, 16], unary [T, 15, 16] and either
 hid [T, 15, H] fp16 or hid_i8 [T, 15, H] int8 with hid_scale [T, 15, H / 128] (one scale per 128 elements). Anchor t

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Several measured rounds on one server (protocol of GLM-5.3-Flash and MiniMax-M3.1-Flash: a server takes long to start,
-# and the scoring method is fixed at server start, so each method gets one server and its rounds run back to back on it).
+# Several measured rounds on one server: each method gets one server and its rounds run back to back on it. Not the
+# protocol of the paper's tables, which start a new server for every run (run_rounds.sh).
 # Results: <out>/<method>/r<k>/ for k = first .. first + rounds - 1 (same layout as run_rounds.sh).
 set -euo pipefail
 source "$(dirname "$0")/common.sh"

@@ -21,7 +21,7 @@ the step with the highest held-out AL; the scorers at "save_steps" are saved too
 
 Evaluation prompts (optional, reporting only): --eval <evaluation prompt file> and --eval-trace <requests.jsonl of a serving run of
 the same drafter> (the served outputs are re-scored). --dump-eval <dir> also writes those inputs as request files
-(eval_<i>.npz) for train_cached.py --eval-weights.
+(eval_<i>.npz).
 
 usage: torchrun --nproc-per-node 4 train_qwen3_8b.py --draft <drafter hf dir> --target <Qwen3-8B dir>
          --gen <greedy dir> --runs runs/qwen3-8b-tree.json --out <dir>

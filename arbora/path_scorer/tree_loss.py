@@ -1,7 +1,7 @@
 """Tree search and tree loss of the path scorer (the DFlash2 candidate selector trained for the tree).
 
-The same functions are installed into speculators as speculators/models/dflash2/selector_tree.py by
-training/speculators/patches/drafter-and-path-scorer.patch; the cached and online trainers here import this file.
+The framework's trainer has the same functions in torchspec/models/ops/selector_tree.py. train_qwen3_8b.py and
+arbora/online/online_trainer.py import this file through scorer_common.py.
 
 Per draft block, position 0 is the anchor and positions 1..G are drafted; C_i are the unary top-k candidates of
 position i and pi_i(c | p) is the softmax over C_i of the selector score s_i(p, c). The serving tree holds the N - 1

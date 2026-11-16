@@ -111,7 +111,7 @@ class Features:
 def load_draft(ckpt, target, dev, n_experts=0, new_seed=0):
     """A DFlash draft in bf16 from an export directory; with n_experts > the export's, the extra experts are added with
     the initialisation of the trained experts (gate / up N(0, 0.02), down N(0, 0.001)) and the historical token_router
-    keys get zero rows (no router chooses an expert, arbora/README.md). Returns (model, target layers, export key of
+    keys get zero rows (no router chooses an expert, arbora/docs/details.md). Returns (model, target layers, export key of
     every model key, names of the added experts' parameters, the export tensors)."""
     from safetensors.torch import load_file
     from torchspec.models.draft.dflash import DFlashConfig, DFlashDraftModel

@@ -8,10 +8,11 @@
 #   (arbora: EXPERTS=<experts-path-scorer dir> PATH_SCORER=<safetensors>; dflash2: DRAFTER=<dir>)
 #   [LIMIT=20000] [SYNC_SEC=120] [TRAIN_ARGS="..."] arbora/online/run_live.sh
 #
-# The paper's three groups: dflash2 TRAIN_ARGS="--lr-draft 1e-5 --lr-sel 1e-4"; arbora, new expert only
-# "--train-scorer 0 --lr-draft 1e-3"; arbora, new expert and path scorer "--lr-draft 1e-3 --lr-sel 1e-4"; all with
-# "--seqs 4 --max-uses 3 --score 0". Logs and results in OUT: served.jsonl (the server's counters per request), snap/
-# (every --save-every-th snapshot), logs/{run,trainer,server,driver}.log. Environment as serve.sh (ARBORA_ENVS,
+# The paper's groups: dflash2 TRAIN_ARGS="--lr-draft <1e-5, 3e-5 or 1e-4> --lr-sel 1e-4"; arbora, path scorer only
+# "--new-experts 0 --lr-sel 1e-4"; arbora, new expert only "--train-scorer 0 --lr-draft 1e-3"; arbora, new expert
+# and path scorer "--lr-draft 1e-3 --lr-sel 1e-4"; all with "--seqs 4 --max-uses 3 --score 0". Logs and results in
+# OUT: served.jsonl (the server's counters per request), snap/ (every --save-every-th snapshot),
+# logs/{run,trainer,server,driver}.log. Environment as serve.sh (ARBORA_ENVS,
 # ARBORA_BUILD, CUDA_DRIVER_LIB_DIR) and run_sim.sh (AURORA_SRC, PYTHON_AURORA).
 set -uo pipefail
 [[ ${1:-} == -h || ${1:-} == --help ]] && { sed -n '2,/^set /{/^#/p}' "$0"; exit 0; }

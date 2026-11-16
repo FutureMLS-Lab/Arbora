@@ -9,13 +9,13 @@
 #   STEP     dflash2        Qwen3-8B only: one epoch of DFlash2 from a DFlash drafter (DRAFTER)
 #            path-scorer    the DFlash2 drafter DRAFTER frozen, its selector trained for the tree it builds
 #            experts        eight Arbora experts on the frozen DFlash2 drafter DRAFTER (multiple-choice training)
-#            serving-files  OUT/drafter-path-scorer and OUT/experts-path-scorer, the files arbora/serving/serve.sh loads,
+#            serving-files  OUT/drafter-path-scorer and OUT/experts-path-scorer, the files the serving scripts load,
 #                           from DRAFTER and the runs PATH_SCORER_RUN and EXPERTS_RUN (their last checkpoints)
 #   OUT      run directory (written by this step)
 #   key=value  config overrides passed to the trainer, e.g. training.num_train_steps=20 for a short check
 #
 # Environment: TARGET_MODEL (local target directory), DRAFTER (DFlash2 drafter: a released one or the hf/ export of a
-# run here), TRAIN_DATA, EVAL_DATA (README, "Data"); environments under ${ARBORA_ENVS:-envs} (arbora/setup.sh),
+# run here), TRAIN_DATA, EVAL_DATA (arbora/docs/details.md, "Data"); environments under ${ARBORA_ENVS:-envs} (arbora/setup.sh),
 # serving stacks under ${ARBORA_BUILD:-build}.
 set -euo pipefail
 [[ ${1:-} == -h || ${1:-} == --help || $# -lt 3 ]] && { sed -n '2,/^set /{/^#/p}' "$0"; [[ $# -ge 3 ]] || exit 2; exit 0; }

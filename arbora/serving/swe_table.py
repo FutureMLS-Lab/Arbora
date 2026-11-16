@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The table of the paper's appendix section An Arbora Expert for a New Domain, from the result.json files of run_bench.sh: one row per
+"""A table of the AL on software-engineering requests, from the result.json files of run_bench.sh: one row per
 drafter.
 
 SWE: AL on SWE-500. code and other: AL of the code domain and the mean AL of the other four domains of the evaluation

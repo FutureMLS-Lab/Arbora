@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Send prompts one at a time to a running SGLang server (arbora/serving/serve.sh) and print the acceptance length
+"""Send prompts one at a time to a running SGLang server (arbora/serving/serve.sh) and print the accept length
 (AL = generated tokens / verify steps, pooled over the requests) and the throughput (generated tokens / wall time of the
 requests), greedy, thinking on; optionally write each request's output ids.
 

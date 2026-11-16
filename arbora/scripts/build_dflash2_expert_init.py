@@ -10,7 +10,7 @@ MiniMax-M3.1-Flash experts.
 
 config.json is the drafter's config with the expert keys added and the block size set (--block-size; the released
 drafters are block 8, the paper serves 16). Use the output directory as both model.draft_model_config
-(<out>/config.json) and model.initial_draft_model_path (<out>) of arbora/configs/dflash2-arbora-experts.yaml.
+(<out>/config.json) and model.initial_draft_model_path (<out>) of arbora/configs/qwen3-8b-dflash2-arbora-experts.yaml.
 
 usage: build_dflash2_expert_init.py --src <drafter dir> --dst <new dir> --width <expert width> [--experts 8] [--block-size 16]
   Qwen3.8-27B: --width 2176   GLM-5.3-Flash, MiniMax-M3.1-Flash: --width 1536   (one eighth of the drafter MLP)

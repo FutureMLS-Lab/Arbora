@@ -8,7 +8,7 @@ The paper's runs, by target:
 | Target | Drafter | Path scorer | Arbora experts |
 |---|---|---|---|
 | Qwen3-8B | our DFlash2 drafter (sections 1 and 2) | 4,000 steps | 2,000 steps on the DFlash2 drafter |
-| Qwen3.8-27B | the released drafter, trained for three more epochs with blocks of 16 | 4,000 steps | 1,000 steps |
+| Qwen3.8-27B | the released drafter trained for three more epochs with blocks of 16, used as released in `arbora-anon/arbora-qwen3.8-27b-drafter` (the scripts here do not repeat this training) | 4,000 steps | 1,000 steps |
 | GLM-5.3-Flash | the released drafter, not trained | 1,000 steps | 1,000 steps |
 | MiniMax-M3.1-Flash | the released drafter, not trained | 1,000 steps | 1,000 steps |
 | Qwen3.6-35B-A3B | the released drafter, not trained | 1,000 steps | 1,000 steps |
@@ -29,7 +29,7 @@ prompt,
 
 and an evaluation prompt file in the same format with a trailing assistant turn holding the target's answer
 (`arbora/data/regenerate/gen_self_distill.py` on the evaluation prompts produces it). The training-time evaluation
-reports the acceptance length per domain label; `general` is the paper's chat domain.
+reports the accept length per domain label; `general` is the paper's chat domain.
 
 Qwen3-8B:
 
@@ -120,6 +120,14 @@ target's path into it; 0.1 times DFlash2's selector cross-entropy is added. The 
 DRAFTER=<DFlash2 drafter dir> arbora/run.sh <target> path-scorer runs/<target>/path-scorer
 ```
 
+On every target except Qwen3-8B, `DRAFTER` is a drafter in the SGLang layout, whose `config.json` has a
+`dflash_config`. The Qwen3.8-27B drafter (`arbora-anon/arbora-qwen3.8-27b-drafter`) and the released Gemma-4-31B-it
+drafter are in the format of the speculators library; on these two targets `DRAFTER` is the output of
+
+```bash
+envs/aurora/bin/python arbora/path_scorer/export_d2_for_sglang.py <drafter dir> <out dir> --target <target dir>
+```
+
 Learning rate 1e-4, 2.5% warm-up, cosine decay to 0: 4,000 steps on Qwen3-8B and Qwen3.8-27B (240K responses), 1,000
 steps on GLM-5.3-Flash, MiniMax-M3.1-Flash, Qwen3.6-35B-A3B and Gemma-4-31B-it (one pass over 60K responses). Training with DFlash2's cross-entropy alone instead of the
 tree loss: add `training.dflash2_selector_objective=ce`. `eval/selector_tree_accepted` in `eval_metrics.jsonl` is the
@@ -153,7 +161,7 @@ most accepted tokens trains on it, with a cross-entropy on the target's tokens w
 N(0, 0.02²) and the down projection from N(0, 0.001²).
 
 - The training-time evaluation scores each block with its best expert. Serving chooses among the drafts with the path
-  scorer, so this acceptance length is an upper bound for serving.
+  scorer.
 - Config and checkpoint keys keep historical names: `specialist_*`, `num_specialists`, `token_moe*`, `shared_expert` (the
   drafter's frozen MLP), `token_router`, `dflash_router_*`. The router tensors are frozen and never choose an expert.
 
@@ -178,6 +186,9 @@ DRAFTER=<DFlash2 drafter dir> arbora/run.sh <target> experts runs/<target>/exper
 PATH_SCORER_RUN=runs/<target>/path-scorer EXPERTS_RUN=runs/<target>/experts \
   DRAFTER=<DFlash2 drafter dir> arbora/run.sh <target> serving-files runs/<target>/serve
 ```
+
+`DRAFTER` is the same directory as in [section 3](#3-path-scorer-and-selector): on Qwen3.8-27B and Gemma-4-31B-it, the
+output of `arbora/path_scorer/export_d2_for_sglang.py`.
 
 The step writes the initial weights with `arbora/scripts/build_dflash2_expert_init.py --width <width> --block-size 16`,
 which also sets the block size of the drafter config to 16. Schedules:
@@ -213,13 +224,14 @@ GPU=0 TRAIN_GPUS=1,2 MODE=arbora OUT=runs/online/arbora STREAM=<stream.jsonl> TA
   TRAIN_ARGS="--lr-draft 1e-3 --lr-sel 1e-4 --seqs 4 --max-uses 3 --score 0" arbora/online/run_live.sh
 ```
 
-The settings of the paper's three runs:
+The settings of the paper's runs:
 
 | Run | `MODE` | `TRAIN_ARGS` |
 |---|---|---|
+| the path scorer alone | `arbora` | `--new-experts 0 --lr-sel 1e-4 --seqs 4 --max-uses 3 --score 0` |
 | the new Arbora expert alone | `arbora` | `--train-scorer 0 --lr-draft 1e-3 --seqs 4 --max-uses 3 --score 0` |
 | the new Arbora expert and the path scorer | `arbora` | `--lr-draft 1e-3 --lr-sel 1e-4 --seqs 4 --max-uses 3 --score 0` |
-| DFlash2, the whole drafter and its path selector | `dflash2` (`DRAFTER=<drafter hf dir>` instead of `EXPERTS` and `PATH_SCORER`) | `--lr-draft 1e-5 --lr-sel 1e-4 --seqs 4 --max-uses 3 --score 0` |
+| DFlash2, the whole drafter and its path selector | `dflash2` (`DRAFTER=<drafter hf dir>` instead of `EXPERTS` and `PATH_SCORER`) | `--lr-draft 1e-5 --lr-sel 1e-4 --seqs 4 --max-uses 3 --score 0`, and the same with `--lr-draft 3e-5` and `--lr-draft 1e-4` |
 
 With the new expert, the server serves nine drafts. `--train-drafter 1` in `--mode arbora` also trains the drafter with
 its DFlash loss, and its tensors are reloaded in place too (`shared.safetensors`). `--new-experts 0` trains only the path
@@ -249,14 +261,14 @@ ones, and `build_serving.py --list` shows all:
 | Stacks | Upstream SGLang | Serve |
 |---|---|---|
 | `train-target` | 0.5.12.post1 | the target server of the Qwen3-8B trainer |
-| `d2-chain`, `d2-tree`, `d2-arbora-experts` | main `f5866545` | Qwen3-8B and Qwen3.8-27B: the target alone and DFlash2; Arbora w/o experts; Arbora and Arbora w/o path scorer |
+| `d2-chain`, `d2-tree`, `d2-arbora-experts` | main `f5866545` | Qwen3-8B, Qwen3.8-27B and Qwen3.6-35B-A3B: the target alone and DFlash2 (`d2-chain`, also on Muse-Glimmer-30B); Arbora w/o experts; Arbora and Arbora w/o path scorer |
 | `d2-chain-samp`, `d2-tree-samp`, `d2-arbora-experts-samp` | main `f5866545` | the same at T = 1 |
 | `d2-arbora-experts-nsweep` | main `f5866545` | more than 16 tokens verified per step |
 | `d2-chain-online`, `d2-arbora-experts-online` | main `f5866545` | online learning, with the in-place reload |
 | `d2-tree-swa`, `d2-gemma`, `d2-gemma-tree` | main `f5866545` | Muse-Glimmer-30B and Gemma-4-31B-it |
 | `d2-gemma-experts` | main `f5866545` | Gemma-4-31B-it: Arbora |
 | `minimax`, `minimax-samp`, `glm`, `glm-samp` | main `03aba9e` | MiniMax-M3.1-Flash and GLM-5.3-Flash, at T = 0 and T = 1 |
-| `qwen3-8b`, `ngram` | 0.5.12.post1, main `03aba9e` | the target-only server of the data scripts; the n-gram reference |
+| `qwen3-8b`, `ngram` | 0.5.12.post1, main `03aba9e` | the target-only server of the data scripts; n-gram lookup on SGLang without patches |
 
 `arbora/serving/serve.sh TARGET ROW` starts one server with the paper's settings (16 tokens verified per step;
 `--help`):
@@ -290,8 +302,10 @@ number of verification steps. Two rules give the paper's numbers:
   (`--rule sampling`).
 
 Measurements with concurrent requests and over the number of tokens verified per step report every cell's fastest
-round (`--rule fastest`). `run_bench.sh` runs one uncounted warm-up pass by default on Qwen3-8B and Qwen3.8-27B rows
-with a drafter (`--warmup-passes` sets another number; the public-benchmark runs use 0).
+round (`--rule fastest`). As the paper explains, on a shared cluster other users' jobs can slow a run down but never
+speed it up, so the fastest rounds are the least disturbed; every method is measured with the same rules, and the rows
+of a comparison alternate within each round. `run_bench.sh` runs one uncounted warm-up pass by default on Qwen3-8B and
+Qwen3.8-27B rows with a drafter (`--warmup-passes` sets another number; the public-benchmark runs use 0).
 `arbora/serving/profile/profile_step.sh <qwen3-8b|qwen3.8-27b> <row>` measures the time per step.
 
 `arbora/measure/` holds the drivers of the paper's measurements (public benchmarks, fixed-500, tokens verified per

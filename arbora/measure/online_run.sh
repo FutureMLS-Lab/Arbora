@@ -4,7 +4,7 @@
 # two held-out sets (SWE-bench Verified 500 turns, 512 tokens; fixed-500, 128 tokens), one request at a time.
 # Groups:
 #   dflash2-lr<lr>           the whole DFlash2 drafter (learning rate <lr>: 1e-5 or 1e-4) and its path selector (1e-4)
-#                            learn; the paper's DFlash2 row is dflash2-lr1e-5
+#                            learn
 #   dflash2                  the same with drafter learning rate 3e-5
 #   arbora-expert            one new Arbora expert learns (1e-3); the drafter and the 8 Arbora experts stay frozen
 #   arbora-expert-scorer     the new Arbora expert (1e-3) and the path scorer (1e-4) learn
@@ -12,6 +12,7 @@
 #   arbora-two-drafts        as arbora-expert-scorer, served with two drafts: the drafter alone and the drafter with
 #                            the new Arbora expert
 #   arbora-drafter-lr<lr>    as arbora-expert-scorer, and the drafter learns too at learning rate <lr>
+# The paper's groups: dflash2-lr1e-5, dflash2, dflash2-lr1e-4, arbora-scorer, arbora-expert, arbora-expert-scorer.
 # Every group: 4 sequences per GPU and step, each request used at most 3 times, a new version every SYNC_SEC seconds
 # that the server loads in place.
 # Reporting rule (collect_online.py, merge_online.py): AL = output tokens / verify steps on each held-out set, for the

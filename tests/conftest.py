@@ -20,7 +20,7 @@ except ImportError:
 
 _REASONS = {
     "tests/test_dflash.py": "this version keeps its own DFlash wrapper: named-tuple outputs, its own anchor sampling and per-micro-batch loss mean; L1 distillation not ported (see arbora/CHANGES.md)",
-    "tests/test_dflash2.py": "this version's DFlash wrapper returns named tuples with more fields (acceptance length, loss terms)",
+    "tests/test_dflash2.py": "this version's DFlash wrapper returns named tuples with more fields (accept length, loss terms)",
     "tests/test_dspark.py": "DSpark / K3 MLA drafters are not supported in this version (arbora/CHANGES.md)",
     "tests/test_loop_cleanup.py": "the training loop and controller take extra arguments here (eval of every row, online serving metrics)",
     "tests/test_sgl_engine_decode.py": "decode mode here requires the served draft weight_version in every response",

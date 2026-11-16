@@ -64,7 +64,7 @@ ap.add_argument("--new-experts", type=int, default=1)
 ap.add_argument("--train-drafter", type=int, default=0,
                 help="arbora: also train the drafter (everything but the embeddings, the 8 experts and the historical "
                      "token_router keys) with the DFlash loss on the drafter without experts, as DFlash2's online "
-                     "learning does; the new experts' loss also reaches the drafter's weights (the paper's runs)")
+                     "learning does; the new experts' loss also reaches the drafter's weights")
 ap.add_argument("--scorer-on", choices=("drafter", "new"), default="drafter")
 ap.add_argument("--train-scorer", type=int, default=1,
                 help="arbora: 0 = the path scorer stays --path-scorer (only the new experts learn)")

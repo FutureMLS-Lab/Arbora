@@ -65,7 +65,7 @@ STACKS = {
             "GLM-5.3-Flash: target alone, DFlash2, Arbora w/o experts, Arbora"),
     "glm-samp": (A03, ["03aba9e-glm", "03aba9e-glm-experts", "03aba9e-glm-experts-sampling"],
                  "glm with target sampling (T=1)"),
-    "ngram": (A03, [], "n-gram reference, with the target alone and DFlash2 (released drafter) in the same runtime: "
+    "ngram": (A03, [], "n-gram lookup, with the target alone and DFlash2 (released drafter) in the same runtime: "
                        "upstream SGLang without patches"),
 }
 

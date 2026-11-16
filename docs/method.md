@@ -13,24 +13,25 @@ A longer description of the method than the [repository README](../README.md); t
 
 In speculative decoding, a small drafter proposes the next tokens and the target model verifies them in one forward
 pass. The target accepts draft tokens as long as each is the token it would generate itself, and then generates one
-token itself. The number of tokens a step produces is the acceptance length (AL).
+token itself. The number of tokens a step produces is the accept length (AL).
 
 A block diffusion drafter such as DFlash2 reads the target's hidden states and drafts all positions of a block in one
 forward pass. A block has 16 positions: the first holds the anchor, the last token the target generated, and the drafter
 predicts the other 15. Its top K tokens at each position are the candidates. DFlash2 picks one candidate at each
-position, and the target verifies the resulting path. With tree attention, the target can instead verify N tokens in
-one forward pass, as a tree of paths that start at the anchor. The paper uses N = 16.
+position, and the target verifies the resulting path. With tree attention, the target can instead verify several paths
+in one forward pass. These paths form a tree, and N is the number of tokens that the target verifies per step, the
+anchor and N - 1 draft tokens. The paper uses N = 16 and also varies it.
 
 ## Where acceptance stops
 
-When the target rejects a draft token, the token it wanted is either among the candidates but off the verified path, or
-not a candidate at all. On Qwen3.8-27B, in a replay of recorded candidates and target outputs with N = 16, the first
-case accounts for 86% of these steps and the second for 14%. If the target's path were placed as deep as the candidates
-allow, the AL in this replay would be 9.14, against 5.07 for DFlash2.
+When the target rejects a draft token, the correct token is either among the candidates but not on the verified path,
+or not selected as a candidate. On Qwen3.8-27B, in trace-driven replay of recorded candidates and target outputs with
+N = 16, the first case accounts for 86% of these steps and the second for 14%. If each step verified the target's own
+tokens for as long as they are among the candidates, the AL in this replay would be 9.14, against 5.07 for DFlash2.
 
 Arbora addresses both cases by post-training. It starts from a trained DFlash2 drafter, keeps the drafter frozen, and
-trains only the path scorer and the Arbora experts. It is candidate-aware, because both parts are trained on the frozen
-drafter's candidates.
+trains only the path scorer and the Arbora experts. The post-training is candidate-aware, because it trains both parts
+to make better use of the candidates that the frozen drafter already proposes.
 
 ## Path scorer
 
@@ -55,8 +56,8 @@ cross-entropy. It reads the hidden states that the draft pass already computes a
 In every layer of the frozen drafter, eight Arbora experts are added beside its MLP. Each is an MLP with 1/8 of the
 hidden size of the frozen MLP, and its output is added to the output of the frozen MLP. Draft e uses expert e in every
 layer and at every position; no router chooses among the experts. The drafts share all other weights of the drafter,
-which the paper calls the shared drafter, and run in one batched forward pass. The shared drafter with one Arbora
-expert is one speculator, and together they form the mixture of speculators.
+which the paper calls the shared drafter, and run in one batched forward pass. The Arbora experts on the shared drafter
+form the mixture of speculators.
 
 The path scorer selects the best paths of each draft from that draft's own hidden states. When several drafts select
 the same path, the merge keeps it once and adds its scores, and the N - 1 merged paths with the highest scores form the
@@ -72,8 +73,9 @@ that of its first, the top token of an expert differs from the shared drafter's 
 ## New domains
 
 For a new domain, one Arbora expert is added and trained online, while the shared drafter and the other experts stay
-frozen. The server keeps finished requests in a data buffer. A trainer trains the new expert on them with the same
-loss, and can also train the path scorer with the tree loss. The server loads the new weights while it keeps serving.
+frozen. The server keeps completed requests in a data buffer. A trainer trains the new expert on them with the same
+loss, and can also train the path scorer with the tree loss. The server loads the updated weights asynchronously while
+it keeps serving.
 
 ## Lossless decoding
 

@@ -1,7 +1,7 @@
 """Tree search and tree loss of the path scorer (the DFlash2 candidate selector trained for the tree).
 
-The same functions as training/path_scorer/tree_loss.py (the standalone path-scorer trainers) and as
-speculators/models/dflash2/selector_tree.py of the speculators patch; used by DFlash2Model (selector objective "tree").
+The same functions as arbora/path_scorer/tree_loss.py (used by train_qwen3_8b.py and the online trainer); used by
+DFlash2Model (selector objective "tree").
 
 Per draft block, position 0 is the anchor and positions 1..G are drafted; C_i are the unary top-k candidates of
 position i and pi_i(c | p) is the softmax over C_i of the selector score s_i(p, c). The serving tree holds the N - 1

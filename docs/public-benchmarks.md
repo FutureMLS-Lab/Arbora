@@ -4,12 +4,11 @@ The public-benchmark results of the homepage and of the paper's main results tab
 [repository README](../README.md).
 
 Setting: the SGLang inference engine on H100 GPUs, one request at a time, 16 tokens verified per step, up to 512
-generated tokens, the targets' thinking (reasoning) mode enabled. DFlash2 and Arbora run one after another in three rounds, and their order changes in every round. At
-temperature T = 0, every cell reports its throughput (tok/s) in the fastest round, with the AL (acceptance length, the
-tokens each decoding step produces) of that round. At T = 1, every cell reports the throughput of its fastest round and the mean AL of the three rounds. The second line in an Arbora cell is the gain over DFlash2,
+generated tokens, the targets' thinking (reasoning) mode enabled. Each cell gives the throughput (tok/s) and the AL
+(accept length, the tokens each decoding step produces). The second line in an Arbora cell is the gain over DFlash2,
 computed from the unrounded measurements; the mean gain is averaged over the six rows. MT-Bench turn 2 uses the
-target's own answer to turn 1. On GLM-5.3-Flash, MBPP omits one problem whose prompt is too long for tree verification.
-The target alone, decoding without a drafter, runs one round at T = 0 on the same GPUs.
+target's own answer to turn 1. The target alone decodes without a drafter on the same GPUs, at T = 0. The
+[measurement protocol](reproducing.md#measurement-protocol) describes how the measurements are run.
 
 The benchmark files of all four targets are on
 [Hugging Face](https://huggingface.co/datasets/arbora-anon/arbora-public-benchmarks): the five sets that do not depend on

@@ -3,13 +3,14 @@
 drafter's tensors with candidate_selector.{predecessor_codebook, successor_codebook, hidden_projection.weight} taken from
 <scorer> (cast to the base dtype). Every other tensor is the base's, so only the scores of the path scorer change.
 Used for the Qwen3.8-27B drafter and Arbora experts and for the released drafters and Arbora experts of the other targets
-(path scorer trained with train_dump.py).
+(arbora/run.sh <target> serving-files).
 
 usage: build_scorer_export.py <base drafter dir> <scorer .safetensors> <out dir> [--prefix candidate_selector.]
 
 base    drafter in the SGLang (z-lab) layout, e.g. a released DFlash2 drafter or the output of export_d2_for_sglang.py
-scorer  safetensors holding the three tensors under --prefix: a speculators checkpoint's model.safetensors
-        (train_qwen3.8-27b.sh), or <name>.safetensors of train_cached.py / train_dump.py
+scorer  safetensors holding the three tensors under --prefix: the path-scorer.safetensors that extract_selector.py
+        writes from a path-scorer run (arbora/run.sh <target> serving-files), <name>.safetensors of
+        train_qwen3_8b.py, or the path-scorer file of a released weights repository
 """
 import argparse
 

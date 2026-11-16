@@ -2,7 +2,7 @@
 """Serving client for Qwen3-8B with our drafters: sends every prompt of an eval file to /v1/chat/completions
 (greedy, thinking on unless --disable-thinking) and records each request's latency, completion tokens and response.
 
-Throughput = completion tokens / measured wall-clock time. The acceptance length is not computed here: the server
+Throughput = completion tokens / measured wall-clock time. The accept length is not computed here: the server
 writes one line per draft block to <trace dir>/acceptance.jsonl (SGLANG_DFLASH_BENCH_TRACE_DIR) for requests whose
 id starts with the measured prefix, and bench_result.py pools it.
 

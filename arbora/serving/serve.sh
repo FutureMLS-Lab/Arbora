@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Start one SGLang server for a target and one row of the paper's main table; runs in the foreground. 16 positions
+# Start one SGLang server for a target and one row (method); runs in the foreground. 16 positions
 # drafted and 16 tokens verified per step.
 #
 #   TARGET_MODEL=<dir> DRAFT=<dir> arbora/serving/serve.sh TARGET ROW [extra sglang args]
@@ -44,7 +44,8 @@ case $TARGET in
                   ARBORA_D2_NO_DRAFTER0=1 ARBORA_D2_DRAFTER_EXPERTS=$IDS ARBORA_D2M_EXPERTS=marlin ARBORA_D2M_STREAM=1
                   ARBORA_D2M_BUILD=sort ARBORA_D2M_TAIL=fused ARBORA_D2M_EXPAND=triton ARBORA_D2M_LMH=triton
                   ARBORA_D2M_TARGET_OPT=1 ARBORA_D2M_FEXP=1)
-        # the frozen MLP and the INT4 experts in one kernel (FEXP, compiled for the model's dimensions); Qwen3-8B is also
+        # the INT4 experts in their own fused kernels on a second CUDA stream, beside the frozen MLP on cuBLAS (FEXP,
+        # compiled for the model's dimensions); Qwen3-8B is also
         # faster with the fused q/k norm (QKNR) and, at TP 1, with the fused lm_head + top-16 kernel that TP 2 already
         # uses (LMH_TP1; Qwen3.8-27B's path is unchanged)
         [[ $TARGET == qwen3-8b ]] && ENVS_ROW+=(ARBORA_D2M_QKNR=1 ARBORA_D2M_LMH_TP1=1)

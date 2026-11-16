@@ -11,7 +11,7 @@ usage() {
   cat <<'EOF'
 usage: profile_step.sh MODEL METHOD --eval EVAL.jsonl --out DIR [--levels "1 16"] [--port P]
   MODEL    qwen3-8b | qwen3.8-27b
-  --levels Qwen3.8-27B concurrency levels (default 1; the paper also reports 16 for DFlash2 and Arbora)
+  --levels Qwen3.8-27B concurrency levels (default 1)
 Writes DIR/<trace files> and DIR/breakdown.txt (Qwen3.8-27B: DIR/c<C>/ and DIR/breakdown-c<C>.txt).
 EOF
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Serving client for the SGLang /generate endpoint (Qwen3.8-27B, GLM-5.3-Flash, MiniMax-M3.1-Flash, the released
-drafters and the n-gram reference).
+drafters and n-gram lookup).
 
 Every prompt of the eval file is rendered with the target's chat template (thinking on) and sent greedily
 (temperature 0, top_p 1); 10 uncounted warm-up requests come first. Per request the trace keeps the completion

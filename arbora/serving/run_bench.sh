@@ -15,8 +15,8 @@ usage: run_bench.sh MODEL METHOD --eval FILE --out DIR [options]
   --passes P              measured passes per level (default 1)
   --eval-repeat R         every eval row R times per pass, own ids (default 1)
   --max-tokens T          tokens per request (default 128; public sets 512)
-  --disable-thinking      Qwen3-8B: chat template with thinking off (SWE table)
-  --plain-chain           qwen3-8b dflash2: the drafter's most probable token per position as one chain (SWE table)
+  --disable-thinking      Qwen3-8B: chat template with thinking off (swe_table.py)
+  --plain-chain           qwen3-8b dflash2: the drafter's most probable token per position as one chain (swe_table.py)
   --contract FILE         Qwen3-8B: check the eval file against this contract (optional; arbora/data/public/make_public_contract.py)
   --port P                server port (default 31000)
   --temperature T         target sampling at temperature T on the server; the client still sends temperature 0

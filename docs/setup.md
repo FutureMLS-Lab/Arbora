@@ -34,7 +34,7 @@ by name with the Python of the environment that serves them, for example
 | Stack | Upstream SGLang | Serves |
 |---|---|---|
 | `train-target` | 0.5.12.post1 | the target server that feeds hidden states to the Qwen3-8B trainer |
-| `d2-chain` | main `f5866545` | Qwen3-8B, Qwen3.8-27B and Qwen3.6-35B-A3B: the target alone and DFlash2 |
+| `d2-chain` | main `f5866545` | Qwen3-8B, Qwen3.8-27B, Qwen3.6-35B-A3B and Muse-Glimmer-30B: the target alone and DFlash2 |
 | `d2-tree` | main `f5866545` | Qwen3-8B, Qwen3.8-27B and Qwen3.6-35B-A3B: Arbora without experts (the path scorer's tree) |
 | `d2-arbora-experts` | main `f5866545` | Qwen3-8B, Qwen3.8-27B and Qwen3.6-35B-A3B: Arbora |
 | `minimax` | main `03aba9e` | MiniMax-M3.1-Flash: the target alone, DFlash2, Arbora without experts, Arbora |
@@ -46,7 +46,6 @@ by name with the Python of the environment that serves them, for example
 | `d2-tree-swa`, `d2-gemma`, `d2-gemma-tree` | main `f5866545` | the targets with sliding-window layers (Muse-Glimmer-30B) and Gemma-4-31B-it |
 | `d2-gemma-experts` | main `f5866545` | Gemma-4-31B-it: Arbora |
 | `qwen3-8b` | 0.5.12.post1 | the target-only server of the data scripts (public MT-Bench turn 2, online-learning and software-engineering answers) |
-| `ngram` | main `03aba9e`, no patches | the n-gram reference without a drafter |
 
 ## Hardware
 

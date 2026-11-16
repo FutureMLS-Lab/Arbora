@@ -11,10 +11,11 @@ usage: build_8b_expert_init.sh <experts|e4-eighth|e4-quarter|swe> <drafter hf di
                 2. slice_8b_experts.py --width 1536                      keep the first 1,536 hidden units
                 3. add_8b_experts.py --experts 8 --seed 2                4 more random eighth-width experts
               <drafter hf dir>: <qwen3-8b-drafter run>/checkpoints/iter_0066625/hf
-  e4-eighth   the trained drafter + 4 random eighth-width experts per layer, for qwen3-8b-arbora-experts-e4-eighth.yaml:
+  e4-eighth   the trained drafter + 4 random eighth-width experts per layer (arbora/configs/ has no training
+              config for it):
                 steps 1 and 2 above
-  e4-quarter  the trained drafter + 4 random quarter-width (3,072) experts per layer, for
-              qwen3-8b-arbora-experts-e4-quarter.yaml:
+  e4-quarter  the trained drafter + 4 random quarter-width (3,072) experts per layer (arbora/configs/ has no
+              training config for it):
                 steps 1 and 2 above   3. widen_8b_experts.py --width 3072 --seed 3   new draws for the other 1,536 units
   swe         the LR-6e-4 drafter + 2 quarter-width (3,072) experts per layer (only expert 0 is ever
               used; arbora/configs/ has no training config for it):

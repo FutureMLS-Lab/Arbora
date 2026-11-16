@@ -18,7 +18,7 @@ Step 1 runs only when PUBLIC_BUILT exists (public test sets as <set>.jsonl, see 
 Environment:
   PYTHON_AURORA       python of the training env (default: <repo>/envs/aurora/bin/python)
   TARGET              Qwen3-8B tokenizer, HF id or local directory (default: Qwen/Qwen3-8B)
-  PUBLIC_BUILT        built public sets (default: <repo>/data/public/built)
+  PUBLIC_BUILT        built public sets (default: <repo>/arbora/data/public/built)
   PRETOKENIZE_CACHE   optional cache_dir for step 4
 Hardware: CPU only; 32 cores; RAM grows with the size of the response file.
 EOF

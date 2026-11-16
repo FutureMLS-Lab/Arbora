@@ -13,7 +13,7 @@ trainer as config overrides (e.g. training.num_train_steps=20 for a smoke test).
 
 Required environment:
   TARGET_MODEL   local directory of Qwen/Qwen3-8B
-  TRAIN_DATA     training JSONL (README.md, "Data")
+  TRAIN_DATA     training JSONL (arbora/docs/details.md, "Data")
   EVAL_DATA      evaluation prompt file (JSONL) used during training
   WARMSTART      directory with model.safetensors to start from:
                    qwen3-8b-drafter                     a DFlash block-16 drafter of Qwen3-8B (e.g. z-lab/Qwen3-8B-DFlash-b16)

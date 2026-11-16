@@ -10,7 +10,7 @@
 #   METHOD_ENV       array of NAME=VALUE switches exported to the server
 #   SERVER_ARGS      array of server flags besides --model-path / --host / --port / --tp-size
 #   HEALTH_TIMEOUT   seconds to wait for the server
-#   WARM_PROMPTS, FLUSH_BEFORE   upstream runs (n-gram reference): uncounted prompts before the measured pass, then
+#   WARM_PROMPTS, FLUSH_BEFORE   upstream runs (n-gram lookup): uncounted prompts before the measured pass, then
 #                    POST /flush_cache
 #
 # Inputs (environment, all optional):
@@ -24,7 +24,7 @@
 #   PLAIN_CHAIN      qwen3-8b-dflash dflash2 only: the drafter's most probable token per position as one chain, no path selector
 #   TARGET, DRAFT, PATH_SCORER, CHAIN_SELECTOR, RELEASED_DRAFTER   override the model, draft, or score files below
 #
-# Methods (display names are the rows of the paper's tables):
+# Methods:
 #   target             target alone, autoregressive decoding
 #   dflash2            DFlash2: the chain of the path selector
 #   ddtree             DFlash2 + DDTree: best-first tree scored by the drafter's per-position marginals
@@ -141,8 +141,8 @@ _cfg_qwen3_8b() {
              ARBORA_DFLASH_MARLIN_ATOMIC=1 ARBORA_DFLASH_ACT_TRITON=1 ARBORA_DFLASH_ROUTER_SPLIT_BLOCK_H=64
              ARBORA_DFLASH_QUANT_MAX_ROWS=0 ARBORA_DFLASH_PATHS_L0_OFFICIAL=1 ARBORA_DFLASH_HEAD_FULLBLOCK=1
              ARBORA_DFLASH_HEAD_LMH_TRITON=1 ARBORA_DFLASH_EXD_FUSED_MLP=1)
-  # one draft pass per expert; with an expert subset (concurrency table) the first layer is not shared across draft
-  # passes (the setting of the paper's concurrency runs)
+  # one draft pass per expert; with an expert subset (EXPERTS) the first layer is not shared across draft
+  # passes
   local paths
   if [[ -z "${EXPERTS:-}" ]]; then
     paths=(ARBORA_DFLASH_PATHS_L0=1 ARBORA_DFLASH_PATH0=none ARBORA_DFLASH_TREE_PATHS=8
@@ -327,7 +327,7 @@ _cfg_released() {
   SERVER_ARGS+=(--mem-fraction-static "$mem" "${radix[@]}" --max-running-requests "$running" --cuda-graph-max-bs "$running")
 }
 
-# The n-gram reference: SGLang main 03aba9e without patches, against DFlash2 with the released drafter in the same
+# n-gram lookup: SGLang main 03aba9e without patches, against DFlash2 with the released drafter in the same
 # runtime. 50 uncounted prompts, then /flush_cache (which also resets the n-gram table), then the measured pass.
 _cfg_upstream() {
   local model=$1 method=$2 m=$3 mem running
