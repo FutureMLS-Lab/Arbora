@@ -4,12 +4,13 @@ The commands behind the paper's results. The [repository README](../README.md) h
 [`setup.md`](setup.md) the environments and serving stacks.
 
 The paper's serving numbers were measured with the scripts in `arbora/serving/` (`run_rounds.sh`, `run_bench.sh`,
-`summarize_rounds.py`, with the server settings of every target and row in `methods.sh`). `serve.sh` and `check_al.py`
+`summarize_rounds.py`, with the server settings of every target and method, one row of the paper's tables, in `methods.sh`). `serve.sh` and `check_al.py`
 in the same directory are a quick check with one server and one request at a time. The drivers in `arbora/measure/`
 run the commands below with the paper's rounds, and its collectors compute the reported values from their output
-([`arbora/measure/README.md`](../arbora/measure/README.md)). The fixed-500 prompts and the
-training prompts are not released: rows measured on fixed-500 reproduce their AL and throughput only with those
-prompts. With another prompt file in the same format ([format](models-and-data.md#data)), the gains can be compared.
+([`arbora/measure/README.md`](../arbora/measure/README.md)). The fixed-500 prompts (the paper's held-out set: 500
+prompts from code, math, factual questions, creative writing and chat) and the training prompts are not released: rows
+measured on fixed-500 reproduce their AL (acceptance length, the tokens each decoding step produces) and throughput
+only with those prompts. With another prompt file in the same format ([format](models-and-data.md#data)), the gains can be compared.
 
 ## Training
 
@@ -45,7 +46,7 @@ arbora/run.sh minimax-m3.1-flash path-scorer runs/minimax-m3.1-flash/path-scorer
 ```
 
 `DRAFTER` is the released drafter on MiniMax-M3.1-Flash, GLM-5.3-Flash and Qwen3.6-35B-A3B. On Gemma-4-31B-it it is the
-released drafter converted from the speculators format by `arbora/path_scorer/export_d2_for_sglang.py`. GLM-5.3-Flash
+released drafter converted from the format of the speculators library by `arbora/path_scorer/export_d2_for_sglang.py`. GLM-5.3-Flash
 trains on two nodes; the header of its preset gives the commands
 ([details](../arbora/docs/details.md#7-other-targets-the-vllm-engine)).
 

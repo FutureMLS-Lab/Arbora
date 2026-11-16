@@ -51,7 +51,7 @@ points of the Qwen3-8B DFlash2 drafter and of the Qwen3.8-27B path scorer and Ar
 
 | Target | Content | Repository | Size | License |
 |---|---|---|---:|---|
-| Qwen3-8B | the DFlash2 drafter with its path selector (row DFlash2) | [`arbora-anon/arbora-qwen3-8b-dflash2-drafter`](https://huggingface.co/arbora-anon/arbora-qwen3-8b-dflash2-drafter) | 2.34 GB | Apache-2.0 |
+| Qwen3-8B | the DFlash2 drafter with its path selector (row DFlash2 of the paper's tables) | [`arbora-anon/arbora-qwen3-8b-dflash2-drafter`](https://huggingface.co/arbora-anon/arbora-qwen3-8b-dflash2-drafter) | 2.34 GB | Apache-2.0 |
 | Qwen3-8B | the path scorer | [`arbora-anon/arbora-qwen3-8b-path-scorer-v2`](https://huggingface.co/arbora-anon/arbora-qwen3-8b-path-scorer-v2) | 0.16 GB | Apache-2.0 |
 | Qwen3-8B | the drafter with the Arbora experts and the path scorer (row Arbora) | [`arbora-anon/arbora-qwen3-8b-experts-v2`](https://huggingface.co/arbora-anon/arbora-qwen3-8b-experts-v2) | 3.85 GB | Apache-2.0 |
 | Qwen3-8B | the last weights of the three online-learning runs of the paper's main text: DFlash2 with its whole drafter trained (`dflash2/`), the new Arbora expert (`new-expert/`), the new Arbora expert with the path scorer (`new-expert-and-path-scorer/`) | [`arbora-anon/arbora-qwen3-8b-online-v2`](https://huggingface.co/arbora-anon/arbora-qwen3-8b-online-v2) | 3.03 GB | Apache-2.0 |
@@ -63,7 +63,7 @@ points of the Qwen3-8B DFlash2 drafter and of the Qwen3.8-27B path scorer and Ar
 | Qwen3.6-35B-A3B | the released drafter with the Arbora experts and the path scorer (row Arbora) | [`arbora-anon/arbora-qwen3.6-35b-a3b-experts`](https://huggingface.co/arbora-anon/arbora-qwen3.6-35b-a3b-experts) | 1.51 GB | Apache-2.0 |
 | Muse-Glimmer-30B | the path scorer of the released drafter `z-lab/Muse-Glimmer-30B-DFlash2` (row Arbora w/o experts), file `muse-glimmer-30b-path-scorer.safetensors` | [`arbora-anon/arbora-muse-glimmer-30b-path-scorer`](https://huggingface.co/arbora-anon/arbora-muse-glimmer-30b-path-scorer) | 0.21 GB | Apache-2.0; the usage policy of Muse-Glimmer-30B applies |
 | Qwen3-8B | the DFlash drafter, five epochs from `z-lab/Qwen3-8B-DFlash-b16`: the start of the DFlash2 drafter | [`arbora-anon/arbora-qwen3-8b-drafter`](https://huggingface.co/arbora-anon/arbora-qwen3-8b-drafter) | 2.10 GB | Apache-2.0 |
-| Qwen3.8-27B | the drafter (row DFlash2): `z-lab/Qwen3.8-27B-DFlash2` trained for three more epochs, in the speculators format | [`arbora-anon/arbora-qwen3.8-27b-drafter`](https://huggingface.co/arbora-anon/arbora-qwen3.8-27b-drafter) | 8.93 GB | Apache-2.0 |
+| Qwen3.8-27B | the drafter (row DFlash2): `z-lab/Qwen3.8-27B-DFlash2` trained for three more epochs, in the format of the speculators library | [`arbora-anon/arbora-qwen3.8-27b-drafter`](https://huggingface.co/arbora-anon/arbora-qwen3.8-27b-drafter) | 8.93 GB | Apache-2.0 |
 
 Each repository holds its `LICENSE` and `NOTICE`. The two MiniMax-M3.1-Flash repositories are for non-commercial use
 only.

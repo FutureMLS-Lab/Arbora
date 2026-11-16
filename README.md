@@ -24,7 +24,7 @@
 </p>
 
 <p align="center">Arbora is a candidate-aware post-training method for block diffusion drafters. It makes better use of
-the candidate tokens that a trained, frozen drafter proposes, so the target accepts more draft tokens per step in
+the candidate tokens that a trained, frozen drafter proposes, so the target model accepts more draft tokens per step in
 speculative decoding, losslessly.</p>
 
 <p align="center">
@@ -84,7 +84,8 @@ frozen. Verification is exact, so Arbora is lossless. [Method in detail](docs/me
 </picture>
 <br><sub><i>Overview of Arbora: one decoding step from drafting to the verified output (center), the path scorer, the
 merge of the drafts and tree verification (right), the Arbora experts and their training (left), and online training
-on a new domain (bottom).</i></sub>
+on a new domain (bottom). E: number of drafts, one per Arbora expert; K: candidates per position in each draft; N: tokens
+verified per step.</i></sub>
 </p>
 
 <br>
@@ -101,7 +102,7 @@ Acceptance length (AL) is the number of tokens each decoding step produces.
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/results-dark.svg">
   <img width="92%" alt="Mean gain of Arbora over DFlash2 on six public benchmarks, one card per target, for acceptance length and throughput at T=0 and T=1. Qwen3-8B: AL +22.5% and throughput +17.0% at T=0, +26.1% and +20.7% at T=1. Qwen3.8-27B: +26.2% and +23.5% at T=0, +27.8% and +25.2% at T=1. GLM-5.3-Flash: +24.0% and +22.6% at T=0, +25.7% and +24.7% at T=1. MiniMax-M3.1-Flash: +29.3% and +23.3% at T=0, +30.9% and +25.1% at T=1." src="docs/assets/results-light.svg">
 </picture>
-<br><sub><i>SGLang, thinking mode enabled.</i></sub>
+<br><sub><i>Served with the SGLang inference engine, with the targets' thinking (reasoning) mode enabled.</i></sub>
 </p>
 
 **Per benchmark**<br><sub>AL and throughput (tok/s) of each benchmark ([as a table](docs/public-benchmarks.md))</sub>
@@ -113,7 +114,8 @@ Acceptance length (AL) is the number of tokens each decoding step produces.
 </picture>
 </p>
 
-**Speedup over the target alone**<br><sub>public benchmarks, T = 0, mean of the six benchmark rows</sub>
+**Speedup over the target alone**<br><sub>throughput relative to the target model decoding without a drafter; public benchmarks,
+T = 0, mean over the six benchmarks above</sub>
 
 <div align="center">
 
@@ -124,16 +126,16 @@ Acceptance length (AL) is the number of tokens each decoding step produces.
 
 </div>
 
-**The gain grows with the number N of tokens verified per step**<br><sub>fixed-500 (500 held-out prompts from five domains), T = 0; DFlash2 verifies one path, so its AL does not change with N</sub>
+**The gain grows with the number N of tokens verified per step**<br><sub>held-out set (500 prompts from code, math, factual questions, creative writing and chat), T = 0; DFlash2 verifies one path, so its AL does not change with N</sub>
 
 <p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/nscan-dark.svg">
-  <img width="92%" alt="AL against the number N of tokens verified per step (16, 32, 64, 128), fixed-500, T=0. Qwen3-8B: at N=128, Arbora 8.11, Arbora without experts 7.73, DFlash2 4.76 at every N; Arbora's AL gain over DFlash2 rises from +26% at N=16 to +70% at N=128. Qwen3.8-27B: at N=128, Arbora 8.36, Arbora without experts 7.82, DFlash2 5.03 at every N; Arbora's AL gain over DFlash2 rises from +27% at N=16 to +66% at N=128." src="docs/assets/nscan-light.svg">
+  <img width="92%" alt="AL against the number N of tokens verified per step (16, 32, 64, 128), on the held-out set, T=0. Qwen3-8B: at N=128, Arbora 8.11, Arbora without experts 7.73, DFlash2 4.76 at every N; Arbora's AL gain over DFlash2 rises from +26% at N=16 to +70% at N=128. Qwen3.8-27B: at N=128, Arbora 8.36, Arbora without experts 7.82, DFlash2 5.03 at every N; Arbora's AL gain over DFlash2 rises from +27% at N=16 to +66% at N=128." src="docs/assets/nscan-light.svg">
 </picture>
 </p>
 
-**Throughput gain over DFlash2 under load**<br><sub>fixed-500; from four concurrent requests on, the server runs the path scorer without Arbora experts</sub>
+**Throughput gain over DFlash2 under load**<br><sub>held-out set; from four concurrent requests on, the server runs the path scorer without Arbora experts</sub>
 
 <div align="center">
 
@@ -150,7 +152,7 @@ frozen</sub>
 <p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/online-dark.svg">
-  <img width="92%" alt="Learning a new domain online on Qwen3-8B over a stream of 20,000 software-engineering requests. DFlash2, whole drafter trained online: AL on the stream from 5.19 to 6.41; AL change on the five fixed-500 domains -4.4%, code -6.1%; AL on 500 held-out SWE-bench Verified turns 4.50 before and 5.99 after the stream. Arbora, new Arbora expert trained: AL on the stream from 6.31 to 6.76; AL change on the five fixed-500 domains +0.1%, math -1.1%; AL on 500 held-out SWE-bench Verified turns 5.83 before and 6.54 after the stream. Arbora, new expert and path scorer trained: AL on the stream from 6.37 to 7.11; AL change on the five fixed-500 domains -1.6%, math -2.8%; AL on 500 held-out SWE-bench Verified turns 5.82 before and 6.84 after the stream." src="docs/assets/online-light.svg">
+  <img width="92%" alt="Learning a new domain online on Qwen3-8B over a stream of 20,000 software-engineering requests. DFlash2, whole drafter trained online: AL on the stream from 5.19 to 6.41; AL change on the five domains of the held-out set after the stream -4.4%, code -6.1%; AL on 500 held-out SWE-bench Verified turns 4.50 before and 5.99 after the stream. Arbora, new Arbora expert trained: AL on the stream from 6.31 to 6.76; AL change on the five domains of the held-out set after the stream +0.1%, math -1.1%; AL on 500 held-out SWE-bench Verified turns 5.83 before and 6.54 after the stream. Arbora, new expert and path scorer trained: AL on the stream from 6.37 to 7.11; AL change on the five domains of the held-out set after the stream -1.6%, math -2.8%; AL on 500 held-out SWE-bench Verified turns 5.82 before and 6.84 after the stream." src="docs/assets/online-light.svg">
 </picture>
 </p>
 
@@ -167,8 +169,8 @@ The code is the current Aurora training framework: it combines the training code
 framework trains the DFlash2 drafter, the path scorer and the Arbora experts, and serves them on SGLang. Every command
 runs from the repository root, on one node of eight H100 80GB GPUs.
 
-**1. Install**<br><sub>Python environments with exact versions (`arbora/requirements-*.txt`) and the patched serving
-stacks; a driver for CUDA 13 and a CUDA toolkit on the host ([details](docs/setup.md))</sub>
+**1. Install**<br><sub>Python environments with exact versions (`arbora/requirements-*.txt`) and the patched SGLang
+serving stacks; a driver for CUDA 13 and a CUDA toolkit on the host ([details](docs/setup.md))</sub>
 
 ```bash
 arbora/setup.sh                 # envs/{aurora,vllm,sglang-main,sglang-glm}, build/serving/*
@@ -194,7 +196,7 @@ PATH_SCORER_RUN=$R/path-scorer EXPERTS_RUN=$R/experts \
   arbora/run.sh $T serving-files $R/serve     # drafter-path-scorer/, experts-path-scorer/
 ```
 
-The paper first trains the DFlash drafter for five epochs ([details](arbora/docs/details.md#1-dflash-drafter)).
+The paper first trains the DFlash drafter, the earlier block diffusion drafter that DFlash2 improves on, for five epochs ([details](arbora/docs/details.md#1-dflash-drafter)).
 
 Or download the trained files of the paper instead of running step 2 ([all trained weights](docs/models-and-data.md#trained-weights)):
 
@@ -209,7 +211,7 @@ envs/aurora/bin/python arbora/path_scorer/build_scorer_export.py $DRAFTER \
   $S/path-scorer.safetensors $S/drafter-path-scorer
 ```
 
-**3. Serve and measure**<br><sub>one server per row; AL and tok/s with one request at a time, here on
+**3. Serve and measure**<br><sub>one server per method; AL and tok/s with one request at a time, here on
 HumanEval</sub>
 
 ```bash
@@ -261,7 +263,7 @@ options may change; throughput depends on the GPU, driver and host.</sub>
 | Data: the target's answers, training files, public benchmarks | [data](arbora/docs/details.md#data), [public benchmarks](docs/models-and-data.md#data) |
 
 [`docs/reproducing.md`](docs/reproducing.md) gives the commands of the paper's measurement scripts in
-`arbora/serving/` and the measurement protocol. Over the four passes of a fixed-500 row at T = 0, the standard deviation of the throughput is at
+`arbora/serving/` and the measurement protocol. Over the four passes of one method over the held-out set at T = 0, the standard deviation of the throughput is at
 most 0.5% of its mean and that of the AL at most 0.024; over the four rounds at T = 1, the AL standard deviation is at
 most 0.05.
 
@@ -296,7 +298,7 @@ most 0.05.
   ([list](docs/models-and-data.md#models)).
 - **Evaluation data:** the public-benchmark files the paper used, on
   [Hugging Face](https://huggingface.co/datasets/arbora-anon/arbora-public-benchmarks). The training prompts and the 500
-  held-out evaluation prompts of fixed-500 are not released.
+  prompts of the held-out set are not released.
 
 <br>
 
