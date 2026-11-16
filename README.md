@@ -275,16 +275,16 @@ most 0.05.
 
 ## <img src="docs/assets/icon-citation.svg" width="34" height="34" align="absmiddle" alt=""> Citation
 
-<p align="center">Yongzhe Wang<sup>1,2</sup>, Fengxiang Bie<sup>1,2</sup>, Yiyang Guo<sup>2,3</sup>, Chen Luo<sup>4</sup>, Zunhai Su<sup>5</sup>,<br>
-Xiaoxia Wu<sup>6</sup>, Tianyi Zhang<sup>6</sup>, Shuaiwen Leon Song<sup>1</sup>, Zhongzhu Zhou<sup>2,*</sup><br>
+<p align="center">Yongzhe Wang<sup>1,2</sup>, Fengxiang Bie<sup>1,2</sup>, Yiyang Guo<sup>2,3</sup>, Cheng Luo, Zunhai Su<sup>4</sup>,<br>
+Xiaoxia Wu<sup>5</sup>, Tianyi Zhang<sup>5</sup>, Shuaiwen Leon Song<sup>1</sup>, Zhongzhu Zhou<sup>2,*</sup><br>
 <sub><sup>1</sup>University of Sydney · <sup>2</sup>FutureMLS (Future Machine Learning &amp; Systems Lab) · <sup>3</sup>University of California, Santa Cruz<br>
-<sup>4</sup>Amazon · <sup>5</sup>Tsinghua University · <sup>6</sup>Together AI<br>
+<sup>4</sup>Tsinghua University · <sup>5</sup>Together AI<br>
 <sup>*</sup>Corresponding author: zhongzhu.zhou@sydney.edu.au</sub></p>
 
 ```bibtex
 @misc{arbora2026,
   title  = {Arbora: Making Better Use of the Draft Tokens from Block Diffusion Drafters},
-  author = {Wang, Yongzhe and Bie, Fengxiang and Guo, Yiyang and Luo, Chen and Su, Zunhai and
+  author = {Wang, Yongzhe and Bie, Fengxiang and Guo, Yiyang and Luo, Cheng and Su, Zunhai and
             Wu, Xiaoxia and Zhang, Tianyi and Song, Shuaiwen Leon and Zhou, Zhongzhu},
   year   = {2026}
 }
