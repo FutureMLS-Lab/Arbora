@@ -178,8 +178,7 @@ WARMSTART=inputs/experts-init \
 
 The Arbora experts of the paper, on every target. They sit inside each DFlash2 layer, next to the frozen MLP. Each
 expert's draft of a training block follows the path selector's chain, and the expert whose chain matches the target
-longest trains. The objective keeps DFlash2's path-selector cross-entropy; the selector is frozen, and its gradient
-reaches the experts through the hidden states.
+longest trains. The path selector stays frozen.
 
 ```bash
 DRAFTER=<DFlash2 drafter dir> arbora/run.sh <target> experts runs/<target>/experts
