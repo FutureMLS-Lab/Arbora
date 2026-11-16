@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Train Arbora's parts for one target, one step at a time, on one 8-GPU node.
+# Train Arbora's parts for one target, one step at a time, on one 8-GPU node (GLM-5.3-Flash: two nodes, see the header of
+# arbora/configs/targets/glm-5.3-flash.sh).
 #
 #   arbora/run.sh TARGET STEP OUT [key=value ...]
 #
-#   TARGET   qwen3-8b | qwen3.8-27b | minimax-m3.1-flash     (settings: arbora/configs/targets/TARGET.sh)
+#   TARGET   qwen3-8b | qwen3.8-27b | minimax-m3.1-flash | qwen3.6-35b-a3b | muse-glimmer-30b | gemma-4-31b-it |
+#            glm-5.3-flash (two nodes)                  (settings: arbora/configs/targets/TARGET.sh)
 #   STEP     dflash2        Qwen3-8B only: one epoch of DFlash2 from a DFlash drafter (DRAFTER)
 #            path-scorer    the DFlash2 drafter DRAFTER frozen, its selector trained for the tree it builds
 #            experts        eight Arbora experts on the frozen DFlash2 drafter DRAFTER (multiple-choice training)

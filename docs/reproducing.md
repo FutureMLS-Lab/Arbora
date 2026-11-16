@@ -5,7 +5,9 @@ The commands behind the paper's results. The [repository README](../README.md) h
 
 The paper's serving numbers were measured with the scripts in `arbora/serving/` (`run_rounds.sh`, `run_bench.sh`,
 `summarize_rounds.py`, with the server settings of every target and row in `methods.sh`). `serve.sh` and `check_al.py`
-in the same directory are a quick check with one server and one request at a time. The fixed-500 prompts and the
+in the same directory are a quick check with one server and one request at a time. The drivers in `arbora/measure/`
+run the commands below with the paper's rounds, and its collectors compute the reported values from their output
+([`arbora/measure/README.md`](../arbora/measure/README.md)). The fixed-500 prompts and the
 training prompts are not released: rows measured on fixed-500 reproduce their AL and throughput only with those
 prompts. With another prompt file in the same format ([format](models-and-data.md#data)), the gains can be compared.
 
@@ -25,17 +27,41 @@ Qwen3-8B, on one node of eight H100 GPUs, with the target's own answers as train
 `DRAFTER` of the last three steps is the `hf/` export of the DFlash2 run (README, [Get started](../README.md#get-started)).
 The step counts, learning rates and GPU splits are in `arbora/configs/targets/qwen3-8b.sh`.
 
+The other targets train the path scorer and the Arbora experts with the same steps, `arbora/run.sh <target>
+path-scorer|experts|serving-files`, on the settings of `arbora/configs/targets/<target>.sh` (`qwen3.8-27b`,
+`minimax-m3.1-flash`, `glm-5.3-flash`, `qwen3.6-35b-a3b`, `gemma-4-31b-it`). Their training files hold the target's
+answers as token ids, written to Parquet by `arbora/data/common/tokenized_to_parquet.py`
+([data](../arbora/docs/details.md#data)); `arbora/data/regenerate/gen_traj.py` generates the rows from target servers,
+and `gen_traj.sh` starts those servers for GLM-5.3-Flash and MiniMax-M3.1-Flash:
+
+```bash
+bash arbora/data/regenerate/gen_traj.sh run minimax-m3.1-flash <target dir> prompts.jsonl \
+  traj.jsonl
+envs/vllm/bin/python arbora/data/common/tokenized_to_parquet.py traj.jsonl \
+  train.parquet eval.parquet
+export TARGET_MODEL=<target dir> TRAIN_DATA=train.parquet EVAL_DATA=eval.parquet
+export DRAFTER=<drafter dir>
+arbora/run.sh minimax-m3.1-flash path-scorer runs/minimax-m3.1-flash/path-scorer
+```
+
+`DRAFTER` is the released drafter on MiniMax-M3.1-Flash, GLM-5.3-Flash and Qwen3.6-35B-A3B. On Gemma-4-31B-it it is the
+released drafter converted from the speculators format by `arbora/path_scorer/export_d2_for_sglang.py`. GLM-5.3-Flash
+trains on two nodes; the header of its preset gives the commands
+([details](../arbora/docs/details.md#7-other-targets-the-vllm-engine)).
+
 ## Setup for the measurements
 
 ```bash
 envs/sglang-main/bin/python arbora/serving/build_serving.py d2-chain-samp d2-tree-samp \
-  d2-arbora-experts-samp d2-arbora-experts-nsweep
+  d2-arbora-experts-samp d2-arbora-experts-nsweep d2-tree-swa d2-gemma d2-gemma-tree \
+  d2-gemma-experts
 envs/sglang-glm/bin/python arbora/serving/build_serving.py glm-samp minimax-samp
 envs/aurora/bin/hf download arbora-anon/arbora-public-benchmarks --repo-type dataset \
   --local-dir arbora/data/public/built
 
 R=arbora/serving; F=<prompt file in the fixed-500 format>
-export TARGET=<target dir> ARBORA_MODELS=models CUDA_DRIVER_LIB_DIR=<dir with only the driver libraries>
+export TARGET=<target dir> ARBORA_MODELS=models
+export CUDA_DRIVER_LIB_DIR=<dir with only the driver libraries>
 ```
 
 The scripts read the serving files under `ARBORA_MODELS` by the local names listed at the top of
@@ -50,9 +76,11 @@ ln -s "$(realpath $S/experts-path-scorer)" models/qwen3-8b-experts
 ```
 
 The trained weights of the paper load under the same names ([loading the trained weights](models-and-data.md#loading-the-trained-weights)).
-The other targets use the same names with their own prefix (`qwen3.8-27b-`, `glm-5.3-flash-`,
-`minimax-m3.1-flash-`). On GLM-5.3-Flash and MiniMax-M3.1-Flash, the DFlash2 row serves the released drafter, which
-`RELEASED_DRAFTER=<dir>` points to. Model names: `qwen3-8b`, `qwen3.8-27b`, `glm-5.3-flash`, `minimax-m3.1-flash`.
+The other targets use the same names with their own prefix (`qwen3.8-27b-`, `glm-5.3-flash-`, `minimax-m3.1-flash-`,
+`qwen3.6-35b-a3b-`, `gemma-4-31b-it-`, `muse-glimmer-30b-`). On GLM-5.3-Flash, MiniMax-M3.1-Flash, Qwen3.6-35B-A3B and
+Muse-Glimmer-30B, the DFlash2 row serves the released drafter, which `RELEASED_DRAFTER=<dir>` points to; on
+Gemma-4-31B-it it serves `gemma-4-31b-it-drafter`, the converted drafter. Model names: `qwen3-8b`, `qwen3.8-27b`,
+`glm-5.3-flash`, `minimax-m3.1-flash`, `qwen3.6-35b-a3b`, `gemma-4-31b-it`, `muse-glimmer-30b`.
 Rows: `target`, `dflash2`, `arbora-no-experts`, `arbora-no-scorer` (Arbora w/o path scorer), `arbora`.
 
 ## Public benchmarks
@@ -66,8 +94,31 @@ its own server, DFlash2 and Arbora alternate over three rounds, and every reques
 | T = 1 | the same with `--temperature 1.0` (round k uses seed k) and `--out runs/pub/<model>/t1/<set>`; summary: `python3 $R/summarize_rounds.py runs/pub/<model>/t1/<set> --rule fastest-al-mean` (tok/s of the fastest round, AL the mean of the three rounds) |
 | Speedup over the target alone | `bash $R/run_rounds.sh <model> --methods target --rounds 1 --max-tokens 512 --eval arbora/data/public/built/<set>.jsonl --out runs/pub/<model>/t0/<set>`, on the same GPUs, at T = 0 |
 
-The sets are `humaneval`, `mbpp_full`, `gsm8k`, `math500` and `mt_bench_turn1`, and on Qwen3-8B and Qwen3.8-27B also
-`mt_bench_turn2_<model>`, the second turn after the target's own answer to the first.
+On Qwen3-8B and Qwen3.8-27B, the sets are `humaneval`, `mbpp_full`, `gsm8k`, `math500`, `mt_bench_turn1` and
+`mt_bench_turn2_<model>`, the second turn after the target's own answer to the first. `arbora/measure/pub_qwen.sh` runs
+all six sets at both temperatures; `arbora/measure/collect_pub.py` and `merge_pub.py` compute the cells and the gains.
+
+On GLM-5.3-Flash and MiniMax-M3.1-Flash, the six sets are served in order from one file, `pub6_<model>.jsonl`, whose
+domain label is the set name. `arbora/measure/pub_big.sh` runs DFlash2 and Arbora over three rounds at T = 0 and
+T = 1 on it, and `collect_pub.py` splits the cells by set:
+
+```bash
+envs/aurora/bin/hf download arbora-anon/arbora-public-benchmarks pub6_glm-5.3-flash.jsonl \
+  --repo-type dataset --local-dir arbora/data/public/built
+ARBORA_ROOT=$PWD/arbora OUT=runs RELEASED_DRAFTER=<released drafter dir> \
+  bash arbora/measure/pub_big.sh glm-5.3-flash t0 t1
+python3 arbora/measure/collect_pub.py runs/pub/glm-5.3-flash glm-5.3-flash 0 > glm-t0.json
+python3 arbora/measure/collect_pub.py runs/pub/glm-5.3-flash glm-5.3-flash 1 > glm-t1.json
+python3 arbora/measure/merge_pub.py values.json <target-alone cells.json> glm-t0.json glm-t1.json
+```
+
+The same runs without the driver: `bash $R/run_rounds.sh <model> --methods "dflash2 arbora" --rounds 3
+--max-tokens 512 --warmup-passes 0 --eval arbora/data/public/built/pub6_<model>.jsonl --out runs/pub/<model>/public-t0`
+(and `--temperature 1.0` with `public-t1`), summarized per set by
+`python3 $R/summarize_rounds.py runs/pub/<model>/public-t0 --by-domain --rule fastest` (T = 1:
+`--rule fastest-al-mean`). `merge_pub.py` reads the target-alone cells from the row `target` on the same file, one round
+at T = 0: `bash $R/run_rounds.sh <model> --methods target --rounds 1 --max-tokens 512 --eval <the same file> --out
+runs/pub-target/<model>/public-t0`, then `python3 arbora/measure/collect_pub.py runs/pub-target/<model> <model> 0 target`.
 
 ## Fixed-500, ablation, tokens verified per step, high load
 
@@ -83,10 +134,15 @@ tokens.
 | AL gain per domain (Appendix D.2) | `python3 $R/summarize_rounds.py runs/f500/<model>/t0 --by-domain` |
 | Tokens verified per step N = 32, 64, 128 (Figure 3; Appendix C.4) | `bash $R/run_rounds.sh <model> --methods "arbora-no-experts arbora" --tokens-per-step <N> --rounds 3 --passes 1 --max-tokens 128 --eval $F --out runs/nscan/<model>/n<N>`; at N = 64 also `arbora-no-scorer`. Qwen3.8-27B: `--rounds 1 --max-running 1`. Summary: `python3 $R/summarize_rounds.py runs/nscan/<model>/n<N> --rule fastest` |
 | High load (Section 4.4; Appendix C.5) | per round and row: `bash $R/run_bench.sh <model> <row> --concurrency "4 8 16 32" --max-running 32 --eval-repeat 3 --passes 1 --max-tokens 128 --eval $F --out runs/load/<model>/<row>/r<k>` with rows `dflash2` and `arbora-no-experts`, five rounds, the order of the rows changing every round; Qwen3.8-27B: `--concurrency "4 8 16"`. Summary: `python3 $R/summarize_rounds.py runs/load/<model> --rule fastest --level <C>` |
+| Qwen3.6-35B-A3B and Gemma-4-31B-it (Appendix D.3, More Targets) | `bash $R/run_rounds.sh <qwen3.6-35b-a3b\|gemma-4-31b-it> --methods "dflash2 arbora-no-experts arbora" --rounds 2 --passes 2 --max-tokens 128 --eval $F --out runs/f500/<model>/t0`; Muse-Glimmer-30B: `--methods "dflash2 arbora-no-experts"`. Summary: `--rule passes3` |
 | Time per step (Appendix C.6) | Qwen3-8B: `bash $R/profile/profile_step.sh qwen3-8b <row> --eval $F --out runs/profile/qwen3-8b/<row>`; Qwen3.8-27B: `bash $R/profile/profile_step.sh qwen3.8-27b <row> --eval $F --out runs/profile/qwen3.8-27b/<row> --levels "1 16"` |
 
 From four concurrent requests on, the server runs no Arbora experts, so the Arbora cells of the high-load table are the
 `arbora-no-experts` measurements.
+
+Drivers in `arbora/measure/`: `q8_serving.sh` (Qwen3-8B) and `q27_serving.sh` (Qwen3.8-27B) for the rows at T = 0,
+`f500_extra.sh` for Arbora w/o path scorer and the rows at T = 1, with `collect_rows.py` and `collect_domains.py`;
+`nscan.sh` with `nscan_read.py`; `load.sh` with `collect_load.py` and `merge_load.py`.
 
 ## Measurement protocol
 
@@ -123,4 +179,6 @@ Every run uses `arbora/online/run_live.sh` with the files of the README's step 4
 `arbora/data/swe/build_swe_train_prompts.py`, `arbora/data/swe/generate_swe_answers.sh`,
 `arbora/data/swe/build_swe500.py` and `arbora/data/online/build_stream.py`, whose default seed gives the paper's order.
 `arbora/online/online_eval.py --port <server port> --out <stem> <set>.jsonl:<max new tokens> ...` measures the AL and
-throughput of the served weights on held-out sets.
+throughput of the served weights on held-out sets. `arbora/measure/online_run.sh` runs one group with its held-out
+measurements (`GROUP=arbora-expert`, `arbora-expert-scorer` or `dflash2-lr1e-5` for the three runs above), and
+`collect_online.py` and `merge_online.py` compute the rows of the table.

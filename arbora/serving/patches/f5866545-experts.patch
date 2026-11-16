@@ -390,13 +390,13 @@
 +    global H, I_SH, I_E, NT_GU, NT_DN, KB_GU, KB_DN, ENB0, ENB1, ENKB0, ENKB1, _mod
 +    if (h, i_sh, i_e) == (H, I_SH, I_E):
 +        return
-+    if h % 512 or i_sh % 64 or i_e % 64:
++    if h % 256 or i_sh % 64 or i_e % 64:
 +        raise ValueError(f"exd27: unsupported dimensions hidden={h}, mlp={i_sh}, expert={i_e}")
 +    H, I_SH, I_E = h, i_sh, i_e
 +    NT_GU, NT_DN = 2 * i_sh // 128, h // 128          # output tiles of gate/up and of down
 +    KB_GU, KB_DN = h // 64, i_sh // 64                # K blocks of the frozen MLP
 +    ENB0, ENKB0 = i_e // 64, h // 256                 # experts' gate/up: output blocks, K blocks
-+    ENB1, ENKB1 = h // 512, i_e // 64                 # experts' down
++    ENB1, ENKB1 = (h + 511) // 512, i_e // 64         # experts' down; the last output block holds 256 rows when h % 512 == 256
 +    _mod = None
 +
 +
@@ -473,11 +473,11 @@
 +    t = torch.arange(4, device=dev).view(1, 1, 1, 1, 1, 4, 1, 1)
 +    wd = torch.arange(2, device=dev).view(1, 1, 1, 1, 1, 1, 2, 1)
 +    p = pk.view(1, 1, 1, 1, 1, 1, 1, 8)
-+    rows = 512 * b + 64 * w + 8 * j + n
++    rows = (512 * b + 64 * w + 8 * j + n).clamp(max=H - 1)   # rows past H (a 256-row last block) are never written
 +    kk = kb * 64 + wd * 32 + 2 * t + p
 +    cs, ss = [], []
 +    rs = (512 * torch.arange(ENB1, device=dev).view(ENB1, 1, 1, 1, 1) + 64 * torch.arange(8, device=dev).view(1, 1, 8, 1, 1)
-+          + 8 * torch.arange(8, device=dev).view(1, 1, 1, 8, 1) + torch.arange(8, device=dev).view(1, 1, 1, 1, 8))
++          + 8 * torch.arange(8, device=dev).view(1, 1, 1, 8, 1) + torch.arange(8, device=dev).view(1, 1, 1, 1, 8)).clamp(max=H - 1)
 +    gs = torch.arange(ENKB1, device=dev).view(1, ENKB1, 1, 1, 1)
 +    for e in range(E):
 +        nib = torch.stack([qd[e] & 0xF, qd[e] >> 4], -1).reshape(qd.shape[1], -1)
@@ -1098,8 +1098,8 @@
          block = int(MDRAFT.BLOCK)
          n = x.shape[0]
          x = x.contiguous()
-+        if (FEXP and STREAM and getattr(router, "_d2m_fm", None) is not None and block == 16 and 16 < n <= 128
-+                and n % 16 == 0):
++        if (FEXP and STREAM and getattr(router, "_d2m_fm", None) is not None and block == 16
++                and n in (32, 64, 128)):
 +            side = getattr(router, "_d2m_side", None)
 +            if side is None:
 +                side = router._d2m_side = torch.cuda.Stream(device=x.device)
@@ -1117,7 +1117,7 @@
 +            main.wait_event(join)
 +            return sp + ex
 +        if (FMLP and not MDRAFT.SHARED_DRAFTER0
-+                and getattr(router, "_d2m_fm", None) is not None and block == 16 and 16 < n <= 128 and n % 16 == 0):
++                and getattr(router, "_d2m_fm", None) is not None and block == 16 and n in (32, 64, 128)):
 +            return fused_partial(x, router)
          if STREAM:
              side = getattr(router, "_d2m_side", None)
@@ -1469,7 +1469,7 @@
 +    return out
 --- a/sglang/srt/models/exd_fused27.cu
 +++ b/sglang/srt/models/exd_fused27.cu
-@@ -0,0 +1,526 @@
+@@ -0,0 +1,529 @@
 +#include <cuda_runtime.h>
 +#include <cuda_bf16.h>
 +#include <cuda.h>
@@ -1578,7 +1578,7 @@
 +#ifndef EXD_IE
 +#define EXD_IE 1088
 +#endif
-+static_assert(EXD_H % 512 == 0 && EXD_ISH % 64 == 0 && EXD_IE % 64 == 0, "exd27: unsupported model dimensions");
++static_assert(EXD_H % 256 == 0 && EXD_ISH % 64 == 0 && EXD_IE % 64 == 0, "exd27: unsupported model dimensions");
 +template <int PH> struct Shape;
 +template <> struct Shape<0> {
 +  static constexpr int K = EXD_H, NOUT = EXD_ISH, NTILE = 2 * EXD_ISH / 128;
@@ -1586,7 +1586,7 @@
 +};
 +template <> struct Shape<1> {
 +  static constexpr int K = EXD_ISH, NOUT = EXD_H, NTILE = EXD_H / 128;
-+  static constexpr int EKB = 64, ENKB = EXD_IE / 64, ENB = EXD_H / 512, EN = EXD_IE, EG = 64, SCB = 1024, LDX = 72;
++  static constexpr int EKB = 64, ENKB = EXD_IE / 64, ENB = (EXD_H + 511) / 512, EN = EXD_IE, EG = 64, SCB = 1024, LDX = 72;
 +};
 +
 +struct Params {
@@ -1840,7 +1840,8 @@
 +              cbar();
 +              if (ct == 0) {
 +                if (ns > 1) p.ctr[2 + tile] = 0;
-+                if (p.nunits > 0 && atomicAdd(p.ctr + 2 + S::NTILE + S::ENB + b, 1) == 3) {
++                const int ntb = S::NTILE - 4 * b < 4 ? S::NTILE - 4 * b : 4;   // 128-row tiles in this 512-row block
++                if (p.nunits > 0 && atomicAdd(p.ctr + 2 + S::NTILE + S::ENB + b, 1) == ntb - 1) {
 +                  p.ctr[2 + S::NTILE + b] = 0; p.ctr[2 + S::NTILE + S::ENB + b] = 0;
 +                }
 +              }
@@ -1916,8 +1917,10 @@
 +            for (int j = 0; j < 8; ++j) {
 +              const float* src = j < 4 ? ea + 4 * j : eb + 4 * (j - 4);
 +              const int c = b * 512 + warp * 64 + j * 8 + 2 * t;
-+              __stcg(reinterpret_cast<__nv_bfloat162*>(p.eout + (size_t)(u * 16 + g) * S::NOUT + c), __floats2bfloat162_rn(src[0], src[1]));
-+              __stcg(reinterpret_cast<__nv_bfloat162*>(p.eout + (size_t)(u * 16 + g + 8) * S::NOUT + c), __floats2bfloat162_rn(src[2], src[3]));
++              if (c < S::NOUT) {   // a last block of 256 rows: the upper half is not part of the output
++                __stcg(reinterpret_cast<__nv_bfloat162*>(p.eout + (size_t)(u * 16 + g) * S::NOUT + c), __floats2bfloat162_rn(src[0], src[1]));
++                __stcg(reinterpret_cast<__nv_bfloat162*>(p.eout + (size_t)(u * 16 + g + 8) * S::NOUT + c), __floats2bfloat162_rn(src[2], src[3]));
++              }
 +            }
 +            __threadfence();
 +            cbar();

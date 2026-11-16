@@ -59,6 +59,9 @@ points of the Qwen3-8B DFlash2 drafter and of the Qwen3.8-27B path scorer and Ar
 | Qwen3.8-27B | the drafter with the Arbora experts and the path scorer (row Arbora) | [`arbora-anon/arbora-qwen3.8-27b-experts-v2`](https://huggingface.co/arbora-anon/arbora-qwen3.8-27b-experts-v2) | 6.52 GB | Apache-2.0 |
 | MiniMax-M3.1-Flash | the path scorer | [`arbora-anon/arbora-minimax-m3.1-flash-path-scorer-v2`](https://huggingface.co/arbora-anon/arbora-minimax-m3.1-flash-path-scorer-v2) | 0.21 GB | MiniMax Community License |
 | MiniMax-M3.1-Flash | the drafter with the Arbora experts and the path scorer (row Arbora), without the target's embedding and output head, which the server takes from the target | [`arbora-anon/arbora-minimax-m3.1-flash-experts-v2`](https://huggingface.co/arbora-anon/arbora-minimax-m3.1-flash-experts-v2) | 6.51 GB | MiniMax Community License |
+| Qwen3.6-35B-A3B | the path scorer, trained on the released drafter `incoai/Qwen3.6-35B-A3B-DFlash2` | [`arbora-anon/arbora-qwen3.6-35b-a3b-path-scorer-v2`](https://huggingface.co/arbora-anon/arbora-qwen3.6-35b-a3b-path-scorer-v2) | 0.26 GB | Apache-2.0 |
+| Qwen3.6-35B-A3B | the released drafter with the Arbora experts and the path scorer (row Arbora) | [`arbora-anon/arbora-qwen3.6-35b-a3b-experts`](https://huggingface.co/arbora-anon/arbora-qwen3.6-35b-a3b-experts) | 1.51 GB | Apache-2.0 |
+| Muse-Glimmer-30B | the path scorer of the released drafter `z-lab/Muse-Glimmer-30B-DFlash2` (row Arbora w/o experts), file `muse-glimmer-30b-path-scorer.safetensors` | [`arbora-anon/arbora-muse-glimmer-30b-path-scorer`](https://huggingface.co/arbora-anon/arbora-muse-glimmer-30b-path-scorer) | 0.21 GB | Apache-2.0; the usage policy of Muse-Glimmer-30B applies |
 | Qwen3-8B | the DFlash drafter, five epochs from `z-lab/Qwen3-8B-DFlash-b16`: the start of the DFlash2 drafter | [`arbora-anon/arbora-qwen3-8b-drafter`](https://huggingface.co/arbora-anon/arbora-qwen3-8b-drafter) | 2.10 GB | Apache-2.0 |
 | Qwen3.8-27B | the drafter (row DFlash2): `z-lab/Qwen3.8-27B-DFlash2` trained for three more epochs, in the speculators format | [`arbora-anon/arbora-qwen3.8-27b-drafter`](https://huggingface.co/arbora-anon/arbora-qwen3.8-27b-drafter) | 8.93 GB | Apache-2.0 |
 
@@ -75,12 +78,12 @@ the same files under `ARBORA_MODELS` by the local names that `arbora/serving/met
 
 | Row | `DRAFT=` of `serve.sh` | Name under `ARBORA_MODELS` |
 |---|---|---|
-| DFlash2 | the DFlash2 drafter | `<model>-drafter` (Qwen3-8B, Qwen3.8-27B); MiniMax-M3.1-Flash serves the released drafter (`RELEASED_DRAFTER`) |
+| DFlash2 | the DFlash2 drafter | `<model>-drafter` (Qwen3-8B, Qwen3.8-27B); MiniMax-M3.1-Flash and Qwen3.6-35B-A3B serve the released drafter (`RELEASED_DRAFTER`) |
 | Arbora w/o experts | the drafter with the path scorer | `<model>-drafter-path-scorer` |
-| Arbora | the `-experts-v2` repository | `<model>-experts-path-scorer` |
+| Arbora | the `-experts-v2` or `-experts` repository | `<model>-experts-path-scorer` |
 | Arbora w/o path scorer | (measurement scripts only) | `<model>-experts` on Qwen3-8B and Qwen3.8-27B: the same `-experts-v2` repository; MiniMax-M3.1-Flash reads `minimax-m3.1-flash-experts-path-scorer` |
 
-`<model>` is `qwen3-8b`, `qwen3.8-27b` or `minimax-m3.1-flash`. The drafter with the path scorer is built from the
+`<model>` is `qwen3-8b`, `qwen3.8-27b`, `minimax-m3.1-flash` or `qwen3.6-35b-a3b`. The drafter with the path scorer is built from the
 drafter and the path-scorer file, for example on Qwen3-8B:
 
 ```bash
@@ -93,7 +96,10 @@ envs/aurora/bin/python arbora/path_scorer/build_scorer_export.py $M/qwen3-8b-dra
   $M/qwen3-8b-path-scorer/qwen3-8b-path-scorer.safetensors $M/qwen3-8b-drafter-path-scorer
 ```
 
-On MiniMax-M3.1-Flash, the base of `build_scorer_export.py` is the released drafter `incoai/MiniMax-M3.1-Flash-DFlash2`.
+On MiniMax-M3.1-Flash and Qwen3.6-35B-A3B, the base of `build_scorer_export.py` is the released drafter
+(`incoai/MiniMax-M3.1-Flash-DFlash2`, `incoai/Qwen3.6-35B-A3B-DFlash2`). On Muse-Glimmer-30B, the path scorer goes into
+the released drafter `z-lab/Muse-Glimmer-30B-DFlash2`, and the result is `muse-glimmer-30b-drafter-path-scorer`, the file
+of the row Arbora w/o experts.
 On Qwen3.8-27B, `arbora/path_scorer/export_d2_for_sglang.py <drafter dir> <out dir> --target <Qwen3.8-27B dir>`
 first converts the drafter from the speculators format into the serving layout; its output is
 `qwen3.8-27b-drafter` and the base of `build_scorer_export.py`.
@@ -119,5 +125,7 @@ first-turn answers.
 | `gsm8k.jsonl` | GSM8K | MIT |
 | `math500.jsonl` | MATH-500, from PRM800K and MATH | MIT |
 | `mt_bench_turn1.jsonl` | the 80 MT-Bench prompts, first turn | Apache-2.0 |
-| `mt_bench_turn2_qwen3-8b.jsonl`, `mt_bench_turn2_qwen3.8-27b.jsonl` | the second turn, after the target's own answer to the first | Apache-2.0 |
+| `mt_bench_turn2_<target>.jsonl` for `qwen3-8b`, `qwen3.8-27b`, `glm-5.3-flash` and `minimax-m3.1-flash` | the second turn, after the target's own answer to the first | Apache-2.0 |
 | `pub6.jsonl` | the six Qwen3.8-27B sets in one file, with the set name as the domain label | as above |
+| `pub6_glm-5.3-flash.jsonl` | the six GLM-5.3-Flash sets in one file (2,642 rows; without `mbpp_full:493`, whose prompt is longer than the requests served for this target) | as above |
+| `pub6_minimax-m3.1-flash.jsonl` | the six MiniMax-M3.1-Flash sets in one file (2,643 rows) | as above |

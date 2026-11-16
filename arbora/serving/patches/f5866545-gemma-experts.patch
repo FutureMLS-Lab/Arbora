@@ -1,0 +1,153 @@
+--- a/sglang/srt/layers/attention/triton_backend.py
++++ b/sglang/srt/layers/attention/triton_backend.py
+@@ -200,6 +200,8 @@
+         # Parse args
+         self.skip_prefill = skip_prefill
+         max_bs = model_runner.req_to_token_pool.size
++        # Arbora: with several drafts per request the drafter batch has one row per draft; the pool holds these rows
++        max_bs += int(getattr(model_runner.req_to_token_pool, "_d2m_extra_rows", 0))
+         self.sliding_window_size = model_runner.sliding_window_size
+         self.req_to_token_pool = model_runner.req_to_token_pool
+         self.token_to_kv_pool = model_runner.token_to_kv_pool
+@@ -582,7 +584,8 @@
+             spec_info is not None
+             and getattr(spec_info, "custom_mask", None) is not None
+         ):
+-            custom_mask[: spec_info.custom_mask.shape[0]] = spec_info.custom_mask
++            if spec_info.custom_mask.data_ptr() != custom_mask.data_ptr():
++                custom_mask[: spec_info.custom_mask.shape[0]] = spec_info.custom_mask
+         else:
+             custom_mask = None
+         seq_mask_len = num_draft_tokens * (seq_lens + num_draft_tokens)
+--- a/sglang/srt/models/dflash.py
++++ b/sglang/srt/models/dflash.py
+@@ -1111,8 +1111,8 @@
+                 "DFlash2 selector requires a dense FP16/BF16/FP32 target lm_head "
+                 "or a supported lm_head.quant_method."
+             )
+-        if get_parallel().tp_size == 1:
+-            org = int(self.lm_head.org_vocab_size)
++        if get_parallel().tp_size == 1 or not hasattr(self.lm_head, "shard_indices"):
++            org = int(getattr(self.lm_head, "org_vocab_size", self.lm_head.weight.shape[0]))
+             vals, ids = _radix_topk(
+                 _project_candidate_logits(
+                     hidden, self.lm_head, num_org=org, use_quant_head=use_quant_head
+--- a/sglang/srt/models/dflash2_multi_fast.py
++++ b/sglang/srt/models/dflash2_multi_fast.py
+@@ -1102,9 +1102,12 @@
+     lm = draft_model.lm_head
+     hidden = pred_hidden.reshape(b * g, -1)
+     tp = int(get_parallel().tp_size)
++    if not hasattr(lm, "shard_indices"):
++        tp = 1
+     fused_head = LMH == "triton" and 16 < hidden.shape[0] <= 128 and k == 16 and lm.weight.dtype == torch.bfloat16
+     if tp == 1 and not (LMH_TP1 and fused_head):
+-        logits = D._project_candidate_logits(hidden, lm, num_org=int(lm.org_vocab_size), use_quant_head=False)
++        num_org = int(getattr(lm, "org_vocab_size", lm.weight.shape[0]))
++        logits = D._project_candidate_logits(hidden, lm, num_org=num_org, use_quant_head=False)
+         vals, ids = D._radix_topk(logits, k)
+         start = 0
+     elif fused_head:
+--- a/sglang/srt/models/gemma4_causal.py
++++ b/sglang/srt/models/gemma4_causal.py
+@@ -994,7 +994,7 @@
+ 
+         for layer_idx in range(self.start_layer, self.end_layer):
+             if layer_idx in self.layers_to_capture:
+-                aux_hidden_states.append(hidden_states)
++                aux_hidden_states.append(hidden_states.clone())
+ 
+             if per_layer_inputs is not None:
+                 per_layer_input = per_layer_inputs[:, layer_idx, :]
+--- a/sglang/srt/speculative/dflash2_tree.py
++++ b/sglang/srt/speculative/dflash2_tree.py
+@@ -23,8 +23,9 @@
+ 
+     lm = draft_model.lm_head
+     k = draft_model.candidate_selector.top_k
+-    if get_parallel().tp_size == 1:
+-        logits = D._project_candidate_logits(hidden, lm, num_org=int(lm.org_vocab_size), use_quant_head=False)
++    if get_parallel().tp_size == 1 or not hasattr(lm, "shard_indices"):
++        num_org = int(getattr(lm, "org_vocab_size", lm.weight.shape[0]))
++        logits = D._project_candidate_logits(hidden, lm, num_org=num_org, use_quant_head=False)
+         ids, vals, lse = TK.topk_lse(logits, k)
+         return ids, vals, lse
+     shard = lm.shard_indices
+@@ -137,10 +138,16 @@
+     return b
+ 
+ 
++def _reads_tree_columns_only(fb):
++    if __import__("os").environ.get("ARBORA_D2_HOST_FULL_MASK", "0") == "1":
++        return type(fb).__name__ == "FlashAttentionBackend"
++    return type(fb).__name__ in ("FlashAttentionBackend", "TritonAttnBackend")
++
++
+ def _tree_mask(w, batch, bs, n, prefix_lens, anc, device):
+     fb = _full_attn_backend(w)
+     vm = getattr(fb, "verify_mask", None)
+-    if vm is not None and vm.fits(bs) and vm.mode.name == "FULL_MASK":
++    if vm is not None and vm.fits(bs) and vm.mode.name == "FULL_MASK" and _reads_tree_columns_only(fb):
+         pre = prefix_lens.to(torch.int64)
+         row_len = (pre + n).repeat_interleave(n)
+         start = torch.cumsum(row_len, 0) - row_len
+@@ -213,7 +220,7 @@
+     positions = bufs["positions"][: bs * n]
+     fb = _full_attn_backend(w)
+     vm = getattr(fb, "verify_mask", None)
+-    if vm is not None and vm.fits(bs) and vm.mode.name == "FULL_MASK":
++    if vm is not None and vm.fits(bs) and vm.mode.name == "FULL_MASK" and _reads_tree_columns_only(fb):
+         TK.tree_prep(block_ids[:, 0], src["tokens"][:bs], depth, anc, prefix_lens, draft_tokens, positions, vm.buffer)
+         custom_mask = vm.buffer
+     else:
+--- a/sglang/srt/speculative/dflash_utils.py
++++ b/sglang/srt/speculative/dflash_utils.py
+@@ -203,7 +203,7 @@
+             break
+         backend = full_backend
+     backend_name = type(backend).__name__
+-    if __import__("os").environ.get("ARBORA_D2_TREE") == "1" and backend_name in ("FlashInferAttnBackend", "FlashAttentionBackend"):
++    if __import__("os").environ.get("ARBORA_D2_TREE") == "1" and backend_name in ("FlashInferAttnBackend", "FlashAttentionBackend", "TritonAttnBackend"):
+         return backend_name, True
+     return backend_name, (backend_name not in _DFLASH_VERIFY_SKIP_CUSTOM_MASK_BACKENDS)
+ 
+--- a/sglang/srt/speculative/dflash_worker_v2.py
++++ b/sglang/srt/speculative/dflash_worker_v2.py
+@@ -3,6 +3,7 @@
+ from dataclasses import replace
+ from typing import List, Optional, Tuple
+ 
++import os
+ import torch
+ 
+ from sglang.kernels.ops.speculative.cache_locs import (
+@@ -186,6 +187,16 @@
+     return out_tokens, accept_len.to(torch.int32) + 1
+ 
+ 
++class _ArboraPlainEmbedding(torch.nn.Module):
++
++    def __init__(self, scaled):
++        super().__init__()
++        self.scaled = scaled
++
++    def forward(self, input_ids):
++        return torch.nn.functional.embedding(input_ids, self.scaled.weight)
++
++
+ def _resolve_dflash_embedding_module(draft_model, target_model):
+     if getattr(draft_model, "is_nemotron_35_draft", False):
+         embed_module = draft_model.get_input_embeddings()
+@@ -194,7 +205,11 @@
+                 "Nemotron 3.5 DFLASH draft requires its checkpoint embedding."
+             )
+         return embed_module
+-    return target_model.get_input_embeddings()
++    embed_module = target_model.get_input_embeddings()
++    scale = getattr(embed_module, "embed_scale", None)
++    if scale is not None and float(scale) != 1.0 and os.environ.get("ARBORA_D2_EMBED_KEEP_SCALE", "0") != "1":
++        return _ArboraPlainEmbedding(embed_module)
++    return embed_module
+ 
+ 
+ def _is_all_greedy(sampling_info) -> bool:

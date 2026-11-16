@@ -11,7 +11,10 @@ computed from the unrounded measurements; the mean gain is averaged over the six
 target's own answer to turn 1. On GLM-5.3-Flash, MBPP omits one problem whose prompt is too long for tree verification.
 The target alone runs one round at T = 0 on the same GPUs.
 
-The benchmark files are on [Hugging Face](https://huggingface.co/datasets/arbora-anon/arbora-public-benchmarks).
+The benchmark files of all four targets are on
+[Hugging Face](https://huggingface.co/datasets/arbora-anon/arbora-public-benchmarks): the five sets that do not depend on
+the target, the second MT-Bench turn of each target (`mt_bench_turn2_<target>.jsonl`), and the six sets in one file for
+Qwen3.8-27B (`pub6.jsonl`), GLM-5.3-Flash and MiniMax-M3.1-Flash (`pub6_<target>.jsonl`).
 
 ## T = 0
 

@@ -16,8 +16,8 @@ usage: build_8b_expert_init.sh <experts|e4-eighth|e4-quarter|swe> <drafter hf di
   e4-quarter  the trained drafter + 4 random quarter-width (3,072) experts per layer, for
               qwen3-8b-arbora-experts-e4-quarter.yaml:
                 steps 1 and 2 above   3. widen_8b_experts.py --width 3072 --seed 3   new draws for the other 1,536 units
-  swe         the LR-6e-4 drafter + 2 quarter-width (3,072) experts per layer, for qwen3-8b-swe-expert.yaml
-              (only expert 0 is ever used):
+  swe         the LR-6e-4 drafter + 2 quarter-width (3,072) experts per layer (only expert 0 is ever
+              used; arbora/configs/ has no training config for it):
                 1. as above   2. slice_8b_experts.py --width 3072 --experts 2
               <drafter hf dir>: <qwen3-8b-drafter-lr6e4 run>/checkpoints/iter_0066625/hf
 Intermediate directories are written next to <out dir> and removed at the end.

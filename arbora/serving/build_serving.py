@@ -55,6 +55,8 @@ STACKS = {
     "d2-gemma": (F58, ["f5866545-base", "f5866545-gemma"], "Gemma-4-31B-it: target alone and DFlash2"),
     "d2-gemma-tree": (F58, ["f5866545-base", "f5866545-gemma", "f5866545-gemma-tree"],
                       "Gemma-4-31B-it: DFlash2 + DDTree, and its drafter with the path scorer (tree verification)"),
+    "d2-gemma-experts": (F58, ["f5866545-base", "f5866545-experts", "f5866545-gemma-experts"],
+                         "Gemma-4-31B-it: Arbora (Arbora experts and the path scorer, tree verification)"),
     "minimax": (A03, ["03aba9e-glm", "03aba9e-minimax"],
                 "MiniMax-M3.1-Flash: target alone, DFlash2, Arbora w/o experts, Arbora"),
     "minimax-samp": (A03, ["03aba9e-glm", "03aba9e-minimax", "03aba9e-minimax-sampling"],

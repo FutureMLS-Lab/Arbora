@@ -48,7 +48,19 @@ def main():
     missing = set(sel) - set(tensors)
     assert not missing, missing
     save_file(tensors, os.path.join(a.out, "model.safetensors"), metadata=meta)
-    shutil.copy(os.path.join(a.base, "config.json"), os.path.join(a.out, "config.json"))
+    import json
+
+    with open(os.path.join(a.base, "config.json")) as f:
+        cfg = json.load(f)
+    if "dflash_config" in cfg and cfg.get("v_head_dim") not in (None, cfg.get("head_dim")):
+        # a DFlash2 drafter's V heads are as wide as its K heads. The trainer's export writes its config default (128)
+        # as v_head_dim, and SGLang sizes the drafter's KV pool by it: too narrow for a drafter with wider heads
+        # (Gemma-4-31B-it: 256) once the drafts' own K/V rows are stored (several drafts per request).
+        cfg["v_head_dim"] = cfg["head_dim"]
+        with open(os.path.join(a.out, "config.json"), "w") as f:
+            json.dump(cfg, f, indent=2)
+    else:
+        shutil.copy(os.path.join(a.base, "config.json"), os.path.join(a.out, "config.json"))
     print("wrote", a.out, "tensors", len(tensors), "replaced", sorted(sel))
 
 

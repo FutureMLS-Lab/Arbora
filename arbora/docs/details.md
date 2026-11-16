@@ -11,9 +11,11 @@ The paper's runs, by target:
 | Qwen3.8-27B | the released drafter, trained for three more epochs with blocks of 16 | 4,000 steps | 1,000 steps |
 | GLM-5.3-Flash | the released drafter, not trained | 1,000 steps | 1,000 steps |
 | MiniMax-M3.1-Flash | the released drafter, not trained | 1,000 steps | 1,000 steps |
+| Qwen3.6-35B-A3B | the released drafter, not trained | 1,000 steps | 1,000 steps |
+| Gemma-4-31B-it | the released drafter, not trained | 1,000 steps | 1,000 steps |
 
-Every path scorer starts from the trained path selector of its drafter. On all four targets the Arbora experts are
-trained with the cross-entropy of the multiple-choice loss, and the drafter and its path selector stay frozen. Every path
+Every path scorer starts from the trained path selector of its drafter. On every target the Arbora experts are trained
+with the cross-entropy of the multiple-choice loss, and the drafter and its path selector stay frozen. Every path
 scorer and every set of Arbora experts is taken at its last training step.
 
 ## Data
@@ -45,24 +47,19 @@ loaded. `prepare.sh` drops evaluation prompts and duplicates, and also prompts t
 `PUBLIC_BUILT` names a directory of public sets (default `arbora/data/public/built`; see
 `arbora/data/common/scan_public_overlap.py`).
 
-**The vLLM targets (Qwen3.8-27B, MiniMax-M3.1-Flash).** The training file holds token ids: one row per answer with
-`id`, `input_ids` (the prompt rendered with the target's chat template and thinking on, followed by the target's answer)
-and `loss_mask` (0 on the prompt, 1 on the answer), cut at 8,192 tokens. `arbora/data/regenerate/gen_traj.sh` generates
-such rows for GLM-5.3-Flash and MiniMax-M3.1-Flash (T = 0, at most 4,096 new tokens, the first 60,000 prompts of a fixed
-shuffled order):
+**The targets served by vLLM during training** (Qwen3.8-27B, MiniMax-M3.1-Flash, GLM-5.3-Flash, Qwen3.6-35B-A3B,
+Gemma-4-31B-it, Muse-Glimmer-30B). The training file holds token ids: one row per answer with `id`, `input_ids` (the
+prompt rendered with the target's chat template and thinking on, followed by the target's answer) and `loss_mask` (0 on
+the prompt, 1 on the answer). `arbora/data/regenerate/gen_traj.sh` generates such rows for GLM-5.3-Flash and
+MiniMax-M3.1-Flash (T = 0, at most 4,096 new tokens, the first 60,000 prompts of a fixed shuffled order), and
+`arbora/data/common/tokenized_to_parquet.py` writes them as the Parquet training and evaluation files that the loader
+reads as tokenized rows (the last 30 rows become `EVAL_DATA`):
 
 ```bash
 bash arbora/data/regenerate/gen_traj.sh run minimax-m3.1-flash <target dir> prompts.jsonl traj.jsonl
-```
-
-The loader recognizes rows that already hold `input_ids` and a loss mask only in a Parquet file, so the rows are
-written to Parquet with these three columns; the paper's runs keep the last 30 rows as `EVAL_DATA`:
-
-```bash
-envs/vllm/bin/python -c "import json, sys, pyarrow as pa, pyarrow.parquet as pq
-rows = [json.loads(l) for l in open(sys.argv[1])]
-cols = lambda part: pa.table({k: [r[k] for r in part] for k in ('id', 'input_ids', 'loss_mask')})
-pq.write_table(cols(rows[:-30]), 'train.parquet'); pq.write_table(cols(rows[-30:]), 'eval.parquet')" traj.jsonl
+envs/vllm/bin/python arbora/data/common/tokenized_to_parquet.py traj.jsonl train.parquet eval.parquet
+TRAIN_DATA=train.parquet EVAL_DATA=eval.parquet DRAFTER=<drafter dir> TARGET_MODEL=<target dir> \
+  arbora/run.sh minimax-m3.1-flash path-scorer runs/minimax-m3.1-flash/path-scorer
 ```
 
 ## Launcher
@@ -81,8 +78,8 @@ of each target (`arbora/configs/targets/<target>.sh`); extra `key=value` argumen
 SGLang layout, which serving loads and the next step starts from). `--help` lists the other variables.
 
 Every training step uses 60 sequences, each with up to 512 blocks of 16 tokens that start at randomly chosen anchors,
-and AdamW with weight decay 0 and gradient clipping at 1.0. On Qwen3-8B, 6 GPUs train and 2 run the target; on
-Qwen3.8-27B and MiniMax-M3.1-Flash, 4 and 4. One epoch of 800K Qwen3-8B rows is 13,325 steps. For another training
+and AdamW with weight decay 0 and gradient clipping at 1.0. On Qwen3-8B, 6 GPUs train and 2 run the target; on the
+other targets, 4 and 4, except GLM-5.3-Flash, whose target takes a second node ([section 7](#7-other-targets-the-vllm-engine)). One epoch of 800K Qwen3-8B rows is 13,325 steps. For another training
 file, set `num_train_steps`, `lr_total_steps` and `checkpoint_milestone_steps` for the same number of epochs
 (`PRETOKENIZE_CACHE=<dir>` in `prepare.sh` writes the kept-row count to `effective_counts.json`). All configs set
 `dataset.length_group_size: 1`, which keeps the order of the training file.
@@ -124,11 +121,11 @@ DRAFTER=<DFlash2 drafter dir> arbora/run.sh <target> path-scorer runs/<target>/p
 ```
 
 Learning rate 1e-4, 2.5% warm-up, cosine decay to 0: 4,000 steps on Qwen3-8B and Qwen3.8-27B (240K responses), 1,000
-steps on MiniMax-M3.1-Flash (one pass over 60K responses). Training with DFlash2's cross-entropy alone instead of the
+steps on GLM-5.3-Flash, MiniMax-M3.1-Flash, Qwen3.6-35B-A3B and Gemma-4-31B-it (one pass over 60K responses). Training with DFlash2's cross-entropy alone instead of the
 tree loss: add `training.dflash2_selector_objective=ce`. `eval/selector_tree_accepted` in `eval_metrics.jsonl` is the
 mean number of target-path tokens per block that the tree contains.
 
-On Qwen3.8-27B and MiniMax-M3.1-Flash, the step reads the drafter's own `config.json` as the drafter config. A
+On every target except Qwen3-8B, the step reads the drafter's own `config.json` as the drafter config. A
 released drafter whose config gives 8 positions per block is first copied with a block size of 16
 (`arbora/scripts/drafter_block16.py`), since Arbora drafts 16 positions with the same weights, as in the paper's runs.
 
@@ -148,7 +145,8 @@ DRAFT=<drafter hf dir> CORPUS=prepared/train.jsonl EVAL=eval.jsonl TARGET=<Qwen3
 ## 4. Arbora experts
 
 Eight Arbora experts per drafter layer, each an MLP with 1/8 of the hidden size of the frozen MLP: 1,536 on Qwen3-8B,
-GLM-5.3-Flash and MiniMax-M3.1-Flash, and 2,176 on Qwen3.8-27B. Draft e adds expert e to the output of the frozen MLP in
+GLM-5.3-Flash and MiniMax-M3.1-Flash, 2,176 on Qwen3.8-27B, 768 on Qwen3.6-35B-A3B and 2,688 on Gemma-4-31B-it
+(`EXPERT_WIDTH` in each target's preset). Draft e adds expert e to the output of the frozen MLP in
 every layer. For each training block, every expert drafts the block without gradients, and only the expert with the
 most accepted tokens trains on it, with a cross-entropy on the target's tokens whose position weights decay with gamma 7
 (ties: the lower weighted cross-entropy). Objective `wta_experts`. The gate and up projections start from
@@ -170,7 +168,7 @@ WARMSTART=inputs/experts-init \
 
 ## 4b. Arbora experts on a DFlash2 drafter
 
-The Arbora experts of the paper, on all four targets. They sit inside each DFlash2 layer, next to the frozen MLP. Each
+The Arbora experts of the paper, on every target. They sit inside each DFlash2 layer, next to the frozen MLP. Each
 expert's draft of a training block follows the path selector's chain, and the expert whose chain matches the target
 longest trains. The objective keeps DFlash2's path-selector cross-entropy; the selector is frozen, and its gradient
 reaches the experts through the hidden states.
@@ -186,12 +184,12 @@ which also sets the block size of the drafter config to 16. Schedules:
 
 - Qwen3-8B: learning rate 1e-3 after 30 warm-up steps, constant until step 1,600, then a cosine decay planned to reach
   zero at step 2,400; the run stops at step 2,000, after 120K sequences.
-- Qwen3.8-27B, GLM-5.3-Flash and MiniMax-M3.1-Flash: learning rate 6e-4 after 11 warm-up steps, constant until step 800,
+- Qwen3.8-27B, GLM-5.3-Flash, MiniMax-M3.1-Flash, Qwen3.6-35B-A3B and Gemma-4-31B-it: learning rate 6e-4 after 11 warm-up steps, constant until step 800,
   then a cosine decay planned to reach zero at step 1,200; the run stops at step 1,000, after 60K sequences.
 
 `serving-files` writes `drafter-path-scorer/` (the drafter with the path scorer, row `arbora-no-experts`) and
 `experts-path-scorer/` (the Arbora experts with the path scorer, row `arbora`), in the layout of the
-`d2-arbora-experts` serving stack (`architectures: DFlash2ExDDraftModel`). For Qwen3.8-27B and MiniMax-M3.1-Flash, the
+`d2-arbora-experts` serving stack (`architectures: DFlash2ExDDraftModel`). On every target except Qwen3-8B, the
 target's hidden states come from the vLLM engine ([section 7](#7-other-targets-the-vllm-engine)).
 
 ## 5. Online learning
@@ -256,6 +254,7 @@ ones, and `build_serving.py --list` shows all:
 | `d2-arbora-experts-nsweep` | main `f5866545` | more than 16 tokens verified per step |
 | `d2-chain-online`, `d2-arbora-experts-online` | main `f5866545` | online learning, with the in-place reload |
 | `d2-tree-swa`, `d2-gemma`, `d2-gemma-tree` | main `f5866545` | Muse-Glimmer-30B and Gemma-4-31B-it |
+| `d2-gemma-experts` | main `f5866545` | Gemma-4-31B-it: Arbora |
 | `minimax`, `minimax-samp`, `glm`, `glm-samp` | main `03aba9e` | MiniMax-M3.1-Flash and GLM-5.3-Flash, at T = 0 and T = 1 |
 | `qwen3-8b`, `ngram` | 0.5.12.post1, main `03aba9e` | the target-only server of the data scripts; the n-gram reference |
 
@@ -273,7 +272,8 @@ ones, and `build_serving.py --list` shows all:
 tok/s of every pass; `--out` writes the output ids.
 
 The paper's measurements use the scripts of the same directory: `methods.sh` holds the server settings of every target
-and row (including `arbora-no-scorer`, Arbora w/o path scorer, and GLM-5.3-Flash), `launch_server.sh` starts one,
+and row (including `arbora-no-scorer`, Arbora w/o path scorer, GLM-5.3-Flash, and Arbora on Qwen3.6-35B-A3B and
+Gemma-4-31B-it), `launch_server.sh` starts one,
 `run_bench.sh` runs passes over a prompt file at one or more numbers of concurrent requests, `run_rounds.sh` alternates
 the rows over rounds, and `summarize_rounds.py` tabulates the rounds. They read the serving files under `ARBORA_MODELS`
 by the local names at the top of `methods.sh`. Every row of a comparison runs on the same GPUs, every run starts a new
@@ -292,19 +292,27 @@ number of verification steps. Two rules give the paper's numbers:
 Measurements with concurrent requests and over the number of tokens verified per step report every cell's fastest
 round (`--rule fastest`). `run_bench.sh` runs one uncounted warm-up pass by default on Qwen3-8B and Qwen3.8-27B rows
 with a drafter (`--warmup-passes` sets another number; the public-benchmark runs use 0).
-`arbora/serving/profile/profile_step.sh <qwen3-8b|qwen3.8-27b> <row>` measures the time per step. The commands for each result of the paper are in [`docs/reproducing.md`](../../docs/reproducing.md).
+`arbora/serving/profile/profile_step.sh <qwen3-8b|qwen3.8-27b> <row>` measures the time per step.
+
+`arbora/measure/` holds the drivers of the paper's measurements (public benchmarks, fixed-500, tokens verified per
+step, high load, online learning), which call `run_rounds.sh`, `run_bench.sh` and the online tools with the paper's
+rounds, and the collectors that compute the reported values from their output; its
+[`README.md`](../measure/README.md) lists every script. The commands for each result of the paper are in
+[`docs/reproducing.md`](../../docs/reproducing.md).
 
 ## 7. Other targets: the vLLM engine
 
-Qwen3.8-27B and MiniMax-M3.1-Flash train with upstream's vLLM engine (`inference.inference_engine_type=vllm`, vLLM nightly
+Every target except Qwen3-8B trains with upstream's vLLM engine (`inference.inference_engine_type=vllm`, vLLM nightly
 `b8c04dd3b`, environment `vllm`). It captures the target layers named by the drafter's `target_layer_ids` (shifted by
 one, vLLM's slot k being the input of layer k) and the last layer, and streams them to the trainer through Mooncake.
-`arbora/configs/targets/<target>.sh` holds what each target needs, with the reason next to each setting:
+`arbora/configs/targets/<target>.sh` holds what each target needs (`qwen3.8-27b`, `minimax-m3.1-flash`,
+`glm-5.3-flash`, `qwen3.6-35b-a3b`, `gemma-4-31b-it`, `muse-glimmer-30b`), with the reason next to each setting:
 
 - engine size and the request limit that keeps vLLM from preempting long requests (a preempted request loses its
-  hidden-state slots): Qwen3.8-27B 2 engines of TP2 with 3 requests each, MiniMax-M3.1-Flash one TP4 engine with 8;
+  hidden-state slots): MiniMax-M3.1-Flash one TP4 engine with 8 requests, GLM-5.3-Flash one TP8 engine with 8, the other
+  targets 2 engines of TP2 with 3 or 4 requests each;
 - rows cut one token below `max_model_len` (a prompt of exactly `max_model_len` tokens is rejected);
-- the Mooncake segment per engine (128 GB for Qwen3.8-27B, 192 GB for MiniMax-M3.1-Flash);
+- the Mooncake segment per engine (192 GB for MiniMax-M3.1-Flash and GLM-5.3-Flash, 128 GB for the others);
 - MiniMax-M3.1-Flash's vLLM flags (Marlin MoE kernels, fp8 KV and indexer cache, eager mode, hybrid KV manager off);
 - the target's weight names (`model.embedding_key`, `model.norm_key`, `model.lm_head_key`).
 
@@ -316,8 +324,15 @@ The Arbora experts train with the cross-entropy on the data token, the target's 
 `training.dflash_target_kl=true` with `inference.store_last_hidden_states=true` replaces it by the KL from the target's
 distribution (its last hidden state through its own final norm and output head); no preset uses it.
 
-GLM-5.3-Flash: its FP8 target fills an 8-GPU node, so in the paper's runs the target serves on a second node (one TP8
-vLLM engine) and six GPUs of the first node train, with Ray across both nodes and Mooncake over the network.
+The Gemma-4-31B-it drafter is the released drafter converted from the speculators format by
+`arbora/path_scorer/export_d2_for_sglang.py`.
+
+GLM-5.3-Flash trains on two nodes: its FP8 target fills one 8-GPU node (one TP8 vLLM engine), six GPUs of the other node
+train, and the hidden states travel between the nodes through Mooncake. The header of
+`arbora/configs/targets/glm-5.3-flash.sh` gives the commands that start one Ray cluster over the two nodes. `run.sh`
+then runs on the training node with `TRAIN_NODE_IP` (the training node), `TARGET_NODE_IP` (the target node) and
+`RAY_ADDRESS` (the Ray cluster, `TRAIN_NODE_IP:<port>`); the target model, the checkout and the environments sit at the
+same paths on both nodes.
 
 ## Notes
 

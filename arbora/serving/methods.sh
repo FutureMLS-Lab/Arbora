@@ -33,11 +33,14 @@
 #   arbora             Arbora: eight Arbora experts, tree of the path scorer
 #   ngram              n-gram lookup, no drafter (models qwen3-8b-upstream and qwen3.8-27b-upstream only)
 # The three more targets (qwen3.6-35b-a3b, muse-glimmer-30b, gemma-4-31b-it) and the released drafters
-# (qwen3.8-27b-released, qwen3-8b-released) have target, dflash2, ddtree and arbora-no-experts. Models qwen3-8b-upstream
+# (qwen3.8-27b-released, qwen3-8b-released) have target, dflash2, ddtree and arbora-no-experts; qwen3.6-35b-a3b and
+# gemma-4-31b-it also have arbora (stacks d2-arbora-experts and d2-gemma-experts). Models qwen3-8b-upstream
 # and qwen3.8-27b-upstream are the same targets on unpatched SGLang: target, dflash2 with the released drafter, and ngram.
 #
 # Checkpoints of this paper: arbora-anon/<name> on Hugging Face; every script also takes local
-# directories. Default local names under ARBORA_MODELS (override with TARGET, DRAFT, PATH_SCORER, CHAIN_SELECTOR):
+# directories. A repository that holds a model (config.json, model.safetensors) is downloaded into a directory
+# with the local name; a single .safetensors file is linked or renamed to its local name. Default local names under
+# ARBORA_MODELS (override with TARGET, DRAFT, PATH_SCORER, CHAIN_SELECTOR):
 #   qwen3-8b-drafter                       arbora-anon/arbora-qwen3-8b-dflash2-drafter: the Qwen3-8B DFlash2 drafter in
 #                                          the SGLang layout, with its own path selector (the DFlash2 chain)
 #   qwen3-8b-drafter-path-scorer           the same with the path scorer of arbora-anon/arbora-qwen3-8b-path-scorer-v2
@@ -46,11 +49,13 @@
 #                                          drafter, with the same path scorer
 #   qwen3-8b-experts                       the same file serves the row without the path scorer (the tree is then scored
 #                                          by the drafts' own probabilities and the selector is not read)
-# Model qwen3-8b-dflash (the DFlash drafter of the experiments that were measured with it):
+# Model qwen3-8b-dflash (the DFlash drafter of the experiments that use it):
 #   qwen3-8b-dflash-drafter                arbora-anon/arbora-qwen3-8b-drafter (HF format)
 #   qwen3-8b-dflash-selector.safetensors   arbora-anon/arbora-qwen3-8b-selector-ce: CE-trained DFlash2 path selector for it,
-#                                          used by the DFlash2 chain
-#   qwen3-8b-dflash-path-scorer.safetensors  arbora-anon/arbora-qwen3-8b-path-scorer (tree loss, step 12,000)
+#                                          used by the DFlash2 chain (the repository's qwen3-8b-selector.safetensors,
+#                                          linked or renamed to this name)
+#   qwen3-8b-dflash-path-scorer.safetensors  arbora-anon/arbora-qwen3-8b-path-scorer (tree loss, step 12,000; the
+#                                          repository's qwen3-8b-path-scorer.safetensors, linked or renamed to this name)
 #   qwen3-8b-dflash-experts                arbora-anon/arbora-qwen3-8b-experts (HF format)
 #   qwen3.8-27b-drafter                    arbora-anon/arbora-qwen3.8-27b-drafter converted to the SGLang layout
 #                                          (arbora/path_scorer/export_d2_for_sglang.py)
@@ -64,10 +69,20 @@
 #                                          selector (arbora/path_scorer/build_scorer_export.py)
 #   minimax-m3.1-flash-experts-path-scorer arbora-anon/arbora-minimax-m3.1-flash-experts-v2 (with the same path scorer;
 #                                          serves the rows with and without the path scorer)
-#   qwen3.6-35b-a3b-drafter-path-scorer    the released drafter with arbora-anon/arbora-qwen3.6-35b-a3b-path-scorer
+#   qwen3.6-35b-a3b-drafter-path-scorer    the released drafter (incoai/Qwen3.6-35B-A3B-DFlash2) with the path scorer of
+#                                          arbora-anon/arbora-qwen3.6-35b-a3b-path-scorer-v2 in place of its path
+#                                          selector (arbora/path_scorer/build_scorer_export.py)
+#   qwen3.6-35b-a3b-experts-path-scorer    arbora-anon/arbora-qwen3.6-35b-a3b-experts (the drafter, the Arbora experts
+#                                          and the same path scorer)
 #   muse-glimmer-30b-drafter-path-scorer   the released drafter with arbora-anon/arbora-muse-glimmer-30b-path-scorer
-#   gemma-4-31b-it-drafter-path-scorer     gemma-4-31b-it-drafter with arbora-anon/arbora-gemma-4-31b-it-path-scorer
-# No weights derived from the GLM-5.3-Flash drafter are distributed. Train them with arbora/docs/details.md and export to:
+#   gemma-4-31b-it-drafter-path-scorer     gemma-4-31b-it-drafter with the path scorer trained by
+#                                          arbora/run.sh gemma-4-31b-it path-scorer
+#   gemma-4-31b-it-experts-path-scorer     the Arbora experts trained by arbora/run.sh gemma-4-31b-it experts, with the
+#                                          same path scorer; arbora/run.sh gemma-4-31b-it serving-files writes both
+#                                          (drafter-path-scorer, experts-path-scorer). No Gemma-4-31B-it weights are released.
+# No weights derived from the GLM-5.3-Flash drafter are distributed. Train them with arbora/run.sh glm-5.3-flash
+# path-scorer and experts (two nodes, preset arbora/configs/targets/glm-5.3-flash.sh) and export them with
+# arbora/run.sh glm-5.3-flash serving-files (drafter-path-scorer, experts-path-scorer) to:
 #   glm-5.3-flash-drafter-path-scorer      the released drafter with your trained path scorer
 #   glm-5.3-flash-experts-path-scorer      your Arbora experts on the released drafter, with the same path scorer
 # Released drafters in the speculators format are converted with arbora/path_scorer/export_d2_for_sglang.py into
@@ -148,7 +163,7 @@ _cfg_qwen3_8b() {
     arbora-no-experts) DRAFT_PATH=$drafter; METHOD_ENV=("${base[@]}" "${sel[@]}") ;;
     arbora-no-scorer)  DRAFT_PATH=$experts; METHOD_ENV=("${exd[@]}" "${paths[@]}" "${ddt[@]}") ;;
     arbora)            DRAFT_PATH=$experts; METHOD_ENV=("${exd[@]}" "${paths[@]}" "${sel[@]}") ;;
-    *) echo "method $method is not measured on qwen3-8b-dflash" >&2; return 2 ;;
+    *) echo "method $method is not configured for qwen3-8b-dflash" >&2; return 2 ;;
   esac
   METHOD_ENV+=(SGLANG_SKIP_SGL_KERNEL_VERSION_CHECK=1 PYTHONNOUSERSITE=1 TOKENIZERS_PARALLELISM=false
                OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 SGLANG_DFLASH_BENCH_ROUTE_TRACE=0)
@@ -188,7 +203,7 @@ _cfg_qwen_d2() {
                        METHOD_ENV=(ARBORA_D2_TREE=1 ARBORA_D2_TREE_SCORE=ddtree "${exd[@]}") ;;
     arbora)            STACK=d2-arbora-experts; DRAFT_PATH=${DRAFT:-$m/$model-experts-path-scorer}
                        METHOD_ENV=(ARBORA_D2_TREE=1 ARBORA_D2_TREE_SCORE=selector "${exd[@]}" ARBORA_D2M_TAIL=fused) ;;
-    *) echo "method $method is not measured on $model" >&2; return 2 ;;
+    *) echo "method $method is not configured for $model" >&2; return 2 ;;
   esac
   # tokens-per-step sweep: the tree verifies N tokens while the drafter keeps its block of 16 positions
   if [[ -n $sweep && $method != target && $method != dflash2 ]]; then
@@ -225,7 +240,7 @@ _cfg_glm() {
     arbora-no-experts) DRAFT_PATH=${DRAFT:-$m/glm-5.3-flash-drafter-path-scorer}; METHOD_ENV+=("${host[@]}" "${sel[@]}") ;;
     arbora-no-scorer)  DRAFT_PATH=${DRAFT:-$m/glm-5.3-flash-experts-path-scorer}; METHOD_ENV+=("${host[@]}" "${dd[@]}" "${exd[@]}") ;;
     arbora)            DRAFT_PATH=${DRAFT:-$m/glm-5.3-flash-experts-path-scorer}; METHOD_ENV+=("${host[@]}" "${sel[@]}" "${exd[@]}") ;;
-    *) echo "method $method is not measured on glm-5.3-flash" >&2; return 2 ;;
+    *) echo "method $method is not configured for glm-5.3-flash" >&2; return 2 ;;
   esac
   SERVER_ARGS=(--mem-fraction-static 0.85 --max-running-requests 16 --cuda-graph-max-bs-decode 16)
   [[ $method != target ]] && SERVER_ARGS+=(--context-length 16384 --speculative-draft-attention-backend fa3
@@ -252,7 +267,7 @@ _cfg_minimax() {
     arbora-no-experts) DRAFT_PATH=${DRAFT:-$m/minimax-m3.1-flash-drafter-path-scorer}; METHOD_ENV=("${sel[@]}") ;;
     arbora-no-scorer)  DRAFT_PATH=${DRAFT:-$m/minimax-m3.1-flash-experts-path-scorer}; METHOD_ENV=("${dd[@]}" "${exd[@]}") ;;
     arbora)            DRAFT_PATH=${DRAFT:-$m/minimax-m3.1-flash-experts-path-scorer}; METHOD_ENV=("${sel[@]}" "${exd[@]}") ;;
-    *) echo "method $method is not measured on minimax-m3.1-flash" >&2; return 2 ;;
+    *) echo "method $method is not configured for minimax-m3.1-flash" >&2; return 2 ;;
   esac
   SERVER_ARGS=(--trust-remote-code --mem-fraction-static 0.85 --context-length 16384
                --cuda-graph-backend-prefill breakable --disable-radix-cache
@@ -265,20 +280,26 @@ _cfg_minimax() {
 # The three more targets and the released Qwen3.8-27B and Qwen3-8B drafters: DFlash2 on the base stack, DDTree and
 # Arbora w/o experts on the tree stack; 16 positions drafted and 16 tokens verified per step. Arbora w/o experts runs the
 # released drafter with the trained path scorer on the three more targets, and with its released path selector on the
-# released Qwen3.8-27B and Qwen3-8B drafters. RELEASED_DRAFTER replaces the released drafter, DRAFT the draft of every row.
+# released Qwen3.8-27B and Qwen3-8B drafters. Arbora on Qwen3.6-35B-A3B and Gemma-4-31B-it runs eight Arbora experts and
+# the path scorer (stacks d2-arbora-experts, d2-gemma-experts). RELEASED_DRAFTER replaces the released drafter, DRAFT the
+# draft of every row.
 _cfg_released() {
   local model=$1 method=$2 m=$3 chain=d2-chain tree=d2-tree mem=0.85 radix=(--disable-radix-cache) released scorer=""
+  local experts="" running=16
   PYENV=sglang-main; TP=2; CLIENT=generate
   case $model in
     qwen3.6-35b-a3b)      TARGET_PATH=${TARGET:-Qwen/Qwen3.6-35B-A3B}; released=${RELEASED_DRAFTER:-incoai/Qwen3.6-35B-A3B-DFlash2}
-                          scorer=$m/qwen3.6-35b-a3b-drafter-path-scorer ;;
+                          scorer=$m/qwen3.6-35b-a3b-drafter-path-scorer; experts=d2-arbora-experts ;;
     qwen3.8-27b-released) TARGET_PATH=${TARGET:-Qwen/Qwen3.8-27B}; released=${RELEASED_DRAFTER:-z-lab/Qwen3.8-27B-DFlash2} ;;
     # the server does not start with the radix cache off (out of memory after the KV pools); the tree stack runs out
     # of memory at --mem-fraction-static 0.85, so every row uses 0.70
     muse-glimmer-30b)     TARGET_PATH=${TARGET:-meta-models/Muse-Glimmer-30B}; released=${RELEASED_DRAFTER:-z-lab/Muse-Glimmer-30B-DFlash2}
                           scorer=$m/muse-glimmer-30b-drafter-path-scorer; tree=d2-tree-swa; mem=0.70; radix=() ;;
     gemma-4-31b-it)       TARGET_PATH=${TARGET:-google/gemma-4-31B-it}; released=${RELEASED_DRAFTER:-$m/gemma-4-31b-it-drafter}
-                          scorer=$m/gemma-4-31b-it-drafter-path-scorer; chain=d2-gemma; tree=d2-gemma-tree; mem=0.80 ;;
+                          scorer=$m/gemma-4-31b-it-drafter-path-scorer; chain=d2-gemma; tree=d2-gemma-tree; mem=0.80
+                          # with 16 running requests the Arbora server's KV pools do not fit: every row of this
+                          # target is served with 8
+                          experts=d2-gemma-experts; running=8 ;;
     qwen3-8b-released)    TARGET_PATH=${TARGET:-Qwen/Qwen3-8B}; released=${RELEASED_DRAFTER:-$m/qwen3-8b-released-drafter}; TP=1 ;;
   esac
   DRAFT_PATH=${DRAFT:-$released}
@@ -288,13 +309,21 @@ _cfg_released() {
     ddtree)            STACK=$tree; METHOD_ENV=(ARBORA_D2_TREE=1 ARBORA_D2_TREE_SCORE=ddtree ARBORA_D2M_BUILD=sort) ;;
     arbora-no-experts) STACK=$tree; DRAFT_PATH=${DRAFT:-${scorer:-$released}}
                        METHOD_ENV=(ARBORA_D2_TREE=1 ARBORA_D2_TREE_SCORE=selector ARBORA_D2M_BUILD=sort ARBORA_D2M_TAIL=fused) ;;
-    *) echo "method $method is not measured on $model" >&2; return 2 ;;
+    # Arbora on Qwen3.6-35B-A3B and Gemma-4-31B-it: eight Arbora experts and the path scorer, the switches of
+    # Qwen3.8-27B
+    arbora)            [[ -n $experts ]] || { echo "method arbora is not configured for $model" >&2; return 2; }
+                       STACK=$experts; DRAFT_PATH=${DRAFT:-$m/$model-experts-path-scorer}
+                       METHOD_ENV=(ARBORA_D2_TREE=1 ARBORA_D2_TREE_SCORE=selector ARBORA_D2_DRAFTERS=8 ARBORA_D2_NO_DRAFTER0=1
+                                   ARBORA_D2_DRAFTER_EXPERTS=0,1,2,3,4,5,6,7 ARBORA_D2M_EXPERTS=marlin ARBORA_D2M_STREAM=1
+                                   ARBORA_D2M_BUILD=sort ARBORA_D2M_TAIL=fused ARBORA_D2M_EXPAND=triton ARBORA_D2M_LMH=triton
+                                   ARBORA_D2M_TARGET_OPT=1 ARBORA_D2M_FEXP=1) ;;
+    *) echo "method $method is not configured for $model" >&2; return 2 ;;
   esac
   METHOD_ENV+=(PYTHONNOUSERSITE=1)
   SERVER_ARGS=(--dtype bfloat16)
   [[ $method != target ]] && SERVER_ARGS+=(--speculative-algorithm DFLASH --speculative-draft-model-path "$DRAFT_PATH"
     --speculative-num-draft-tokens 16)
-  SERVER_ARGS+=(--mem-fraction-static "$mem" "${radix[@]}" --max-running-requests 16 --cuda-graph-max-bs 16)
+  SERVER_ARGS+=(--mem-fraction-static "$mem" "${radix[@]}" --max-running-requests "$running" --cuda-graph-max-bs "$running")
 }
 
 # The n-gram reference: SGLang main 03aba9e without patches, against DFlash2 with the released drafter in the same
@@ -318,6 +347,6 @@ _cfg_upstream() {
     ngram)   DRAFT_PATH=""
              SERVER_ARGS+=(--speculative-algorithm NGRAM --speculative-num-draft-tokens 16
                            --speculative-ngram-max-bfs-breadth 10) ;;
-    *) echo "method $method is not measured on $model" >&2; return 2 ;;
+    *) echo "method $method is not configured for $model" >&2; return 2 ;;
   esac
 }

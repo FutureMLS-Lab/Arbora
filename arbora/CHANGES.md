@@ -38,7 +38,7 @@ and the measurement scripts of the paper. Files under `torchspec/` are relative 
 
 | Files | Change |
 |---|---|
-| `arbora/serving/patches/`, `arbora/serving/build_serving.py` | Our changes to SGLang as patches against pinned upstream versions: tree verification with the path scorer, the Arbora experts in one batched draft pass, sampling at T = 1, more than 16 tokens verified per step, and the in-place reload. `build_serving.py` builds each stack from its upstream version and patches. |
+| `arbora/serving/patches/`, `arbora/serving/build_serving.py` | Our changes to SGLang as patches against pinned upstream versions: tree verification with the path scorer, the Arbora experts in one batched draft pass, sampling at T = 1, more than 16 tokens verified per step, and the in-place reload. `build_serving.py` builds each stack from its upstream version and patches, including `d2-gemma-experts` for the Arbora experts on Gemma-4-31B-it. |
 | `arbora/serving/serve.sh` | One server per target and row with the settings of the paper. |
 | `arbora/serving/patches/sglang-0.5.12.post1-train-target.patch`, `inference/engine/sgl_engine.py` | SGLang 0.5.12.post1 as the target server of the Qwen3-8B trainer: context length separate from the training sequence length, no automatic truncation, last hidden states when supported. |
 
@@ -51,19 +51,20 @@ and the measurement scripts of the paper. Files under `torchspec/` are relative 
 | `arbora/serving/summarize_rounds.py`, `confidence_split.py`, `swe_table.py` | Tables of the rounds, per domain and per confidence group. |
 | `arbora/serving/profile/` | Time per step from a torch-profiler trace. |
 | `arbora/serving/check_al.py` | A quick check of one server with one request at a time. |
+| `arbora/measure/` | Drivers that run the paper's measurements with its rounds (public benchmarks, fixed-500, tokens verified per step, high load, online learning), and collectors and merge scripts that compute the reported values. |
 
 ## Training framework
 
 | Files | Change |
 |---|---|
-| `inference/engine/vllm_engine.py`, `arbora/configs/targets/` | Upstream's vLLM engine supplies the target's hidden states for Qwen3.8-27B and MiniMax-M3.1-Flash. `vllm.extra_args.max_model_len` takes precedence over the training sequence length, and the hidden-state cache keeps the model's dtype under an fp8 KV cache. |
+| `inference/engine/vllm_engine.py`, `arbora/configs/targets/` | Upstream's vLLM engine supplies the target's hidden states for Qwen3.8-27B, MiniMax-M3.1-Flash, GLM-5.3-Flash (target on a second node), Qwen3.6-35B-A3B, Gemma-4-31B-it and Muse-Glimmer-30B; one preset per target. `vllm.extra_args.max_model_len` takes precedence over the training sequence length, and the hidden-state cache keeps the model's dtype under an fp8 KV cache. |
 | `models/dflash.py` | Named outputs with the acceptance length and the loss per sample; anchors drawn at random among the supervised positions; the loss averaged per micro-batch. Upstream's hooks are kept, so upstream's DFlash2 runs on it. |
 | `models/ops/masked_flash_attention.py` (new) | A FlashAttention 4 kernel with the DFlash block mask (H100); `flex_attention` remains available. |
 | `training/checkpoint.py` | `iter_N` is the checkpoint after N steps; milestone checkpoints that pruning keeps; the `hf/` export in the SGLang layout; a checkpoint that exists but does not load stops the run. |
 | `controller/eval.py`, `controller/loop.py`, `controller/training_controller.py` | Acceptance length during training, overall and per domain, appended to `eval_metrics.jsonl`. |
 | `data/target_trajectory_8b.py` (new), `data/template.py`, `data/dataset.py` | Template `qwen3-8b-target-trajectory-v1`: the serving prompt with thinking on, then the target's own answer, with the loss on the answer only; a domain label per row. |
 | `ray/train_group.py`, `transfer/mooncake/`, `utils/wandb.py`, `utils/env.py` | `PYTHONPATH` passed to the Ray workers; the Mooncake master found inside its package; W&B offline without credentials. |
-| `arbora/setup.sh`, `arbora/run.sh`, `arbora/data/` | Environments and serving stacks in one command; one command per training step and target; generating the target's answers and preparing the training files, the public benchmark sets and the online-learning stream. |
+| `arbora/setup.sh`, `arbora/run.sh`, `arbora/data/` | Environments and serving stacks in one command; one command per training step and target; generating the target's answers and preparing the training files (`arbora/data/common/tokenized_to_parquet.py` writes tokenized rows as Parquet), the public benchmark sets and the online-learning stream. |
 
 ## Settings that differ from upstream's defaults
 

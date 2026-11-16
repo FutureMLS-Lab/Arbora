@@ -125,7 +125,9 @@ stream is 6.54 when only the new Arbora expert is trained and 6.84 when the path
 5.99 for DFlash2 trained online on the same stream. With only the new Arbora expert trained, the AL on the five
 fixed-500 domains changes by +0.1%; DFlash2 loses 4.4% there.
 
-The paper also reports each part on its own, three more targets, and the time of each step.
+On fixed-500 at T = 0, Arbora also raises the AL over DFlash2 on two additional targets, by 17.9% on Qwen3.6-35B-A3B
+and 25.2% on Gemma-4-31B-it, and the throughput by 16.4% and 18.0%. The paper also reports each part on its own and the
+time of each step.
 
 <br>
 
@@ -259,10 +261,10 @@ most 0.05.
 ## <img src="docs/assets/icon-weights.svg" width="34" height="34" align="absmiddle" alt=""> Weights and data
 
 - **Code:** the code and configurations to train, serve and evaluate DFlash2 and Arbora as in the paper.
-- **Trained weights:** the path scorers and Arbora experts of Qwen3-8B, Qwen3.8-27B and MiniMax-M3.1-Flash, the
-  Qwen3-8B DFlash2 drafter and the online-learning runs, on Hugging Face under `arbora-anon/`
-  ([list](docs/models-and-data.md#trained-weights)). Weights derived from the GLM-5.3-Flash DFlash2 drafter
-  (CC BY-NC-ND 4.0) are not distributed.
+- **Trained weights:** the path scorers and Arbora experts of Qwen3-8B, Qwen3.8-27B, MiniMax-M3.1-Flash and
+  Qwen3.6-35B-A3B, the Qwen3-8B DFlash2 drafter and the online-learning runs, on Hugging Face under `arbora-anon/`
+  ([list](docs/models-and-data.md#trained-weights)). Weights derived from the GLM-5.3-Flash DFlash2 drafter (CC
+  BY-NC-ND 4.0) are not distributed.
 - **Models:** the targets and the released drafters, with the revisions the paper used
   ([list](docs/models-and-data.md#models)).
 - **Evaluation data:** the public-benchmark files the paper used, on
