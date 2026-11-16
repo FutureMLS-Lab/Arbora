@@ -1,5 +1,10 @@
 <!-- markdownlint-disable MD033 MD041 -->
-<p align="center"><img src="docs/assets/arbora-logo.png" width="200" alt="Arbora logo: a chibi mascot lighting up a branching path in a tree of nodes"></p>
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/arbora-logo-dark.png">
+  <img width="200" alt="Arbora logo: a chibi mascot touching a glowing tree with a star wand" src="docs/assets/arbora-logo.png">
+</picture>
+</p>
 
 <p align="center">
 <picture>
