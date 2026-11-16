@@ -54,7 +54,7 @@ points of the Qwen3-8B DFlash2 drafter and of the Qwen3.8-27B path scorer and Ar
 | Qwen3-8B | the DFlash2 drafter with its path selector (row DFlash2) | [`arbora-anon/arbora-qwen3-8b-dflash2-drafter`](https://huggingface.co/arbora-anon/arbora-qwen3-8b-dflash2-drafter) | 2.34 GB | Apache-2.0 |
 | Qwen3-8B | the path scorer | [`arbora-anon/arbora-qwen3-8b-path-scorer-v2`](https://huggingface.co/arbora-anon/arbora-qwen3-8b-path-scorer-v2) | 0.16 GB | Apache-2.0 |
 | Qwen3-8B | the drafter with the Arbora experts and the path scorer (row Arbora) | [`arbora-anon/arbora-qwen3-8b-experts-v2`](https://huggingface.co/arbora-anon/arbora-qwen3-8b-experts-v2) | 3.85 GB | Apache-2.0 |
-| Qwen3-8B | the last weights of the three online-learning runs of Section 4.5: DFlash2 with its whole drafter trained (`dflash2/`), the new Arbora expert (`new-expert/`), the new Arbora expert with the path scorer (`new-expert-and-path-scorer/`) | [`arbora-anon/arbora-qwen3-8b-online-v2`](https://huggingface.co/arbora-anon/arbora-qwen3-8b-online-v2) | 3.03 GB | Apache-2.0 |
+| Qwen3-8B | the last weights of the three online-learning runs of the paper's main text: DFlash2 with its whole drafter trained (`dflash2/`), the new Arbora expert (`new-expert/`), the new Arbora expert with the path scorer (`new-expert-and-path-scorer/`) | [`arbora-anon/arbora-qwen3-8b-online-v2`](https://huggingface.co/arbora-anon/arbora-qwen3-8b-online-v2) | 3.03 GB | Apache-2.0 |
 | Qwen3.8-27B | the path scorer | [`arbora-anon/arbora-qwen3.8-27b-path-scorer-v2`](https://huggingface.co/arbora-anon/arbora-qwen3.8-27b-path-scorer-v2) | 0.26 GB | Apache-2.0 |
 | Qwen3.8-27B | the drafter with the Arbora experts and the path scorer (row Arbora) | [`arbora-anon/arbora-qwen3.8-27b-experts-v2`](https://huggingface.co/arbora-anon/arbora-qwen3.8-27b-experts-v2) | 6.52 GB | Apache-2.0 |
 | MiniMax-M3.1-Flash | the path scorer | [`arbora-anon/arbora-minimax-m3.1-flash-path-scorer-v2`](https://huggingface.co/arbora-anon/arbora-minimax-m3.1-flash-path-scorer-v2) | 0.21 GB | MiniMax Community License |
@@ -70,6 +70,30 @@ only.
 
 The license of the GLM-5.3-Flash DFlash2 drafter (CC BY-NC-ND 4.0) does not allow distributing weights derived from it.
 Neither its path scorer, which is trained from its path selector, nor its Arbora experts are distributed.
+
+### Weights of the appendix analyses
+
+Further results of the paper's appendix rest on these repositories: the analyses and comparisons on the Qwen3-8B DFlash
+drafter, the comparison of path-scorer learning rates on the additional targets, the Arbora expert for
+software-engineering requests, and an online-learning expert.
+
+| Repository | Content | Loaded by |
+|---|---|---|
+| [`arbora-anon/arbora-qwen3-8b-selector-ce`](https://huggingface.co/arbora-anon/arbora-qwen3-8b-selector-ce) | the path selector of the Qwen3-8B DFlash drafter (`arbora-qwen3-8b-drafter`), trained with DFlash2's cross-entropy; file `qwen3-8b-selector.safetensors` | `qwen3-8b-dflash-selector.safetensors` (model `qwen3-8b-dflash`, the DFlash2 chain) |
+| [`arbora-anon/arbora-qwen3-8b-path-scorer`](https://huggingface.co/arbora-anon/arbora-qwen3-8b-path-scorer) | the path scorer of the Qwen3-8B DFlash drafter, trained with the tree loss (step 12,000); file `qwen3-8b-path-scorer.safetensors` | `qwen3-8b-dflash-path-scorer.safetensors` (model `qwen3-8b-dflash`) |
+| [`arbora-anon/arbora-qwen3-8b-experts`](https://huggingface.co/arbora-anon/arbora-qwen3-8b-experts) | the frozen Qwen3-8B DFlash drafter with eight Arbora experts of 1/8 width per layer (step 11,000) | `qwen3-8b-dflash-experts` (model `qwen3-8b-dflash`) |
+| [`arbora-anon/arbora-qwen3-8b-drafter-lr6e-4`](https://huggingface.co/arbora-anon/arbora-qwen3-8b-drafter-lr6e-4) | the Qwen3-8B DFlash drafter trained at learning rate 6e-4: the general drafter of the comparison on software-engineering requests and the base of the Arbora expert for them | — |
+| [`arbora-anon/arbora-qwen3-8b-swe-expert`](https://huggingface.co/arbora-anon/arbora-qwen3-8b-swe-expert) | the Arbora expert trained on software-engineering data, merged into `arbora-qwen3-8b-drafter-lr6e-4` (every layer's MLP is the drafter's MLP and the expert side by side, width 12,288 + 3,072); it serves software-engineering requests, and other requests use `arbora-qwen3-8b-drafter-lr6e-4` | — |
+| [`arbora-anon/arbora-qwen3-8b-online-expert`](https://huggingface.co/arbora-anon/arbora-qwen3-8b-online-expert) | the last versions of two online-learning runs on the software-engineering request stream: one added Arbora expert trained together with the path scorer (`new-expert-and-path-scorer/`), and one added Arbora expert alone (`new-expert/`, with the path scorer of `arbora-qwen3-8b-path-scorer`) | — |
+| [`arbora-anon/arbora-qwen3.8-27b-path-scorer`](https://huggingface.co/arbora-anon/arbora-qwen3.8-27b-path-scorer) | the path scorer of the Qwen3.8-27B drafter, trained with the tree loss (18,400 steps); file `qwen3.8-27b-path-scorer.safetensors` | `build_scorer_export.py` puts it into the drafter and into the Arbora experts |
+| [`arbora-anon/arbora-qwen3.8-27b-experts`](https://huggingface.co/arbora-anon/arbora-qwen3.8-27b-experts) | the frozen Qwen3.8-27B drafter with eight Arbora experts per layer (step 5,000), in the speculators format, without the target's embedding and output head | `export_d2_for_sglang.py` writes the serving layout |
+| [`arbora-anon/arbora-minimax-m3.1-flash-path-scorer`](https://huggingface.co/arbora-anon/arbora-minimax-m3.1-flash-path-scorer) | the path scorer of `incoai/MiniMax-M3.1-Flash-DFlash2`, trained with the tree loss (learning rate 3e-5, step 1,000); file `minimax-m3.1-flash-path-scorer.safetensors` | `build_scorer_export.py` puts it into the released drafter and into the Arbora experts |
+| [`arbora-anon/arbora-minimax-m3.1-flash-experts`](https://huggingface.co/arbora-anon/arbora-minimax-m3.1-flash-experts) | `incoai/MiniMax-M3.1-Flash-DFlash2`, frozen, with eight Arbora experts per layer (step 5,000), in the serving layout, without the target's embedding and output head | `build_scorer_export.py` adds the path scorer |
+| [`arbora-anon/arbora-qwen3.6-35b-a3b-path-scorer`](https://huggingface.co/arbora-anon/arbora-qwen3.6-35b-a3b-path-scorer) | the path scorer of `incoai/Qwen3.6-35B-A3B-DFlash2`, trained with the tree loss (learning rate 3e-5, step 1,000); file `qwen3.6-35b-a3b-path-scorer.safetensors` | `build_scorer_export.py` puts it into the released drafter (`qwen3.6-35b-a3b-drafter-path-scorer`) |
+| [`arbora-anon/arbora-gemma-4-31b-it-path-scorer`](https://huggingface.co/arbora-anon/arbora-gemma-4-31b-it-path-scorer) | the path scorer of `RedHatAI/gemma-4-31B-it-speculator.dflash2`, trained with the tree loss (learning rate 3e-5, step 900); file `gemma-4-31b-it-path-scorer.safetensors` | `build_scorer_export.py` puts it into `gemma-4-31b-it-drafter` (`gemma-4-31b-it-drafter-path-scorer`) |
+
+The two MiniMax-M3.1-Flash repositories are under the MiniMax Community License, for non-commercial use only; the
+others are under Apache-2.0. Local names refer to `ARBORA_MODELS` in `arbora/serving/methods.sh`.
 
 ### Loading the trained weights
 

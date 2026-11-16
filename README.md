@@ -1,8 +1,10 @@
 <!-- markdownlint-disable MD033 MD041 -->
+<p align="center"><img src="docs/assets/arbora-logo.png" width="200" alt="Arbora logo: a chibi mascot lighting up a branching path in a tree of nodes"></p>
+
 <p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/header-dark.svg">
-  <img width="80%" alt="Arbora: Making Better Use of the Draft Tokens from Block Diffusion Drafters" src="docs/assets/header-light.svg">
+  <img width="80%" alt="Arbora: Candidate-Aware Post-Training of Block Diffusion Drafters with a Mixture of Speculators" src="docs/assets/header-light.svg">
 </picture>
 </p>
 
@@ -68,7 +70,7 @@ frozen. Verification is exact, so Arbora is lossless. [Method in detail](docs/me
 <p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/method-dark.svg">
-  <img width="100%" alt="Overview of Arbora (Figure 2 of the paper). Center, one decoding step: (1) drafting, the frozen drafter makes E drafts in one pass from the target's hidden states; (2) candidates, the top K per draft, with candidates added by the Arbora experts; (3) scored paths, the best paths of each draft; (4) one tree, the N-1 best paths of all drafts; (5) verified, the accepted path plus the bonus token. Right: the path scorer multiplies pair scores into path scores and is trained with the tree loss, which brings the target's path into the tree; the merge adds the scores of a path that several drafts list; the target verifies the tree with tree attention. Left: in every drafter layer each draft adds its own Arbora expert to the frozen MLP, and only the expert with the most accepted tokens is trained. Bottom: online training on a new domain, where a trainer trains a new Arbora expert and the path scorer on finished requests and updates the server asynchronously." src="docs/assets/method-light.svg">
+  <img width="100%" alt="Overview of Arbora (the method figure of the paper). Center, one decoding step: (1) drafting, the frozen drafter makes E drafts in one pass from the target's hidden states; (2) candidates, the top K per draft, with candidates added by the Arbora experts; (3) scored paths, the best paths of each draft; (4) one tree, the N-1 best paths of all drafts; (5) verified, the accepted path plus the bonus token. Right: the path scorer multiplies pair scores into path scores and is trained with the tree loss, which brings the target's path into the tree; the merge adds the scores of a path that several drafts list; the target verifies the tree with tree attention. Left: in every drafter layer each draft adds its own Arbora expert to the frozen MLP, and only the expert with the most accepted tokens is trained. Bottom: online training on a new domain, where a trainer trains a new Arbora expert and the path scorer on finished requests and updates the server asynchronously." src="docs/assets/method-light.svg">
 </picture>
 <br><sub><i>Overview of Arbora: one decoding step from drafting to the verified output (center), the path scorer, the
 merge of the drafts and tree verification (right), the Arbora experts and their training (left), and online training
@@ -285,7 +287,8 @@ Xiaoxia Wu<sup>5</sup>, Tianyi Zhang<sup>5</sup>, Shuaiwen Leon Song<sup>1</sup>
 
 ```bibtex
 @misc{arbora2026,
-  title  = {Arbora: Making Better Use of the Draft Tokens from Block Diffusion Drafters},
+  title  = {Arbora: Candidate-Aware Post-Training of Block Diffusion Drafters
+            with a Mixture of Speculators},
   author = {Wang, Yongzhe and Bie, Fengxiang and Guo, Yiyang and Luo, Cheng and Su, Zunhai and
             Wu, Xiaoxia and Zhang, Tianyi and Song, Shuaiwen Leon and Zhou, Zhongzhu},
   year   = {2026}

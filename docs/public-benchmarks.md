@@ -1,6 +1,6 @@
 # Public benchmarks
 
-The public-benchmark results of the homepage and of Table 1 in the paper, as tables. Back to the
+The public-benchmark results of the homepage and of the paper's main results table, as tables. Back to the
 [repository README](../README.md).
 
 Setting: SGLang on H100 GPUs, one request at a time, 16 tokens verified per step, up to 512 generated tokens, thinking

@@ -79,7 +79,8 @@
 #                                          arbora/run.sh gemma-4-31b-it path-scorer
 #   gemma-4-31b-it-experts-path-scorer     the Arbora experts trained by arbora/run.sh gemma-4-31b-it experts, with the
 #                                          same path scorer; arbora/run.sh gemma-4-31b-it serving-files writes both
-#                                          (drafter-path-scorer, experts-path-scorer). No Gemma-4-31B-it weights are released.
+#                                          (drafter-path-scorer, experts-path-scorer). The path scorer and the Arbora
+#                                          experts of these two rows are trained with these commands.
 # No weights derived from the GLM-5.3-Flash drafter are distributed. Train them with arbora/run.sh glm-5.3-flash
 # path-scorer and experts (two nodes, preset arbora/configs/targets/glm-5.3-flash.sh) and export them with
 # arbora/run.sh glm-5.3-flash serving-files (drafter-path-scorer, experts-path-scorer) to:

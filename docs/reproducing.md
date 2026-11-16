@@ -18,10 +18,10 @@ Qwen3-8B, on one node of eight H100 GPUs, with the target's own answers as train
 
 | Part of the paper | Commands |
 |---|---|
-| The DFlash drafter, five epochs (Appendix A.3, Training Details) | [section 1](../arbora/docs/details.md#1-dflash-drafter) of the framework reference |
+| The DFlash drafter, five epochs (appendix, training details) | [section 1](../arbora/docs/details.md#1-dflash-drafter) of the framework reference |
 | The DFlash2 drafter, one more epoch | `DRAFTER=<DFlash drafter> arbora/run.sh qwen3-8b dflash2 runs/qwen3-8b/dflash2` ([section 2](../arbora/docs/details.md#2-dflash2)) |
-| The path scorer and the tree loss (Sections 3.1 and 3.2; Appendix A.2, Training the Path Scorer) | `arbora/run.sh qwen3-8b path-scorer runs/qwen3-8b/path-scorer` ([section 3](../arbora/docs/details.md#3-path-scorer-and-selector)); the tree loss is the selector objective `tree` in `torchspec/models/ops/selector_tree.py` |
-| The Arbora experts (Section 3.3; Appendix A.3, Training Details) | `arbora/run.sh qwen3-8b experts runs/qwen3-8b/experts` ([section 4b](../arbora/docs/details.md#4b-arbora-experts-on-a-dflash2-drafter)) |
+| The path scorer and the tree loss (method; appendix, training the path scorer) | `arbora/run.sh qwen3-8b path-scorer runs/qwen3-8b/path-scorer` ([section 3](../arbora/docs/details.md#3-path-scorer-and-selector)); the tree loss is the selector objective `tree` in `torchspec/models/ops/selector_tree.py` |
+| The Arbora experts (method; appendix, training details) | `arbora/run.sh qwen3-8b experts runs/qwen3-8b/experts` ([section 4b](../arbora/docs/details.md#4b-arbora-experts-on-a-dflash2-drafter)) |
 | The files the server loads | `PATH_SCORER_RUN=runs/qwen3-8b/path-scorer EXPERTS_RUN=runs/qwen3-8b/experts arbora/run.sh qwen3-8b serving-files runs/qwen3-8b/serve` |
 
 `DRAFTER` of the last three steps is the `hf/` export of the DFlash2 run (README, [Get started](../README.md#get-started)).
@@ -85,7 +85,7 @@ Rows: `target`, `dflash2`, `arbora-no-experts`, `arbora-no-scorer` (Arbora w/o p
 
 ## Public benchmarks
 
-Table 1, Figure 1c and the public-benchmark tables of Appendix D.2 (Domains and Public Benchmarks). Every set runs on
+The main results table, the speedups of the first figure and the public-benchmark tables of the appendix. Every set runs on
 its own server, DFlash2 and Arbora alternate over three rounds, and every request generates up to 512 tokens.
 
 | Result | Commands |
@@ -122,20 +122,20 @@ runs/pub-target/<model>/public-t0`, then `python3 arbora/measure/collect_pub.py 
 
 ## Fixed-500, ablation, tokens verified per step, high load
 
-The paper's measurements on fixed-500 (Appendix C, Ablation; Appendix D.1, fixed-500), with up to 128 generated
+The paper's measurements on fixed-500 (the ablation and fixed-500 results of the appendix), with up to 128 generated
 tokens.
 
 | Result | Commands |
 |---|---|
-| DFlash2, Arbora w/o experts and Arbora at T = 0 (Appendix C.1, Per Target; Appendix D.1) | `bash $R/run_rounds.sh <model> --methods "dflash2 arbora-no-experts arbora" --rounds 2 --passes 2 --max-tokens 128 --eval $F --out runs/f500/<model>/t0` |
+| DFlash2, Arbora w/o experts and Arbora at T = 0 (ablation per target; fixed-500 results) | `bash $R/run_rounds.sh <model> --methods "dflash2 arbora-no-experts arbora" --rounds 2 --passes 2 --max-tokens 128 --eval $F --out runs/f500/<model>/t0` |
 | Arbora w/o path scorer at T = 0 | `bash $R/run_rounds.sh <model> --methods arbora-no-scorer --rounds 2 --passes 2 --max-tokens 128 --eval $F --out runs/f500/<model>/t0` |
 | Summary of the rows at T = 0 | `python3 $R/summarize_rounds.py runs/f500/<model>/t0 --rule passes3` (tok/s the mean of the three fastest of the four passes, AL the mean of the four) |
 | All four rows at T = 1 | `bash $R/run_rounds.sh <model> --methods "dflash2 arbora-no-experts arbora-no-scorer arbora" --rounds 4 --passes 1 --temperature 1.0 --max-tokens 128 --eval $F --out runs/f500/<model>/t1`; summary: `python3 $R/summarize_rounds.py runs/f500/<model>/t1 --rule sampling` |
-| AL gain per domain (Appendix D.2) | `python3 $R/summarize_rounds.py runs/f500/<model>/t0 --by-domain` |
-| Tokens verified per step N = 32, 64, 128 (Figure 3; Appendix C.4) | `bash $R/run_rounds.sh <model> --methods "arbora-no-experts arbora" --tokens-per-step <N> --rounds 3 --passes 1 --max-tokens 128 --eval $F --out runs/nscan/<model>/n<N>`; at N = 64 also `arbora-no-scorer`. Qwen3.8-27B: `--rounds 1 --max-running 1`. Summary: `python3 $R/summarize_rounds.py runs/nscan/<model>/n<N> --rule fastest` |
-| High load (Section 4.4; Appendix C.5) | per round and row: `bash $R/run_bench.sh <model> <row> --concurrency "4 8 16 32" --max-running 32 --eval-repeat 3 --passes 1 --max-tokens 128 --eval $F --out runs/load/<model>/<row>/r<k>` with rows `dflash2` and `arbora-no-experts`, five rounds, the order of the rows changing every round; Qwen3.8-27B: `--concurrency "4 8 16"`. Summary: `python3 $R/summarize_rounds.py runs/load/<model> --rule fastest --level <C>` |
-| Qwen3.6-35B-A3B and Gemma-4-31B-it (Appendix D.3, More Targets) | `bash $R/run_rounds.sh <qwen3.6-35b-a3b\|gemma-4-31b-it> --methods "dflash2 arbora-no-experts arbora" --rounds 2 --passes 2 --max-tokens 128 --eval $F --out runs/f500/<model>/t0`; Muse-Glimmer-30B: `--methods "dflash2 arbora-no-experts"`. Summary: `--rule passes3` |
-| Time per step (Appendix C.6) | Qwen3-8B: `bash $R/profile/profile_step.sh qwen3-8b <row> --eval $F --out runs/profile/qwen3-8b/<row>`; Qwen3.8-27B: `bash $R/profile/profile_step.sh qwen3.8-27b <row> --eval $F --out runs/profile/qwen3.8-27b/<row> --levels "1 16"` |
+| AL gain per domain | `python3 $R/summarize_rounds.py runs/f500/<model>/t0 --by-domain` |
+| Tokens verified per step N = 32, 64, 128 | `bash $R/run_rounds.sh <model> --methods "arbora-no-experts arbora" --tokens-per-step <N> --rounds 3 --passes 1 --max-tokens 128 --eval $F --out runs/nscan/<model>/n<N>`; at N = 64 also `arbora-no-scorer`. Qwen3.8-27B: `--rounds 1 --max-running 1`. Summary: `python3 $R/summarize_rounds.py runs/nscan/<model>/n<N> --rule fastest` |
+| High load | per round and row: `bash $R/run_bench.sh <model> <row> --concurrency "4 8 16 32" --max-running 32 --eval-repeat 3 --passes 1 --max-tokens 128 --eval $F --out runs/load/<model>/<row>/r<k>` with rows `dflash2` and `arbora-no-experts`, five rounds, the order of the rows changing every round; Qwen3.8-27B: `--concurrency "4 8 16"`. Summary: `python3 $R/summarize_rounds.py runs/load/<model> --rule fastest --level <C>` |
+| Qwen3.6-35B-A3B and Gemma-4-31B-it (more targets) | `bash $R/run_rounds.sh <qwen3.6-35b-a3b\|gemma-4-31b-it> --methods "dflash2 arbora-no-experts arbora" --rounds 2 --passes 2 --max-tokens 128 --eval $F --out runs/f500/<model>/t0`; Muse-Glimmer-30B: `--methods "dflash2 arbora-no-experts"`. Summary: `--rule passes3` |
+| Time per step | Qwen3-8B: `bash $R/profile/profile_step.sh qwen3-8b <row> --eval $F --out runs/profile/qwen3-8b/<row>`; Qwen3.8-27B: `bash $R/profile/profile_step.sh qwen3.8-27b <row> --eval $F --out runs/profile/qwen3.8-27b/<row> --levels "1 16"` |
 
 From four concurrent requests on, the server runs no Arbora experts, so the Arbora cells of the high-load table are the
 `arbora-no-experts` measurements.
@@ -146,8 +146,8 @@ Drivers in `arbora/measure/`: `q8_serving.sh` (Qwen3-8B) and `q27_serving.sh` (Q
 
 ## Measurement protocol
 
-Every row of a comparison runs on the same GPUs, and the rows alternate over rounds (Appendix B.1, Parameter
-Settings):
+Every row of a comparison runs on the same GPUs, and the rows alternate over rounds (the paper's parameter
+settings):
 
 - Public benchmarks: three rounds, the order of the methods changing in every round. At T = 0, a cell reports its
   fastest round with the AL of that round. At T = 1, round k uses random seed k, and a cell reports the throughput of
@@ -163,7 +163,7 @@ depends on the GPU, driver and host.
 
 ## Learning a new domain online
 
-Section 4.5 (Figure 4) and Appendix E.2 (Learning a New Domain Online), on Qwen3-8B
+The online-learning results of the paper, in the main text and the appendix, on Qwen3-8B
 ([section 5](../arbora/docs/details.md#5-online-learning)). One GPU serves the request stream, two GPUs train, and the
 server loads the new weights every 120 s.
 
