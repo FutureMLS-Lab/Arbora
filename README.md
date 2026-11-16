@@ -88,11 +88,8 @@ on a new domain (bottom).</i></sub>
 
 ## <img src="docs/assets/icon-results.svg" width="34" height="34" align="absmiddle" alt=""> Results
 
-On public benchmarks for code (HumanEval, MBPP), math (GSM8K, MATH-500) and conversation (both turns of MT-Bench),
-Arbora has a higher acceptance length (AL), the number of tokens each decoding step produces, and a higher throughput
-than DFlash2 on every benchmark, on all four targets, at temperature T = 0 and T = 1.
-Averaged over the four targets and the six benchmark rows, it raises the AL by 25.5% and the throughput by 21.6% at
-T = 0, and by 27.6% and 23.9% at T = 1.
+Public benchmarks: HumanEval, MBPP, GSM8K, MATH-500 and both turns of MT-Bench, at temperature T = 0 and T = 1.
+Acceptance length (AL) is the number of tokens each decoding step produces.
 
 <p align="center">
 <picture>
@@ -102,14 +99,7 @@ T = 0, and by 27.6% and 23.9% at T = 1.
 <br><sub><i>SGLang, thinking mode enabled.</i></sub>
 </p>
 
-At T = 0, averaged over the six benchmark rows, Arbora runs 4.6×, 4.2×, 3.2× and 2.8× as fast as the target decoding
-alone on Qwen3-8B, Qwen3.8-27B, GLM-5.3-Flash and MiniMax-M3.1-Flash (DFlash2: 4.0×, 3.4×, 2.7× and 2.3×). On
-fixed-500, 500 held-out prompts from five domains that follow the distribution of the training data, the mean gains are
-28.3% in AL and 22.5% in throughput at T = 0, and 28.9% and 23.5% at T = 1.
-
-### Public benchmarks
-
-AL and throughput of each benchmark ([as a table](docs/public-benchmarks.md)):
+**Per benchmark**<br><sub>AL and throughput (tok/s) of each benchmark ([as a table](docs/public-benchmarks.md))</sub>
 
 <p align="center">
 <picture>
@@ -118,23 +108,40 @@ AL and throughput of each benchmark ([as a table](docs/public-benchmarks.md)):
 </picture>
 </p>
 
-The gain grows with the number N of tokens verified per step. DFlash2 verifies one path, so its AL stays the same at
-larger N. From N = 16 to N = 128, Arbora's AL gain over DFlash2 rises from 26% to 70% on Qwen3-8B and from 27% to 66% on
-Qwen3.8-27B.
+**Speedup over the target alone**<br><sub>public benchmarks, T = 0, mean of the six benchmark rows</sub>
 
-Arbora stays ahead of DFlash2 under load. The server runs fewer Arbora experts as the load rises, and from four
-requests on it runs the path scorer alone. With 4 to 32 concurrent requests, Arbora is 13.9–15.2% faster than DFlash2 on
-Qwen3-8B, and with 4 to 16 requests it is 13.6–16.6% faster on Qwen3.8-27B.
+| | Qwen3-8B | Qwen3.8-27B | GLM-5.3-Flash | MiniMax-M3.1-Flash |
+|:---|:---:|:---:|:---:|:---:|
+| DFlash2 | 4.0× | 3.4× | 2.7× | 2.3× |
+| **Arbora** | **4.6×** | **4.2×** | **3.2×** | **2.8×** |
 
-Arbora learns a new domain online with almost no forgetting. On Qwen3-8B, Arbora adds one Arbora expert and trains it
-online over a stream of 20,000 software-engineering requests. On 500 held-out SWE-bench Verified turns, the AL after the
-stream is 6.54 when only the new Arbora expert is trained and 6.84 when the path scorer is trained as well, against
-5.99 for DFlash2 trained online on the same stream. With only the new Arbora expert trained, the AL on the five
-fixed-500 domains changes by +0.1%; DFlash2 loses 4.4% there.
+**The gain grows with the number N of tokens verified per step**<br><sub>fixed-500 (500 held-out prompts from five domains), T = 0; DFlash2 verifies one path, so its AL does not change with N</sub>
 
-On fixed-500 at T = 0, Arbora also raises the AL over DFlash2 on two additional targets, by 17.9% on Qwen3.6-35B-A3B
-and 25.2% on Gemma-4-31B-it, and the throughput by 16.4% and 18.0%. The paper also reports each part on its own and the
-time of each step.
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/nscan-dark.svg">
+  <img width="92%" alt="AL against the number N of tokens verified per step (16, 32, 64, 128), fixed-500, T=0. Qwen3-8B: at N=128, Arbora 8.11, Arbora without experts 7.73, DFlash2 4.76 at every N; Arbora's AL gain over DFlash2 rises from +26% at N=16 to +70% at N=128. Qwen3.8-27B: at N=128, Arbora 8.36, Arbora without experts 7.82, DFlash2 5.03 at every N; Arbora's AL gain over DFlash2 rises from +27% at N=16 to +66% at N=128." src="docs/assets/nscan-light.svg">
+</picture>
+</p>
+
+**Throughput gain over DFlash2 under load**<br><sub>fixed-500; from four concurrent requests on, the server runs the path scorer without Arbora experts</sub>
+
+| Concurrent requests | 1 | 4 | 8 | 16 |
+|:---|:---:|:---:|:---:|:---:|
+| Qwen3-8B | +18.5% | +15.2% | +13.9% | +13.9% |
+| Qwen3.8-27B | +22.4% | +16.6% | +13.6% | +14.4% |
+
+**Learning a new domain online**<br><sub>Qwen3-8B, a stream of 20,000 software-engineering requests; the drafter and the eight Arbora experts stay
+frozen</sub>
+
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/online-dark.svg">
+  <img width="92%" alt="Learning a new domain online on Qwen3-8B over a stream of 20,000 software-engineering requests. DFlash2, whole drafter trained online: AL on the stream from 5.19 to 6.41; AL change on the five fixed-500 domains -4.4%, code -6.1%; AL on 500 held-out SWE-bench Verified turns 4.50 before and 5.99 after the stream. Arbora, new Arbora expert trained: AL on the stream from 6.31 to 6.76; AL change on the five fixed-500 domains +0.1%, math -1.1%; AL on 500 held-out SWE-bench Verified turns 5.83 before and 6.54 after the stream. Arbora, new expert and path scorer trained: AL on the stream from 6.37 to 7.11; AL change on the five fixed-500 domains -1.6%, math -2.8%; AL on 500 held-out SWE-bench Verified turns 5.82 before and 6.84 after the stream." src="docs/assets/online-light.svg">
+</picture>
+</p>
+
+<sub>The paper also reports each part on its own and the time of each step.</sub>
 
 <br>
 
