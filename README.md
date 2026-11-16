@@ -115,10 +115,14 @@ Acceptance length (AL) is the number of tokens each decoding step produces.
 
 **Speedup over the target alone**<br><sub>public benchmarks, T = 0, mean of the six benchmark rows</sub>
 
+<div align="center">
+
 | | Qwen3-8B | Qwen3.8-27B | GLM-5.3-Flash | MiniMax-M3.1-Flash |
 |:---|:---:|:---:|:---:|:---:|
 | DFlash2 | 4.0× | 3.4× | 2.7× | 2.3× |
 | **Arbora** | **4.6×** | **4.2×** | **3.2×** | **2.8×** |
+
+</div>
 
 **The gain grows with the number N of tokens verified per step**<br><sub>fixed-500 (500 held-out prompts from five domains), T = 0; DFlash2 verifies one path, so its AL does not change with N</sub>
 
@@ -131,10 +135,14 @@ Acceptance length (AL) is the number of tokens each decoding step produces.
 
 **Throughput gain over DFlash2 under load**<br><sub>fixed-500; from four concurrent requests on, the server runs the path scorer without Arbora experts</sub>
 
+<div align="center">
+
 | Concurrent requests | 1 | 4 | 8 | 16 |
 |:---|:---:|:---:|:---:|:---:|
 | Qwen3-8B | +18.5% | +15.2% | +13.9% | +13.9% |
 | Qwen3.8-27B | +22.4% | +16.6% | +13.6% | +14.4% |
+
+</div>
 
 **Learning a new domain online**<br><sub>Qwen3-8B, a stream of 20,000 software-engineering requests; the drafter and the eight Arbora experts stay
 frozen</sub>
