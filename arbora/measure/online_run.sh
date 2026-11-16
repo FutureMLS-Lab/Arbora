@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One group of the online-learning table on Qwen3-8B (live): the stream of LIMIT SWE-smith requests, one request at a
+# One group of live online learning on Qwen3-8B: the stream of LIMIT SWE-smith requests, one request at a
 # time, with the trainer on 2 GPUs and the server on 1; then the start weights and the last version are served on the
 # two held-out sets (SWE-bench Verified 500 turns, 512 tokens; fixed-500, 128 tokens), one request at a time.
 # Groups:

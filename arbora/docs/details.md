@@ -112,7 +112,7 @@ of the last checkpoint is the `DRAFTER` of sections 3, 4b and 5.
 ## 3. Path scorer and selector
 
 The path scorer is the drafter's path selector trained for the tree it builds. For each training block, the tree of the
-16 tokens verified per step is built as at inference, and the tree loss (temperature 1) brings every prefix of the
+16 tokens verified per step is built as at inference, and the tree loss (scaling constant β = 1) brings every prefix of the
 target's path into it; 0.1 times DFlash2's selector cross-entropy is added. The drafter stays frozen and only the three
 `candidate_selector` tensors train, starting from the drafter's trained path selector.
 

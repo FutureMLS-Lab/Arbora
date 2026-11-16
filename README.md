@@ -257,8 +257,7 @@ GPU=0 TRAIN_GPUS=1,2 MODE=arbora OUT=$R/online STREAM=<stream.jsonl> TARGET=$TAR
 ```
 
 <sub>CPU unit tests of the Arbora parts: `envs/aurora/bin/python -m unittest tests.test_arbora_experts
-tests.test_arbora_dflash2 tests.test_arbora_dflash2_experts tests.test_dflash_arbora`. Arbora is research code, and its
-options may change; throughput depends on the GPU, driver and host.</sub>
+tests.test_arbora_dflash2 tests.test_arbora_dflash2_experts tests.test_dflash_arbora`.</sub>
 
 <details>
 <summary><b>Reproducing the paper</b></summary>
@@ -299,7 +298,8 @@ options may change; throughput depends on the GPU, driver and host.</sub>
 
 - **Code:** the code and configurations to train, serve and evaluate DFlash2 and Arbora as in the paper.
 - **Trained weights:** the path scorers and Arbora experts of Qwen3-8B, Qwen3.8-27B, MiniMax-M3.1-Flash and
-  Qwen3.6-35B-A3B, the Qwen3-8B DFlash2 drafter and the online-learning runs, on Hugging Face under `arbora-anon/`
+  Qwen3.6-35B-A3B, the path scorer of Muse-Glimmer-30B, the Qwen3-8B DFlash2 drafter and the online-learning runs, on
+  Hugging Face under `arbora-anon/`
   ([list](docs/models-and-data.md#trained-weights)). Weights derived from the GLM-5.3-Flash DFlash2 drafter (CC
   BY-NC-ND 4.0) are not distributed.
 - **Models:** the targets and the released drafters, with the revisions the paper used

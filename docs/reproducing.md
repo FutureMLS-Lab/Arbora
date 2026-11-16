@@ -156,9 +156,7 @@ Drivers in `arbora/measure/`: `q8_serving.sh` (Qwen3-8B) and `q27_serving.sh` (Q
 The paper's parameter settings:
 
 - In a round, the methods that are compared run one after another on the same GPUs. A pass serves every prompt of the
-  workload once. Every run starts a new server and sends ten warm-up requests that are not timed. On Qwen3-8B and
-  Qwen3.8-27B, the fixed-500, tokens-per-step and high-load measurements also serve the whole prompt file once before
-  the timed passes.
+  workload once. Every run starts a new server and sends ten warm-up requests that are not timed.
 - The GPUs are in a shared cluster, where jobs of other users can slow a run down but never speed it up. The fastest
   rounds are therefore the least disturbed, and the paper reports throughput from them. Every method is measured with
   the same protocol, and the methods that are compared alternate within each round. A change in the load of the

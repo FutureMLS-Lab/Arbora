@@ -46,9 +46,10 @@ several candidates have similar probabilities, it branches. The selection runs o
 batched sorts.
 
 The path scorer starts from the weights of DFlash2's path selector and is trained on the trees it builds. For each
-training block, the tree is built as at inference, and the
-tree loss raises the score of every prefix of the target's own path that falls outside the tree above the score of the
-path it competes with for a place. The path scorer is trained with the tree loss plus 0.1 times DFlash2's
+training block, the tree is built as at inference. The tree loss trains every prefix of the target's path, up to
+N - 1 tokens, to score above its threshold, the score of the path it competes with for a place in the tree. For a
+prefix that is outside the tree or close to its threshold, it raises the prefix's score and lowers the score of the
+path at the threshold. The path scorer is trained with the tree loss plus 0.1 times DFlash2's
 cross-entropy. It reads the hidden states that the draft pass already computes and adds no forward pass of the drafter.
 
 ## Arbora experts

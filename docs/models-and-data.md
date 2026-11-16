@@ -75,9 +75,8 @@ trained with `arbora/run.sh glm-5.3-flash path-scorer` and `arbora/run.sh glm-5.
 
 ### Weights of the appendix analyses
 
-Further results of the paper's appendix rest on these repositories: the analyses and comparisons on the Qwen3-8B DFlash
-drafter, the trace-driven analyses on Qwen3.8-27B and MiniMax-M3.1-Flash, and the comparison of path-scorer learning
-rates.
+Further results of the paper's appendix rest on these repositories: the trace-driven analyses and comparisons on Qwen3-8B,
+Qwen3.8-27B and MiniMax-M3.1-Flash, and the comparison of path-scorer learning rates.
 
 | Repository | Content | Loaded by |
 |---|---|---|

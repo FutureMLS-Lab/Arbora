@@ -1,4 +1,4 @@
-# Serving configuration of every (model, method) pair of the paper (sourced by launch_server.sh, not executed).
+# Serving configuration of every (model, method) pair (sourced by launch_server.sh, not executed).
 #
 # configure_method MODEL METHOD sets:
 #   STACK            build/serving/<STACK>: the patched SGLang tree put first on PYTHONPATH

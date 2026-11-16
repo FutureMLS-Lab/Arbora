@@ -46,7 +46,7 @@ and the measurement scripts of the paper. Files under `torchspec/` are relative 
 
 | Files | Change |
 |---|---|
-| `arbora/serving/methods.sh`, `launch_server.sh`, `common.sh` | The server settings of every target and row of the paper. |
+| `arbora/serving/methods.sh`, `launch_server.sh`, `common.sh` | The server settings of every target and method. |
 | `arbora/serving/run_bench.sh`, `run_rounds.sh`, `run_server_rounds.sh`, `clients/` | One server per run; passes over a prompt file at one or more numbers of concurrent requests; rows alternating over rounds. |
 | `arbora/serving/summarize_rounds.py`, `confidence_split.py`, `swe_table.py` | Tables of the rounds, per domain and per confidence group. |
 | `arbora/serving/profile/` | Time per step from a torch-profiler trace. |
