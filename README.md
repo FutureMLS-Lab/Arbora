@@ -2,7 +2,7 @@
 <p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/header-dark.svg">
-  <img width="80%" alt="Arbora: Unleashing the Parallelism of Block Diffusion Drafters in Speculative Decoding" src="docs/assets/header-light.svg">
+  <img width="80%" alt="Arbora: Making Better Use of the Draft Tokens from Block Diffusion Drafters" src="docs/assets/header-light.svg">
 </picture>
 </p>
 
@@ -10,19 +10,19 @@
   <a href="docs/method.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/pill-method-dark.svg"><img height="28" alt="Method" src="docs/assets/pill-method-light.svg"></picture></a>&nbsp;
   <a href="#results"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/pill-results-dark.svg"><img height="28" alt="Results" src="docs/assets/pill-results-light.svg"></picture></a>&nbsp;
   <a href="#get-started"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/pill-get-started-dark.svg"><img height="28" alt="Get started" src="docs/assets/pill-get-started-light.svg"></picture></a>&nbsp;
-  <a href="docs/models-and-data.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/pill-weights-dark.svg"><img height="28" alt="Trained weights" src="docs/assets/pill-weights-light.svg"></picture></a>&nbsp;
+  <a href="docs/models-and-data.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/pill-weights-dark.svg"><img height="28" alt="Models and weights" src="docs/assets/pill-weights-light.svg"></picture></a>&nbsp;
   <a href="https://huggingface.co/datasets/arbora-anon/arbora-public-benchmarks"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/pill-benchmarks-dark.svg"><img height="28" alt="Public benchmarks on Hugging Face" src="docs/assets/pill-benchmarks-light.svg"></picture></a>&nbsp;
   <a href="#citation"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/pill-cite-dark.svg"><img height="28" alt="Citation" src="docs/assets/pill-cite-light.svg"></picture></a>&nbsp;
-  <a href="LICENSE"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/pill-apache-dark.svg"><img height="28" alt="Apache-2.0 license" src="docs/assets/pill-apache-light.svg"></picture></a>&nbsp;
+  <a href="#license"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/pill-apache-dark.svg"><img height="28" alt="MIT and Apache-2.0 licenses" src="docs/assets/pill-apache-light.svg"></picture></a>&nbsp;
 </p>
 
-<p align="center">Arbora lets the target accept more of a block diffusion drafter's tokens per step in speculative
-decoding, losslessly.</p>
+<p align="center">Arbora makes better use of the candidate tokens that a block diffusion drafter proposes, so the target
+accepts more draft tokens per step in speculative decoding, losslessly.</p>
 
 <p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/glance-dark.svg">
-  <img width="88%" alt="At a glance: over DFlash2, averaged over four targets with greedy decoding, Arbora raises acceptance length by 27.5% and throughput by 22.3%; on Qwen3.8-27B it runs 3.7 times as fast as the target alone; verification is exact, so it is lossless." src="docs/assets/glance-light.svg">
+  <img width="88%" alt="At a glance: over DFlash2, averaged over four targets on public benchmarks, Arbora raises acceptance length by 25.5% and throughput by 21.6% at T=0 and by 27.6% and 23.9% at T=1; on Qwen3-8B it runs 4.6 times as fast as the target alone (public benchmarks, T=0); verification is exact, so it is lossless." src="docs/assets/glance-light.svg">
 </picture>
 </p>
 
@@ -33,34 +33,47 @@ decoding, losslessly.</p>
 <p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/arbora-dark.svg">
-  <img width="92%" alt="One Arbora decoding step, as an animation. In one draft pass, the block diffusion drafter proposes several candidate tokens at every position of the block. DFlash2 follows one path and DDTree builds a tree from each candidate's own probability. Arbora's path scorer scores each pair of adjacent candidates, and the highest-scoring paths form the tree. Each Arbora expert makes its own draft pass with the frozen drafter, all in one batch, adding candidates that one draft pass misses or ranks too low. The target verifies the whole tree in one forward pass; in this example the four methods give 2, 3, 4 and 5 tokens per step." src="docs/assets/arbora-light.svg">
+  <img width="92%" alt="One decoding step on a toy example, as an animation in five stages. One draft pass: the frozen block diffusion drafter proposes several candidate tokens at every position of the block. DFlash2: it keeps only the best next token at each position, so the target verifies one path and rejects a token although the correct token is a candidate. Path scorer: it scores each candidate given the token before it ("the" scores .78 after "on" and .30 after "in"), and the highest-scoring paths form a tree. Arbora experts: each Arbora expert gives its own draft in the same batched pass and adds candidates. Verify Arbora's tree: the target verifies the whole tree in one forward pass. Tokens per step in this example: DFlash2 2, Arbora without experts 4, Arbora 5." src="docs/assets/arbora-light.svg">
 </picture>
-<br><sub><i>One decoding step of four methods on a toy example; tokens, scores and counts are illustrative.</i></sub>
+<br><sub><i>One decoding step on a toy example; tokens, scores and counts are illustrative.</i></sub>
 </p>
 
-A block diffusion drafter such as DFlash2 drafts a whole block at once, with several candidate tokens at every position.
-Acceptance often stops although the target's token is among the candidates: DFlash2 verifies a single chain, and DDTree
-ranks each token without looking at the token before it. Where the drafter is unsure, the right token can also rank too
-low or be missing. Arbora keeps the drafter frozen and adds two parts:
+In speculative decoding, a small drafter proposes the next tokens and the target model verifies them in one forward
+pass. A block diffusion drafter such as DFlash2 drafts a whole block in one pass, with several candidate tokens at every
+position, but the target verifies only one path through them. When the target rejects a draft token, the token it
+wanted is usually among the candidates but not on this path: on Qwen3.8-27B, this is the case in 86% of the steps that
+stop before the end of the block. Where the drafter is unsure and gives several tokens close scores, the wanted token
+can also rank too low or not be a candidate at all. Arbora addresses both and keeps the drafter frozen:
 
 <table>
 <tr>
 <td width="50%" valign="top">
 <b>Path scorer</b><br>
-In the same draft pass, it scores each pair of adjacent candidates: the probability of a candidate given the one
-before it. The highest-scoring paths of the whole lattice form the tree the target verifies.
+It scores each candidate given the token before it, like DFlash2's path selector, but it ranks whole paths by these
+scores instead of keeping only the best next token. The target verifies a tree of the highest-scoring paths in one
+forward pass. The path scorer is trained on the trees it builds.
 </td>
 <td width="50%" valign="top">
 <b>Arbora experts</b><br>
-Narrow MLPs beside the frozen MLP in every drafter layer, with no router. Each makes its own draft pass, all in one
-batch, and adds candidates that one draft pass misses or ranks too low.
+Small MLPs added beside the frozen MLP in every drafter layer. Each expert gives its own draft of the block, and all
+drafts run in one batched forward pass. On each training block, only the expert with the most accepted tokens is
+trained, so the experts learn to prefer different tokens where the drafter is unsure.
 </td>
 </tr>
 </table>
 
-With the drafter and the other experts frozen, an added expert can also learn a new domain online from live requests;
-the AL on the other domains drops far less than with DFlash2 trained online. Verification is exact, so Arbora is lossless.
-[Method in detail](docs/method.md).
+Adding one Arbora expert also lets Arbora learn a new domain online, while the drafter and the other experts stay
+frozen. Verification is exact, so Arbora is lossless. [Method in detail](docs/method.md).
+
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/method-dark.svg">
+  <img width="100%" alt="Overview of Arbora (Figure 2 of the paper). Center, one decoding step: (1) drafting, the frozen drafter makes E drafts in one pass from the target's hidden states; (2) candidates, the top K per draft, with candidates added by the Arbora experts; (3) scored paths, the best paths of each draft; (4) one tree, the N-1 best paths of all drafts; (5) verified, the accepted path plus the bonus token. Right: the path scorer multiplies pair scores into path scores and is trained with the tree loss, which brings the target's path into the tree; the merge adds the scores of a path that several drafts list; the target verifies the tree with tree attention. Left: in every drafter layer each draft adds its own Arbora expert to the frozen MLP, and only the expert with the most accepted tokens is trained. Bottom: online training on a new domain, where a trainer trains a new Arbora expert and the path scorer on finished requests and updates the server asynchronously." src="docs/assets/method-light.svg">
+</picture>
+<br><sub><i>Overview of Arbora: one decoding step from drafting to the verified output (center), the path scorer, the
+merge of the drafts and tree verification (right), the Arbora experts and their training (left), and online training
+on a new domain (bottom).</i></sub>
+</p>
 
 <br>
 
@@ -68,36 +81,51 @@ the AL on the other domains drops far less than with DFlash2 trained online. Ver
 
 ## <img src="docs/assets/icon-results.svg" width="34" height="34" align="absmiddle" alt=""> Results
 
-Among the compared methods, Arbora has the highest AL and throughput on every target. With sampling its mean gains over
-DFlash2 are 29.2% and 24.2%; DFlash2 + DDTree gains 11.2% and 11.8% with greedy decoding and 14.8% and 15.2% with
-sampling.
+On public benchmarks for code (HumanEval, MBPP), math (GSM8K, MATH-500) and conversation (both turns of MT-Bench),
+Arbora has a higher acceptance length (AL), the number of tokens each decoding step produces, and a higher throughput
+than DFlash2 on every benchmark, on all four targets, at temperature T = 0 and T = 1.
+Averaged over the four targets and the six benchmark rows, it raises the AL by 25.5% and the throughput by 21.6% at
+T = 0, and by 27.6% and 23.9% at T = 1.
 
 <p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/results-dark.svg">
-  <img width="92%" alt="Gain over DFlash2 in acceptance length and throughput on Qwen3-8B, Qwen3.8-27B, GLM-5.3-Flash and MiniMax-M3.1-Flash, with greedy decoding and with sampling. Arbora: +26.7%, +25.3%, +26.5% and +31.5% in AL and +21.0%, +20.7%, +24.0% and +23.5% in throughput at T = 0, mean +27.5% and +22.3%; DFlash2 + DDTree: mean +11.2% and +11.8%. At T = 1 the means are +29.2% and +24.2% for Arbora and +14.8% and +15.2% for DFlash2 + DDTree." src="docs/assets/results-light.svg">
+  <img width="92%" alt="Mean gain of Arbora over DFlash2 on six public benchmarks, one card per target, for acceptance length and throughput at T=0 and T=1. Qwen3-8B: AL +22.5% and throughput +17.0% at T=0, +26.1% and +20.7% at T=1. Qwen3.8-27B: +26.2% and +23.5% at T=0, +27.8% and +25.2% at T=1. GLM-5.3-Flash: +24.0% and +22.6% at T=0, +25.7% and +24.7% at T=1. MiniMax-M3.1-Flash: +29.3% and +23.3% at T=0, +30.9% and +25.1% at T=1." src="docs/assets/results-light.svg">
 </picture>
-<br><sub><i>SGLang, thinking mode enabled. Prompts: 500 held-out evaluation prompts.</i></sub>
+<br><sub><i>SGLang, thinking mode enabled.</i></sub>
 </p>
 
-With greedy decoding, Arbora runs 3.3×, 3.7×, 2.5× and 2.2× as fast as the target decoding alone on Qwen3-8B,
-Qwen3.8-27B, GLM-5.3-Flash and MiniMax-M3.1-Flash (DFlash2: 2.7×, 3.1×, 2.0× and 1.7×).
+At T = 0, averaged over the six benchmark rows, Arbora runs 4.6×, 4.2×, 3.2× and 2.8× as fast as the target decoding
+alone on Qwen3-8B, Qwen3.8-27B, GLM-5.3-Flash and MiniMax-M3.1-Flash (DFlash2: 4.0×, 3.4×, 2.7× and 2.3×). On
+fixed-500, 500 held-out prompts from five domains that follow the distribution of the training data, the mean gains are
+28.3% in AL and 22.5% in throughput at T = 0, and 28.9% and 23.5% at T = 1.
 
 ### Public benchmarks
 
-On public code, chat and math benchmarks, Arbora is the fastest method for all four targets on every benchmark, with
-greedy decoding and with sampling ([as a table](docs/public-benchmarks.md)).
+AL and throughput of each benchmark ([as a table](docs/public-benchmarks.md)):
 
 <p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/table-dark.svg">
-  <img width="92%" alt="Public benchmarks, greedy decoding and sampling: Arbora's gain over DFlash2 in throughput and acceptance length, and the measured AL and tokens per second of DFlash2, DFlash2 + DDTree and Arbora on HumanEval, MBPP, MT-Bench turns 1 and 2, GSM8K and MATH-500, for Qwen3-8B, Qwen3.8-27B, GLM-5.3-Flash and MiniMax-M3.1-Flash. The same numbers are in docs/public-benchmarks.md." src="docs/assets/table-light.svg">
+  <img width="92%" alt="Public benchmarks (HumanEval, MBPP, MT-Bench turns 1 and 2, GSM8K, MATH-500): Arbora's throughput and AL gain over DFlash2 in each benchmark at T=0 and T=1, and the measured AL and tok/s of DFlash2 and Arbora at T=0 and T=1, for Qwen3-8B, Qwen3.8-27B, GLM-5.3-Flash and MiniMax-M3.1-Flash. The same numbers are in docs/public-benchmarks.md." src="docs/assets/table-light.svg">
 </picture>
 </p>
 
+The gain grows with the number N of tokens verified per step. DFlash2 verifies one path, so its AL stays the same at
+larger N. From N = 16 to N = 128, Arbora's AL gain over DFlash2 rises from 26% to 70% on Qwen3-8B and from 27% to 66% on
+Qwen3.8-27B.
 
-The paper also reports high load (4 to 32 concurrent requests on Qwen3-8B, 4 to 16 on Qwen3.8-27B), more tokens verified
-per step, and three more targets.
+Arbora stays ahead of DFlash2 under load. The server runs fewer Arbora experts as the load rises, and from four
+requests on it runs the path scorer alone. With 4 to 32 concurrent requests, Arbora is 13.9–15.2% faster than DFlash2 on
+Qwen3-8B, and with 4 to 16 requests it is 13.6–16.6% faster on Qwen3.8-27B.
+
+Arbora learns a new domain online with almost no forgetting. On Qwen3-8B, Arbora adds one Arbora expert and trains it
+online over a stream of 20,000 software-engineering requests. On 500 held-out SWE-bench Verified turns, the AL after the
+stream is 6.54 when only the new Arbora expert is trained and 6.84 when the path scorer is trained as well, against
+5.99 for DFlash2 trained online on the same stream. With only the new Arbora expert trained, the AL on the five
+fixed-500 domains changes by +0.1%; DFlash2 loses 4.4% there.
+
+The paper also reports each part on its own, three more targets, and the time of each step.
 
 <br>
 
@@ -105,37 +133,91 @@ per step, and three more targets.
 
 ## <img src="docs/assets/icon-get-started.svg" width="34" height="34" align="absmiddle" alt=""> Get started
 
-Download the released weights from Hugging Face (`arbora-anon/<name>`, listed in
-[`docs/models-and-data.md`](docs/models-and-data.md)) into `${ARBORA_MODELS:-models}/` and the commands below run as
-they are (GLM-5.3-Flash's path scorer and experts are trained with [`training/`](training/README.md)).
+The code is the current Aurora training framework: it combines the training code of the open-source
+[TorchSpec](https://github.com/lightseekorg/TorchSpec) with Arbora, which is in [`arbora/`](arbora/README.md). One
+framework trains the DFlash2 drafter, the path scorer and the Arbora experts, and serves them on SGLang. Every command
+runs from the repository root, on one node of eight H100 80GB GPUs.
 
-**1. Install**<br><sub>NVIDIA H100 80GB, a driver for CUDA 13 and a CUDA toolkit on the host ([details](docs/setup.md))</sub>
-
-```bash
-./setup.sh            # all Python environments (exact versions in requirements/) and all serving stacks
-./setup.sh cpu        # only the CPU environment for eval/offline and tests
-```
-
-**2. Compare the methods on one target**<br><sub>Qwen3-8B on one H100, greedy decoding, HumanEval prompts</sub>
+**1. Install**<br><sub>Python environments with exact versions (`arbora/requirements-*.txt`) and the patched serving
+stacks; a driver for CUDA 13 and a CUDA toolkit on the host ([details](docs/setup.md))</sub>
 
 ```bash
-S=eval/serving
-EVAL=data/public/built/humaneval.jsonl     # any prompt file; the public benchmarks: see data/README.md
-export CUDA_VISIBLE_DEVICES=0 BENCH_CPUS=0-23   # the CPUs of the GPU's NUMA node
-ALL="dflash2 ddtree arbora-no-experts arbora-no-scorer arbora"
-bash $S/run_reference.sh qwen3-8b --eval $EVAL --out runs/qwen3-8b/reference.jsonl
-bash $S/run_rounds.sh qwen3-8b --methods "$ALL" --rounds 10 --eval $EVAL --out runs/qwen3-8b/main
+arbora/setup.sh                 # envs/{aurora,vllm,sglang-main,sglang-glm}, build/serving/*
 ```
 
-**3. Summarize as in the paper**<br><sub>AL and tok/s as in the paper's tables, every output checked against the target alone</sub>
+**2. Train the DFlash2 drafter, the path scorer and the Arbora experts**<br><sub>Qwen3-8B; the training data
+are the target's own answers ([data](arbora/docs/details.md#data)); `arbora/configs/targets/qwen3-8b.sh` holds the
+settings</sub>
 
 ```bash
-envs/aurora/bin/python $S/summarize_rounds.py runs/qwen3-8b/main --rule top3 \
-    --reference runs/qwen3-8b/reference.jsonl --tokenizer Qwen/Qwen3-8B
+# training files from the data step
+export TARGET_MODEL=<Qwen3-8B dir> TRAIN_DATA=prepared/train.jsonl EVAL_DATA=eval.jsonl
+T=qwen3-8b; R=runs/$T
+
+# DFlash2 drafter, from a DFlash drafter such as z-lab/Qwen3-8B-DFlash-b16 (downloaded)
+DRAFTER=<DFlash drafter dir> arbora/run.sh $T dflash2 $R/dflash2
+export DRAFTER=$R/dflash2/checkpoints/iter_$(printf %07d \
+  "$(cat $R/dflash2/checkpoints/latest_checkpointed_iteration.txt)")/hf
+
+arbora/run.sh $T path-scorer $R/path-scorer   # the drafter frozen, its selector trained
+arbora/run.sh $T experts $R/experts           # eight Arbora experts on the frozen drafter
+PATH_SCORER_RUN=$R/path-scorer EXPERTS_RUN=$R/experts \
+  arbora/run.sh $T serving-files $R/serve     # drafter-path-scorer/, experts-path-scorer/
 ```
 
-<sub>CPU unit tests: `envs/cpu/bin/python -m pytest -q tests`. Arbora is research code, and its options may change;
-throughput depends on the GPU, driver and host.</sub>
+The paper first trains the DFlash drafter for five epochs ([details](arbora/docs/details.md#1-dflash-drafter)).
+
+Or download the trained files of the paper instead of running step 2 ([all trained weights](docs/models-and-data.md#trained-weights)):
+
+```bash
+T=qwen3-8b; R=runs/$T; S=$R/serve; H=envs/aurora/bin/hf
+$H download arbora-anon/arbora-qwen3-8b-dflash2-drafter --local-dir $R/dflash2-drafter
+$H download arbora-anon/arbora-qwen3-8b-path-scorer-v2 --local-dir $S
+$H download arbora-anon/arbora-qwen3-8b-experts-v2 --local-dir $S/experts-path-scorer
+mv $S/qwen3-8b-path-scorer.safetensors $S/path-scorer.safetensors
+export DRAFTER=$R/dflash2-drafter TARGET_MODEL=<Qwen3-8B dir>
+envs/aurora/bin/python arbora/path_scorer/build_scorer_export.py $DRAFTER \
+  $S/path-scorer.safetensors $S/drafter-path-scorer
+```
+
+**3. Serve and measure**<br><sub>one server per row; AL and tok/s with one request at a time, here on
+HumanEval</sub>
+
+```bash
+P=arbora/data/public/built; S=$R/serve
+envs/aurora/bin/hf download arbora-anon/arbora-public-benchmarks humaneval.jsonl \
+  --repo-type dataset --local-dir $P
+for row in target dflash2 arbora-no-experts arbora; do
+  case $row in
+    dflash2) D=$DRAFTER ;;
+    arbora-no-experts) D=$S/drafter-path-scorer ;;
+    arbora) D=$S/experts-path-scorer ;;
+    *) D= ;;
+  esac
+  DRAFT=$D arbora/serving/serve.sh $T $row & pid=$!
+  until curl -sf localhost:31000/health >/dev/null; do sleep 10; done
+  envs/aurora/bin/python arbora/serving/check_al.py $P/humaneval.jsonl \
+    --tokenizer $TARGET_MODEL --max-new-tokens 512 --passes 2 --out $S/$row.jsonl
+  kill $pid; wait $pid
+done
+```
+
+**4. Learn a new domain online**<br><sub>with the files of step 2: one GPU serves, two GPUs train a new Arbora
+expert and the path scorer, and the server loads the new weights every 120 s
+([details](arbora/docs/details.md#5-online-learning))</sub>
+
+```bash
+envs/aurora/bin/python arbora/path_scorer/extract_selector.py $DRAFTER $S/selector.safetensors
+GPU=0 TRAIN_GPUS=1,2 MODE=arbora OUT=$R/online STREAM=<stream.jsonl> TARGET=$TARGET_MODEL \
+  SELECTOR=$S/selector.safetensors EXPERTS=$S/experts-path-scorer \
+  PATH_SCORER=$S/path-scorer.safetensors \
+  TRAIN_ARGS="--lr-draft 1e-3 --lr-sel 1e-4 --seqs 4 --max-uses 3 --score 0" \
+  arbora/online/run_live.sh
+```
+
+<sub>CPU unit tests of the Arbora parts: `envs/aurora/bin/python -m unittest tests.test_arbora_experts
+tests.test_arbora_dflash2 tests.test_arbora_dflash2_experts tests.test_dflash_arbora`. Arbora is research code, and its
+options may change; throughput depends on the GPU, driver and host.</sub>
 
 <details>
 <summary><b>Reproducing the paper</b></summary>
@@ -143,16 +225,16 @@ throughput depends on the GPU, driver and host.</sub>
 
 | Part of the paper | Instructions |
 |:---|:---|
-| Main results, public benchmarks, high load | [eval/serving](eval/serving/README.md) |
-| Training the DFlash2 drafters and the Arbora experts | [training](training/README.md) |
-| Training the path scorer | [training/path_scorer](training/path_scorer/README.md) |
-| Trace-driven evaluation | [eval/offline](eval/offline/README.md) |
-| Learning a new domain online | [training/online](training/online/README.md) · [eval/online](eval/online/README.md) |
-| Data: prompts, target responses, public benchmarks | [data](data/README.md) |
+| Public benchmarks at T = 0 and T = 1, speedups over the target alone | [measurements](docs/reproducing.md#public-benchmarks) |
+| Ablation, tokens verified per step, high load, time per step | [measurements](docs/reproducing.md#fixed-500-ablation-tokens-verified-per-step-high-load) |
+| Training the DFlash2 drafter, the path scorer and the Arbora experts | [training](docs/reproducing.md#training) |
+| Learning a new domain online | [online learning](docs/reproducing.md#learning-a-new-domain-online) |
+| Data: the target's answers, training files, public benchmarks | [data](arbora/docs/details.md#data), [public benchmarks](docs/models-and-data.md#data) |
 
-[`docs/reproducing.md`](docs/reproducing.md) maps every table and figure of the paper to its commands and expected
-numbers, and lists the analyses this repository does not include. Over the paper's ten rounds, the throughput standard
-deviation is at most 2.0% of the mean at T = 0, and the AL standard deviation at most 0.02 at T = 0 and 0.05 at T = 1.
+[`docs/reproducing.md`](docs/reproducing.md) gives the commands of the paper's measurement scripts in
+`arbora/serving/` and the measurement protocol. Over the four passes of a fixed-500 row at T = 0, the standard deviation of the throughput is at
+most 0.5% of its mean and that of the AL at most 0.024; over the four rounds at T = 1, the AL standard deviation is at
+most 0.05.
 
 </details>
 
@@ -162,13 +244,13 @@ deviation is at most 2.0% of the mean at T = 0, and the AL standard deviation at
 
 | Directory | What it contains |
 |:---|:---|
-| [`serving/`](serving) | Patches to SGLang and the script that builds the patched serving stacks |
-| [`training/`](training/README.md) | Drafter, Arbora-expert, path-scorer and online training |
-| [`eval/`](eval) | Serving measurements, trace-driven and online-learning evaluation, paper figures |
-| [`data/`](data/README.md) | Prompt format, target-response generation, training files, public benchmarks |
-| [`tests/`](tests) | CPU unit tests |
-| [`requirements/`](requirements) | Pinned versions of every Python environment |
-| [`docs/`](docs) | [Method](docs/method.md), [setup](docs/setup.md), [models and data](docs/models-and-data.md), [full reproduction map](docs/reproducing.md) |
+| [`torchspec/`](torchspec) | The training code from the open-source TorchSpec, with our changes for the DFlash2 drafter, the path scorer's tree loss and the Arbora experts ([changes](arbora/CHANGES.md)) |
+| [`arbora/`](arbora/README.md) | Launchers, per-target settings, serving, online learning |
+| [`arbora/data/`](arbora/data) | Scripts that generate the target's answers, the training files, the public benchmark sets and the online-learning stream |
+| [`arbora/serving/`](arbora/serving) | Patches to SGLang, the script that builds the patched serving stacks, a server launcher and a quick measurement client, and the paper's measurement scripts |
+| [`arbora/online/`](arbora/online) | Online trainer, request-stream driver, replay without a server |
+| [`tests/`](tests) | Unit tests |
+| [`docs/`](docs) | [Method](docs/method.md), [setup](docs/setup.md), [models and data](docs/models-and-data.md), [reproduction map](docs/reproducing.md), [public benchmarks](docs/public-benchmarks.md) |
 
 </details>
 
@@ -176,13 +258,16 @@ deviation is at most 2.0% of the mean at T = 0, and the AL standard deviation at
 
 ## <img src="docs/assets/icon-weights.svg" width="34" height="34" align="absmiddle" alt=""> Weights and data
 
-- **Code:** the code and configurations to train, serve and evaluate every method in the paper.
-- **Trained weights:** on Hugging Face under `arbora-anon/<name>` ([list](docs/models-and-data.md)). Weights derived
-  from the GLM-5.3-Flash DFlash2 drafter (CC BY-NC-ND 4.0) cannot be distributed, so its path scorer and Arbora experts
-  are not released.
+- **Code:** the code and configurations to train, serve and evaluate DFlash2 and Arbora as in the paper.
+- **Trained weights:** the path scorers and Arbora experts of Qwen3-8B, Qwen3.8-27B and MiniMax-M3.1-Flash, the
+  Qwen3-8B DFlash2 drafter and the online-learning runs, on Hugging Face under `arbora-anon/`
+  ([list](docs/models-and-data.md#trained-weights)). Weights derived from the GLM-5.3-Flash DFlash2 drafter
+  (CC BY-NC-ND 4.0) are not distributed.
+- **Models:** the targets and the released drafters, with the revisions the paper used
+  ([list](docs/models-and-data.md#models)).
 - **Evaluation data:** the public-benchmark files the paper used, on
   [Hugging Face](https://huggingface.co/datasets/arbora-anon/arbora-public-benchmarks). The training prompts and the 500
-  held-out evaluation prompts are not released.
+  held-out evaluation prompts of fixed-500 are not released.
 
 <br>
 
@@ -198,22 +283,25 @@ Xiaoxia Wu<sup>6</sup>, Tianyi Zhang<sup>6</sup>, Shuaiwen Leon Song<sup>1</sup>
 
 ```bibtex
 @misc{arbora2026,
-  title  = {Arbora: Unleashing the Parallelism of Block Diffusion Drafters in Speculative Decoding},
-  author = {Wang, Yongzhe and Bie, Fengxiang and Guo, Yiyang and Luo, Chen and Su, Zunhai and Wu, Xiaoxia and Zhang, Tianyi and Song, Shuaiwen Leon and Zhou, Zhongzhu},
+  title  = {Arbora: Making Better Use of the Draft Tokens from Block Diffusion Drafters},
+  author = {Wang, Yongzhe and Bie, Fengxiang and Guo, Yiyang and Luo, Chen and Su, Zunhai and
+            Wu, Xiaoxia and Zhang, Tianyi and Song, Shuaiwen Leon and Zhou, Zhongzhu},
   year   = {2026}
 }
 ```
 
 <br>
 
+<a name="license" id="license"></a>
+
 ## <img src="docs/assets/icon-license.svg" width="34" height="34" align="absmiddle" alt=""> License
 
-Apache License 2.0 ([`LICENSE`](LICENSE)), except for the third-party components listed in [`NOTICE`](NOTICE):
+`arbora/` is under the Apache License 2.0 ([`arbora/LICENSE`](arbora/LICENSE)), except for the third-party components
+listed in [`arbora/NOTICE`](arbora/NOTICE):
 
-- `serving/patches/` modifies [SGLang](https://github.com/sgl-project/sglang) (Apache-2.0); two of the patches also carry
-  changes from the Aurora framework (MIT).
-- `training/speculators/patches/` modifies [speculators](https://github.com/vllm-project/speculators) (Apache-2.0).
-- `training/aurora/` is derived from [TorchSpec](https://github.com/lightseekorg/TorchSpec) and the Aurora framework, both
-  MIT, and stays under the MIT License (`training/aurora/LICENSE`).
+- `arbora/serving/patches/` modifies [SGLang](https://github.com/sgl-project/sglang) (Apache-2.0).
+- The code outside `arbora/` is derived from [TorchSpec](https://github.com/lightseekorg/TorchSpec), with our changes,
+  and is under the MIT License ([`LICENSE`](LICENSE), [`THIRDPARTYNOTICES`](THIRDPARTYNOTICES)).
 
-Target models and drafters keep their own licenses.
+Parts of the code of both also contain changes from the Aurora framework (MIT License);
+[`arbora/LICENSE-aurora`](arbora/LICENSE-aurora) holds the license texts of TorchSpec and Aurora. Target models and drafters keep their own licenses.

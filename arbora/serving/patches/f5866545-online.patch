@@ -1,0 +1,264 @@
+--- a/sglang/srt/managers/scheduler_components/weight_updater.py
++++ b/sglang/srt/managers/scheduler_components/weight_updater.py
+@@ -112,6 +112,8 @@
+ 
+     def update_weights_from_disk(self, recv_req: UpdateWeightFromDiskReqInput):
+         """In-place update of the weights from disk."""
++        if recv_req.load_format == "arbora_online":
++            return self._arbora_online_reload(recv_req)
+         with self._observe_weight_load("disk"):
+             success, message = self.tp_worker.update_weights_from_disk(recv_req)
+             tp_success = success
+@@ -127,6 +129,26 @@
+                 success=success, message=message, num_paused_requests=0
+             )
+ 
++    def _arbora_online_reload(self, recv_req: UpdateWeightFromDiskReqInput):
++        """Arbora online learning: replace the draft side's weights in place from a snapshot directory of
++        arbora/online/online_trainer.py (the target is not touched); see speculative/arbora_online_reload.py."""
++        from sglang.srt.speculative.arbora_online_reload import reload
++
++        with self._observe_weight_load("disk"):
++            if self.draft_worker is None:
++                success, message = False, "arbora_online: the server has no draft model"
++            else:
++                try:
++                    success, message = reload(self.draft_worker, recv_req.model_path)
++                except Exception as e:   # report to the trainer; tensors written before the error stay (not rolled back)
++                    success, message = False, f"arbora_online reload of {recv_req.model_path} failed: {type(e).__name__}: {e}"
++            if success:
++                self.flush_cache_after_weight_update(recv_req)
++                self.record_weight_version_after_update(recv_req.weight_version)
++            else:
++                logger.error(message)
++            return UpdateWeightFromDiskReqOutput(success=success, message=message, num_paused_requests=0)
++
+     def init_weights_update_group(self, recv_req: InitWeightsUpdateGroupReqInput):
+         """Initialize the online model parameter update group."""
+         success, message = self.tp_worker.init_weights_update_group(recv_req)
+--- a/sglang/srt/managers/tokenizer_manager.py
++++ b/sglang/srt/managers/tokenizer_manager.py
+@@ -2086,14 +2086,14 @@
+         self._dispatch_to_scheduler(obj)
+         if expected_workers == 1:
+             result = await self.model_update_result
+-            if result.success:
++            if result.success and obj.load_format != "arbora_online":   # the draft side only; the served model stays
+                 self._update_model_path_info(obj.model_path, obj.load_format)
+             return result.success, result.message, result.num_paused_requests
+         else:
+             result = await self.model_update_result
+ 
+             all_success = all([r.success for r in result])
+-            if all_success is True:
++            if all_success is True and obj.load_format != "arbora_online":   # the draft side only; the served model stays
+                 self._update_model_path_info(obj.model_path, obj.load_format)
+             all_message = [r.message for r in result]
+             all_message = " | ".join(all_message)
+--- a/sglang/srt/speculative/arbora_online_reload.py
++++ b/sglang/srt/speculative/arbora_online_reload.py
+@@ -0,0 +1,204 @@
++"""Arbora online learning: replace the draft side's weights in place in a running server (stacks d2-chain-online and
++d2-arbora-experts-online).
++
++POST /update_weights_from_disk {"model_path": <snapshot dir>, "load_format": "arbora_online"} reaches
++scheduler_components/weight_updater.py, which calls reload(worker, path) instead of loading the target. The snapshot
++directory is written by arbora/online/online_trainer.py (save_snapshot); the target is not touched. Every tensor is
++written in place, so the draft CUDA graphs keep reading the same memory:
++  selector.safetensors  the path scorer (Arbora) or DFlash2's selector: candidate_selector.{predecessor_codebook,
++                        successor_codebook, hidden_projection.weight}
++  model.safetensors     the whole DFlash2 drafter (DFlash2 online, stack d2-chain-online): loaded with the model's own
++                        load_weights together with the selector; then the fused K/V materialization's stacked copy of
++                        the K/V projections and k_norm weights is rebuilt
++  experts.safetensors   Arbora experts (layers.L.specialists.E.{gate,up,down}_proj.weight; Arbora online, stack
++                        d2-arbora-experts-online): written into the expert modules, then that expert's INT4 Marlin copy
++                        (token_router._d2m_w, built as at load by dflash2_multi_fast._build_marlin) and, with
++                        ARBORA_D2M_FEXP / FMLP, its fused-kernel copy (token_router._d2m_fm["E"], dflash2_w4_experts
++                        .quantize with groups 128 / 64 and dflash2_exd_fused27.prep_experts) are rebuilt for that expert
++  shared.safetensors    the drafter under its Arbora experts, trained online too (arbora mode with --train-drafter): every
++                        tensor of the drafter outside the experts (attention, norms, shared MLP, context projection, ...),
++                        in the names of the draft checkpoint; written in place with the parameters' own weight loaders
++                        (q/k/v and gate/up go into their stacked parameters), then the fused K/V copy and, with
++                        ARBORA_D2M_FEXP / FMLP, the fused kernel's permuted copy of the shared MLP's gate/up weight
++                        (token_router._d2m_fm["W"], dflash2_exd_fused27.prep_shared) are rebuilt
++A parameter whose storage moves during the reload is an error (the CUDA graphs would read stale memory)."""
++import os
++import time
++
++import torch
++from safetensors.torch import load_file
++
++SEL = ("predecessor_codebook", "successor_codebook", "hidden_projection.weight")
++
++
++def _selector_tensors(model):
++    sel = model.candidate_selector
++    return (sel.predecessor_codebook, sel.successor_codebook, sel.hidden_projection.weight)
++
++
++def _reload_selector(model, state):
++    for t, k in zip(_selector_tensors(model), SEL):
++        new = state["candidate_selector." + k]
++        if new.shape != t.shape:
++            raise ValueError(f"selector {k}: {tuple(new.shape)} != served {tuple(t.shape)}")
++        t.data.copy_(new.to(t.dtype))
++    return 3
++
++
++def _refresh_fused_kv(worker):
++    h = getattr(worker, "_fused_kv_helper", None)
++    if h is None:
++        return
++    kv, kn = [], []
++    for layer in worker.draft_model.layers:
++        attn = layer.self_attn
++        kv.append(attn.qkv_proj.weight[attn.q_size: attn.q_size + 2 * attn.kv_size])
++        kn.append(attn.k_norm.weight)
++    h.flat_kv_weight_t.copy_(torch.stack(kv).reshape(h.n_layers * h.layer_out_dim, -1).transpose(0, 1))
++    h.k_norm_weights.copy_(torch.stack(kn))
++
++
++def _reload_drafter(worker, state):
++    model = worker.draft_model
++    if any(".specialists." in k for k in state):
++        raise ValueError("model.safetensors holds expert tensors; the whole-drafter reload is for DFlash2 drafters")
++    model.load_weights(list(state.items()))
++    _refresh_fused_kv(worker)
++    return len(state)
++
++
++_STACKED = (("qkv_proj", "q_proj", "q"), ("qkv_proj", "k_proj", "k"), ("qkv_proj", "v_proj", "v"),
++            ("gate_up_proj", "gate_proj", 0), ("gate_up_proj", "up_proj", 1))
++
++
++def _reload_shared(worker, state):
++    """The drafter's tensors outside the experts, loaded as DFlash2ExDDraftModel.load_weights loads them, without its
++    check that every parameter is in the file."""
++    from sglang.srt.model_loader.weight_utils import default_weight_loader
++
++    model = worker.draft_model
++    params = dict(model.named_parameters())
++
++    def resolve(name):
++        if name in params:
++            return name
++        alt = name[len("model."):] if name.startswith("model.") else "model." + name
++        return alt if alt in params else None
++
++    n = 0
++    for k, v in state.items():
++        if k.startswith("candidate_selector."):            # the drafter's own path selector; the server's selector
++            continue                                       # tensors hold the path scorer (selector.safetensors)
++        if ".specialists." in k or ".token_router." in k:
++            raise ValueError(f"unexpected tensor {k} in shared.safetensors")
++        for stacked, part, shard in _STACKED:
++            if f".{part}." in k:
++                name = resolve(k.replace(part, stacked))
++                if name is None:
++                    raise ValueError(f"shared.safetensors: unknown tensor {k}")
++                p = params[name]
++                getattr(p, "weight_loader", default_weight_loader)(p, v.to(p.dtype), shard)
++                break
++        else:
++            name = resolve(k)
++            if name is None:
++                raise ValueError(f"shared.safetensors: unknown tensor {k}")
++            p = params[name]
++            if tuple(v.shape) != tuple(p.shape):
++                raise ValueError(f"shared.safetensors: {k} {tuple(v.shape)} != served {tuple(p.shape)}")
++            getattr(p, "weight_loader", default_weight_loader)(p, v.to(p.dtype))
++        n += 1
++    _refresh_fused_kv(worker)
++    for li, layer in enumerate(model.layers):
++        sh = getattr(layer, "shared_expert", None)
++        if sh is None:
++            continue
++        if getattr(sh, "_d2_int4", None) is not None:
++            raise RuntimeError(f"layer {li}: the shared MLP's INT4 copy is not rebuilt by the online reload")
++        fm = getattr(getattr(layer, "token_router", None), "_d2m_fm", None)
++        if fm is not None:
++            from sglang.srt.models import dflash2_exd_fused27 as MF
++
++            wgu, wd = MF.prep_shared(sh.gate_up_proj.weight.data, sh.down_proj.weight.data)
++            fm["W"][0].copy_(wgu)
++            if fm["W"][1].data_ptr() != sh.down_proj.weight.data_ptr():
++                fm["W"][1].copy_(wd)
++    return n
++
++
++def _reload_experts(model, state):
++    from sglang.srt.models import dflash2_exd_fast as F
++    from sglang.srt.models import dflash2_multi_fast as M
++
++    by_layer = {}
++    for k, v in state.items():
++        p = k.split(".")                                   # layers.L.specialists.E.<proj>.weight
++        if len(p) != 6 or p[0] != "layers" or p[2] != "specialists" or p[5] != "weight":
++            raise ValueError(f"unexpected tensor {k} in experts.safetensors")
++        by_layer.setdefault(int(p[1]), {}).setdefault(int(p[3]), {})[p[4]] = v
++    n = 0
++    for li, experts in sorted(by_layer.items()):
++        layer = model.layers[li]
++        router = layer.token_router
++        dm = getattr(router, "_d2m_w", None)
++        if dm is None:
++            raise RuntimeError(f"layer {li}: the experts are not served from the Marlin copy (ARBORA_D2M_EXPERTS=marlin)")
++        fm = getattr(router, "_d2m_fm", None)
++        for e, w in sorted(experts.items()):
++            s = layer.specialists[e]
++            gu = torch.cat([w["gate_proj"], w["up_proj"]], 0).to(s.gate_up_proj.weight.dtype)
++            wd = w["down_proj"].to(s.down_proj.weight.dtype)
++            if gu.shape != s.gate_up_proj.weight.shape or wd.shape != s.down_proj.weight.shape:
++                raise ValueError(f"layer {li} expert {e}: shapes {tuple(gu.shape)} {tuple(wd.shape)} != served "
++                                 f"{tuple(s.gate_up_proj.weight.shape)} {tuple(s.down_proj.weight.shape)}")
++            s.gate_up_proj.weight.data.copy_(gu)
++            s.down_proj.weight.data.copy_(wd)
++            for i, src in enumerate(M._build_marlin(F, gu[None].contiguous(), wd[None].contiguous())):
++                dst = dm[i][e:e + 1]
++                if dst.shape != src.shape:
++                    raise ValueError(f"layer {li} expert {e}: marlin[{i}] {tuple(src.shape)} != {tuple(dst.shape)}")
++                dst.copy_(src)
++            if fm is not None:
++                from sglang.srt.models import dflash2_exd_fused27 as MF
++                from sglang.srt.models import dflash2_w4_experts as W4
++
++                q13, s13, _, qd, sd, _ = W4.quantize(gu[None], wd[None], F, groups=(128, 64))
++                for key, src in MF.prep_experts(q13, s13, qd, sd).items():
++                    if key == "E":
++                        continue
++                    dst = fm["E"][key][e:e + 1]
++                    if dst.shape != src.shape:
++                        raise ValueError(f"layer {li} expert {e}: fused {key} {tuple(src.shape)} != {tuple(dst.shape)}")
++                    dst.copy_(src)
++            n += 1
++    return n
++
++
++def reload(worker, path):
++    """(success, message) for the scheduler."""
++    t0 = time.time()
++    model = worker.draft_model
++    dev = str(next(model.parameters()).device)
++    ptrs = {k: p.data_ptr() for k, p in model.named_parameters()}
++    torch.cuda.synchronize()
++    files = {f: os.path.join(path, f + ".safetensors") for f in ("selector", "model", "experts", "shared")}
++    sel = load_file(files["selector"], device=dev) if os.path.exists(files["selector"]) else {}
++    done = []
++    if os.path.exists(files["shared"]):
++        done.append(f"{_reload_shared(worker, load_file(files['shared'], device=dev))} drafter tensors")
++    if os.path.exists(files["model"]):
++        state = load_file(files["model"], device=dev)
++        state.update(sel)                                  # load_weights expects the drafter with its selector
++        done.append(f"{_reload_drafter(worker, state)} drafter tensors")
++        sel = {}
++    if os.path.exists(files["experts"]):
++        done.append(f"{_reload_experts(model, load_file(files['experts'], device=dev))} experts")
++    if sel:
++        done.append(f"{_reload_selector(model, sel)} selector tensors")
++    if not done:
++        raise FileNotFoundError(f"no selector / model / shared / experts safetensors in {path}")
++    moved = [k for k, p in model.named_parameters() if ptrs.get(k) != p.data_ptr()]
++    if moved:
++        raise RuntimeError(f"parameters moved during the reload (CUDA graphs would read stale memory): {moved[:5]}")
++    torch.cuda.synchronize()
++    return True, f"arbora_online reload of {path}: {', '.join(done)} in {time.time() - t0:.3f} s"

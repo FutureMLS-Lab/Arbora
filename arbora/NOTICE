@@ -1,0 +1,24 @@
+Arbora
+Licensed under the Apache License, Version 2.0 (see LICENSE), except for the third-party components below.
+
+Third-party components
+----------------------
+serving/patches/*.patch
+  Modifications of SGLang (https://github.com/sgl-project/sglang), Apache License 2.0. The patches apply to
+  sglang 0.5.12.post1 and to the main-branch commits f5866545186f27a8a01c1a083e8c32809b5506f3 and
+  03aba9e6479788470750b884333f20cc270e06f6. Files copied from SGLang keep their original copyright headers.
+
+The repository outside arbora/
+  TorchSpec (https://github.com/lightseekorg/TorchSpec, commit 310306ec9187663e665494cbd36ea64c73541496) with our
+  changes, MIT License (LICENSE and THIRDPARTYNOTICES at the repository root). The source files keep their copyright
+  headers.
+
+Parts of the code of both components above also contain changes from the Aurora framework, MIT License.
+LICENSE-aurora holds the license texts of TorchSpec and Aurora and their third-party notices.
+
+Model weights
+-------------
+This repository contains no model weights. The target models and the released drafters keep their own licenses. The
+GLM-5.3-Flash DFlash2 drafter (incoai/GLM-5.3-Flash-DFlash2) is licensed under CC BY-NC-ND 4.0: no weights derived from it are
+distributed, neither the path scorer trained from its path selector nor the Arbora experts trained on it. The scripts here let
+a user who has downloaded the drafter train both for non-commercial research.

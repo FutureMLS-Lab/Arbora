@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""Serving drafter with a trained path scorer: copies <base>/config.json and writes <out>/model.safetensors = the base
+drafter's tensors with candidate_selector.{predecessor_codebook, successor_codebook, hidden_projection.weight} taken from
+<scorer> (cast to the base dtype). Every other tensor is the base's, so only the scores of the path scorer change.
+Used for the Qwen3.8-27B drafter and Arbora experts and for the released drafters and Arbora experts of the other targets
+(path scorer trained with train_dump.py).
+
+usage: build_scorer_export.py <base drafter dir> <scorer .safetensors> <out dir> [--prefix candidate_selector.]
+
+base    drafter in the SGLang (z-lab) layout, e.g. a released DFlash2 drafter or the output of export_d2_for_sglang.py
+scorer  safetensors holding the three tensors under --prefix: a speculators checkpoint's model.safetensors
+        (train_qwen3.8-27b.sh), or <name>.safetensors of train_cached.py / train_dump.py
+"""
+import argparse
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("base", help="base drafter dir (config.json + model.safetensors)")
+    ap.add_argument("scorer", help="safetensors with the trained path scorer")
+    ap.add_argument("out", help="new output dir")
+    ap.add_argument("--prefix", default="candidate_selector.", help="tensor prefix in <scorer>")
+    a = ap.parse_args()
+    import os
+    import shutil
+
+    from safetensors import safe_open
+    from safetensors.torch import save_file
+
+    os.makedirs(a.out, exist_ok=False)
+    with safe_open(a.scorer, "pt") as f:
+        sel = {"candidate_selector." + k[len(a.prefix):]: f.get_tensor(k) for k in f.keys() if k.startswith(a.prefix)}
+    assert len(sel) == 3, sorted(sel)
+    tensors = {}
+    meta = {"format": "pt"}
+    if os.path.exists(os.path.join(a.base, "model.safetensors")):
+        with safe_open(os.path.join(a.base, "model.safetensors"), "pt") as f:
+            meta = f.metadata() or meta
+            base = {k: f.get_tensor(k) for k in f.keys()}
+    else:   # an hf/ export of a DFlash2 run here (upstream TorchSpec writes pytorch_model.bin)
+        import torch
+        base = torch.load(os.path.join(a.base, "pytorch_model.bin"), map_location="cpu", weights_only=True)
+    for k, t in base.items():
+        if k in sel:
+            assert sel[k].shape == t.shape, (k, sel[k].shape, t.shape)
+            t = sel[k].to(t.dtype)
+        tensors[k] = t.contiguous()
+    missing = set(sel) - set(tensors)
+    assert not missing, missing
+    save_file(tensors, os.path.join(a.out, "model.safetensors"), metadata=meta)
+    shutil.copy(os.path.join(a.base, "config.json"), os.path.join(a.out, "config.json"))
+    print("wrote", a.out, "tensors", len(tensors), "replaced", sorted(sel))
+
+
+if __name__ == "__main__":
+    main()
