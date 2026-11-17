@@ -297,9 +297,8 @@ tests.test_arbora_dflash2 tests.test_arbora_dflash2_experts tests.test_dflash_ar
 ## <img src="docs/assets/icon-weights.svg" width="34" height="34" align="absmiddle" alt=""> Weights and data
 
 - **Code:** the code and configurations to train, serve and evaluate DFlash2 and Arbora as in the paper.
-- **Trained weights:** the path scorers and Arbora experts of Qwen3-8B, Qwen3.8-27B, MiniMax-M3.1-Flash and
-  Qwen3.6-35B-A3B, the path scorer of Muse-Glimmer-30B, the Qwen3-8B DFlash2 drafter and the online-learning runs, on
-  Hugging Face under `arbora-anon/`
+- **Trained weights:** the drafters, path scorers and Arbora experts of Qwen3-8B and Qwen3.8-27B, the path scorer and
+  Arbora experts of MiniMax-M3.1-Flash, and the online-learning runs, on Hugging Face under `arbora-anon/`
   ([list](docs/models-and-data.md#trained-weights)). Weights derived from the GLM-5.3-Flash DFlash2 drafter (CC
   BY-NC-ND 4.0) are not distributed.
 - **Models:** the targets and the released drafters, with the revisions the paper used

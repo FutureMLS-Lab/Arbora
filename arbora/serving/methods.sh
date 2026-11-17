@@ -50,13 +50,10 @@
 #   qwen3-8b-experts                       the same file serves the row without the path scorer (the tree is then scored
 #                                          by the drafts' own probabilities and the selector is not read)
 # Model qwen3-8b-dflash (the DFlash drafter of the experiments that use it):
-#   qwen3-8b-dflash-drafter                arbora-anon/arbora-qwen3-8b-drafter (HF format)
-#   qwen3-8b-dflash-selector.safetensors   arbora-anon/arbora-qwen3-8b-selector-ce: CE-trained DFlash2 path selector for it,
-#                                          used by the DFlash2 chain (the repository's qwen3-8b-selector.safetensors,
-#                                          linked or renamed to this name)
-#   qwen3-8b-dflash-path-scorer.safetensors  arbora-anon/arbora-qwen3-8b-path-scorer (tree loss, step 12,000; the
-#                                          repository's qwen3-8b-path-scorer.safetensors, linked or renamed to this name)
-#   qwen3-8b-dflash-experts                arbora-anon/arbora-qwen3-8b-experts (HF format)
+#   qwen3-8b-dflash-drafter                the Qwen3-8B DFlash drafter trained for five epochs (HF format)
+#   qwen3-8b-dflash-selector.safetensors   a CE-trained DFlash2 path selector for it, used by the DFlash2 chain
+#   qwen3-8b-dflash-path-scorer.safetensors  its path scorer, trained with the tree loss
+#   qwen3-8b-dflash-experts                the Arbora experts trained on it (HF format)
 #   qwen3.8-27b-drafter                    arbora-anon/arbora-qwen3.8-27b-drafter converted to the SGLang layout
 #                                          (arbora/path_scorer/export_d2_for_sglang.py)
 #   qwen3.8-27b-drafter-path-scorer        the same with the path scorer of arbora-anon/arbora-qwen3.8-27b-path-scorer-v2
@@ -69,12 +66,13 @@
 #                                          selector (arbora/path_scorer/build_scorer_export.py)
 #   minimax-m3.1-flash-experts-path-scorer arbora-anon/arbora-minimax-m3.1-flash-experts-v2 (with the same path scorer;
 #                                          serves the rows with and without the path scorer)
-#   qwen3.6-35b-a3b-drafter-path-scorer    the released drafter (incoai/Qwen3.6-35B-A3B-DFlash2) with the path scorer of
-#                                          arbora-anon/arbora-qwen3.6-35b-a3b-path-scorer-v2 in place of its path
+#   qwen3.6-35b-a3b-drafter-path-scorer    the released drafter (incoai/Qwen3.6-35B-A3B-DFlash2) with the path scorer
+#                                          trained by arbora/run.sh qwen3.6-35b-a3b path-scorer in place of its path
 #                                          selector (arbora/path_scorer/build_scorer_export.py)
-#   qwen3.6-35b-a3b-experts-path-scorer    arbora-anon/arbora-qwen3.6-35b-a3b-experts (the drafter, the Arbora experts
-#                                          and the same path scorer)
-#   muse-glimmer-30b-drafter-path-scorer   the released drafter with arbora-anon/arbora-muse-glimmer-30b-path-scorer
+#   qwen3.6-35b-a3b-experts-path-scorer    the Arbora experts trained by arbora/run.sh qwen3.6-35b-a3b experts (the
+#                                          drafter, the Arbora experts and the same path scorer)
+#   muse-glimmer-30b-drafter-path-scorer   the released drafter with the path scorer trained by
+#                                          arbora/run.sh muse-glimmer-30b path-scorer
 #   gemma-4-31b-it-drafter-path-scorer     gemma-4-31b-it-drafter with the path scorer trained by
 #                                          arbora/run.sh gemma-4-31b-it path-scorer
 #   gemma-4-31b-it-experts-path-scorer     the Arbora experts trained by arbora/run.sh gemma-4-31b-it experts, with the
