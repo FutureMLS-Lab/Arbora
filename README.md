@@ -213,8 +213,8 @@ Or download the trained files of the paper instead of running step 2 ([all train
 ```bash
 T=qwen3-8b; R=runs/$T; S=$R/serve; H=envs/aurora/bin/hf
 $H download arbora-anon/arbora-qwen3-8b-dflash2-drafter --local-dir $R/dflash2-drafter
-$H download arbora-anon/arbora-qwen3-8b-path-scorer-v2 --local-dir $S
-$H download arbora-anon/arbora-qwen3-8b-experts-v2 --local-dir $S/experts-path-scorer
+$H download arbora-anon/arbora-qwen3-8b-path-scorer --local-dir $S
+$H download arbora-anon/arbora-qwen3-8b-experts --local-dir $S/experts-path-scorer
 mv $S/qwen3-8b-path-scorer.safetensors $S/path-scorer.safetensors
 export DRAFTER=$R/dflash2-drafter TARGET_MODEL=<Qwen3-8B dir>
 envs/aurora/bin/python arbora/path_scorer/build_scorer_export.py $DRAFTER \

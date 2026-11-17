@@ -51,14 +51,14 @@ The weights behind the paper's main results are on Hugging Face.
 | Target | Content | Repository | Size | License |
 |---|---|---|---:|---|
 | Qwen3-8B | the DFlash2 drafter with its path selector (row DFlash2 of the paper's tables) | [`arbora-anon/arbora-qwen3-8b-dflash2-drafter`](https://huggingface.co/arbora-anon/arbora-qwen3-8b-dflash2-drafter) | 2.34 GB | Apache-2.0 |
-| Qwen3-8B | the path scorer | [`arbora-anon/arbora-qwen3-8b-path-scorer-v2`](https://huggingface.co/arbora-anon/arbora-qwen3-8b-path-scorer-v2) | 0.16 GB | Apache-2.0 |
-| Qwen3-8B | the drafter with the Arbora experts and the path scorer (row Arbora) | [`arbora-anon/arbora-qwen3-8b-experts-v2`](https://huggingface.co/arbora-anon/arbora-qwen3-8b-experts-v2) | 3.85 GB | Apache-2.0 |
-| Qwen3-8B | the last weights of the three online-learning runs of the paper's main text: DFlash2 with its whole drafter trained (`dflash2/`), the new Arbora expert (`new-expert/`), the new Arbora expert with the path scorer (`new-expert-and-path-scorer/`) | [`arbora-anon/arbora-qwen3-8b-online-v2`](https://huggingface.co/arbora-anon/arbora-qwen3-8b-online-v2) | 3.03 GB | Apache-2.0 |
+| Qwen3-8B | the path scorer | [`arbora-anon/arbora-qwen3-8b-path-scorer`](https://huggingface.co/arbora-anon/arbora-qwen3-8b-path-scorer) | 0.16 GB | Apache-2.0 |
+| Qwen3-8B | the drafter with the Arbora experts and the path scorer (row Arbora) | [`arbora-anon/arbora-qwen3-8b-experts`](https://huggingface.co/arbora-anon/arbora-qwen3-8b-experts) | 3.85 GB | Apache-2.0 |
+| Qwen3-8B | the last weights of the three online-learning runs of the paper's main text: DFlash2 with its whole drafter trained (`dflash2/`), the new Arbora expert (`new-expert/`), the new Arbora expert with the path scorer (`new-expert-and-path-scorer/`) | [`arbora-anon/arbora-qwen3-8b-online`](https://huggingface.co/arbora-anon/arbora-qwen3-8b-online) | 3.03 GB | Apache-2.0 |
 | Qwen3.8-27B | the drafter (row DFlash2): `z-lab/Qwen3.8-27B-DFlash2` trained for three more epochs, in the format of the speculators library; used as released, and the scripts here do not repeat this training | [`arbora-anon/arbora-qwen3.8-27b-drafter`](https://huggingface.co/arbora-anon/arbora-qwen3.8-27b-drafter) | 8.93 GB | Apache-2.0 |
-| Qwen3.8-27B | the path scorer | [`arbora-anon/arbora-qwen3.8-27b-path-scorer-v2`](https://huggingface.co/arbora-anon/arbora-qwen3.8-27b-path-scorer-v2) | 0.26 GB | Apache-2.0 |
-| Qwen3.8-27B | the drafter with the Arbora experts and the path scorer (row Arbora) | [`arbora-anon/arbora-qwen3.8-27b-experts-v2`](https://huggingface.co/arbora-anon/arbora-qwen3.8-27b-experts-v2) | 6.52 GB | Apache-2.0 |
-| MiniMax-M3.1-Flash | the path scorer | [`arbora-anon/arbora-minimax-m3.1-flash-path-scorer-v2`](https://huggingface.co/arbora-anon/arbora-minimax-m3.1-flash-path-scorer-v2) | 0.21 GB | MiniMax Community License |
-| MiniMax-M3.1-Flash | the drafter with the Arbora experts and the path scorer (row Arbora), without the target's embedding and output head, which the server takes from the target | [`arbora-anon/arbora-minimax-m3.1-flash-experts-v2`](https://huggingface.co/arbora-anon/arbora-minimax-m3.1-flash-experts-v2) | 6.51 GB | MiniMax Community License |
+| Qwen3.8-27B | the path scorer | [`arbora-anon/arbora-qwen3.8-27b-path-scorer`](https://huggingface.co/arbora-anon/arbora-qwen3.8-27b-path-scorer) | 0.26 GB | Apache-2.0 |
+| Qwen3.8-27B | the drafter with the Arbora experts and the path scorer (row Arbora) | [`arbora-anon/arbora-qwen3.8-27b-experts`](https://huggingface.co/arbora-anon/arbora-qwen3.8-27b-experts) | 6.52 GB | Apache-2.0 |
+| MiniMax-M3.1-Flash | the path scorer | [`arbora-anon/arbora-minimax-m3.1-flash-path-scorer`](https://huggingface.co/arbora-anon/arbora-minimax-m3.1-flash-path-scorer) | 0.21 GB | MiniMax Community License |
+| MiniMax-M3.1-Flash | the drafter with the Arbora experts and the path scorer (row Arbora), without the target's embedding and output head, which the server takes from the target | [`arbora-anon/arbora-minimax-m3.1-flash-experts`](https://huggingface.co/arbora-anon/arbora-minimax-m3.1-flash-experts) | 6.51 GB | MiniMax Community License |
 
 Each repository holds its `LICENSE` and `NOTICE`. The two MiniMax-M3.1-Flash repositories are for non-commercial use
 only.
@@ -79,8 +79,8 @@ that `arbora/serving/methods.sh` lists:
 |---|---|---|
 | DFlash2 | the DFlash2 drafter | `<model>-drafter` (Qwen3-8B, Qwen3.8-27B); MiniMax-M3.1-Flash serves the released drafter (`RELEASED_DRAFTER`) |
 | Arbora w/o experts | the drafter with the path scorer | `<model>-drafter-path-scorer` |
-| Arbora | the `-experts-v2` repository | `<model>-experts-path-scorer` |
-| Arbora w/o path scorer | (measurement scripts only) | `<model>-experts` on Qwen3-8B and Qwen3.8-27B: the same `-experts-v2` repository; MiniMax-M3.1-Flash reads `minimax-m3.1-flash-experts-path-scorer` |
+| Arbora | the `-experts` repository | `<model>-experts-path-scorer` |
+| Arbora w/o path scorer | (measurement scripts only) | `<model>-experts` on Qwen3-8B and Qwen3.8-27B: the same `-experts` repository; MiniMax-M3.1-Flash reads `minimax-m3.1-flash-experts-path-scorer` |
 
 `<model>` is `qwen3-8b`, `qwen3.8-27b` or `minimax-m3.1-flash`. The drafter with the path scorer is built from the
 drafter and the path-scorer file, for example on Qwen3-8B:
@@ -88,8 +88,8 @@ drafter and the path-scorer file, for example on Qwen3-8B:
 ```bash
 M=models; H=envs/aurora/bin/hf
 $H download arbora-anon/arbora-qwen3-8b-dflash2-drafter --local-dir $M/qwen3-8b-drafter
-$H download arbora-anon/arbora-qwen3-8b-path-scorer-v2 --local-dir $M/qwen3-8b-path-scorer
-$H download arbora-anon/arbora-qwen3-8b-experts-v2 --local-dir $M/qwen3-8b-experts-path-scorer
+$H download arbora-anon/arbora-qwen3-8b-path-scorer --local-dir $M/qwen3-8b-path-scorer
+$H download arbora-anon/arbora-qwen3-8b-experts --local-dir $M/qwen3-8b-experts-path-scorer
 ln -s qwen3-8b-experts-path-scorer $M/qwen3-8b-experts
 envs/aurora/bin/python arbora/path_scorer/build_scorer_export.py $M/qwen3-8b-drafter \
   $M/qwen3-8b-path-scorer/qwen3-8b-path-scorer.safetensors $M/qwen3-8b-drafter-path-scorer

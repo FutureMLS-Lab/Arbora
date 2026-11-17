@@ -43,9 +43,9 @@
 # ARBORA_MODELS (override with TARGET, DRAFT, PATH_SCORER, CHAIN_SELECTOR):
 #   qwen3-8b-drafter                       arbora-anon/arbora-qwen3-8b-dflash2-drafter: the Qwen3-8B DFlash2 drafter in
 #                                          the SGLang layout, with its own path selector (the DFlash2 chain)
-#   qwen3-8b-drafter-path-scorer           the same with the path scorer of arbora-anon/arbora-qwen3-8b-path-scorer-v2
+#   qwen3-8b-drafter-path-scorer           the same with the path scorer of arbora-anon/arbora-qwen3-8b-path-scorer
 #                                          in place of the selector (arbora/path_scorer/build_scorer_export.py)
-#   qwen3-8b-experts-path-scorer           arbora-anon/arbora-qwen3-8b-experts-v2: the Qwen3-8B Arbora experts on that
+#   qwen3-8b-experts-path-scorer           arbora-anon/arbora-qwen3-8b-experts: the Qwen3-8B Arbora experts on that
 #                                          drafter, with the same path scorer
 #   qwen3-8b-experts                       the same file serves the row without the path scorer (the tree is then scored
 #                                          by the drafts' own probabilities and the selector is not read)
@@ -56,15 +56,15 @@
 #   qwen3-8b-dflash-experts                the Arbora experts trained on it (HF format)
 #   qwen3.8-27b-drafter                    arbora-anon/arbora-qwen3.8-27b-drafter converted to the SGLang layout
 #                                          (arbora/path_scorer/export_d2_for_sglang.py)
-#   qwen3.8-27b-drafter-path-scorer        the same with the path scorer of arbora-anon/arbora-qwen3.8-27b-path-scorer-v2
+#   qwen3.8-27b-drafter-path-scorer        the same with the path scorer of arbora-anon/arbora-qwen3.8-27b-path-scorer
 #                                          in place of the selector (arbora/path_scorer/build_scorer_export.py)
-#   qwen3.8-27b-experts                    arbora-anon/arbora-qwen3.8-27b-experts-v2 (SGLang layout, with the same path
+#   qwen3.8-27b-experts                    arbora-anon/arbora-qwen3.8-27b-experts (SGLang layout, with the same path
 #                                          scorer); this file serves the row without the path scorer
-#   qwen3.8-27b-experts-path-scorer        the same file, arbora-anon/arbora-qwen3.8-27b-experts-v2
+#   qwen3.8-27b-experts-path-scorer        the same file, arbora-anon/arbora-qwen3.8-27b-experts
 #   minimax-m3.1-flash-drafter-path-scorer the released drafter (RELEASED_DRAFTER) with the path scorer of
-#                                          arbora-anon/arbora-minimax-m3.1-flash-path-scorer-v2 in place of its path
+#                                          arbora-anon/arbora-minimax-m3.1-flash-path-scorer in place of its path
 #                                          selector (arbora/path_scorer/build_scorer_export.py)
-#   minimax-m3.1-flash-experts-path-scorer arbora-anon/arbora-minimax-m3.1-flash-experts-v2 (with the same path scorer;
+#   minimax-m3.1-flash-experts-path-scorer arbora-anon/arbora-minimax-m3.1-flash-experts (with the same path scorer;
 #                                          serves the rows with and without the path scorer)
 #   qwen3.6-35b-a3b-drafter-path-scorer    the released drafter (incoai/Qwen3.6-35B-A3B-DFlash2) with the path scorer
 #                                          trained by arbora/run.sh qwen3.6-35b-a3b path-scorer in place of its path
