@@ -61,7 +61,7 @@ GLM-5.3-Flash trains on two nodes; the header of its preset gives the commands
 ```bash
 envs/sglang-main/bin/python arbora/serving/build_serving.py d2-chain-samp d2-tree-samp \
   d2-arbora-experts-samp d2-arbora-experts-nsweep d2-tree-swa d2-gemma d2-gemma-tree \
-  d2-gemma-experts
+  d2-gemma-experts d2-chain-online d2-arbora-experts-online
 envs/sglang-glm/bin/python arbora/serving/build_serving.py glm-samp minimax-samp
 envs/aurora/bin/hf download arbora-anon/arbora-public-benchmarks --repo-type dataset \
   --local-dir arbora/data/public/built

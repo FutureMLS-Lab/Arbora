@@ -77,7 +77,7 @@ if [[ ${ONLINE:-0} == 1 ]]; then
   [[ $STACK == d2-chain || $STACK == d2-arbora-experts ]] || { echo "ONLINE=1: rows dflash2 and arbora of the Qwen targets" >&2; exit 2; }
   STACK=$STACK-online
 fi
-[[ -d $BUILD/serving/$STACK/sglang ]] || { echo "missing $BUILD/serving/$STACK (arbora/setup.sh)" >&2; exit 3; }
+[[ -d $BUILD/serving/$STACK/sglang ]] || { echo "missing $BUILD/serving/$STACK (arbora/serving/build_serving.py $STACK)" >&2; exit 3; }
 ARGS=(--model-path "$TARGET_MODEL" --host 127.0.0.1 --port "${PORT:-31000}" --tp-size "$TP" "${ARGS[@]}")
 [[ $ROW == target ]] || ARGS+=(--speculative-algorithm DFLASH --speculative-draft-model-path "$DRAFT"
                                --speculative-num-draft-tokens 16 "${SPEC[@]}")

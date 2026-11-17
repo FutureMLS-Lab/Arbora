@@ -248,6 +248,7 @@ expert and the path scorer, and the server loads the new weights every 120 s
 ([details](arbora/docs/details.md#5-online-learning))</sub>
 
 ```bash
+envs/sglang-main/bin/python arbora/serving/build_serving.py d2-chain-online d2-arbora-experts-online
 envs/aurora/bin/python arbora/path_scorer/extract_selector.py $DRAFTER $S/selector.safetensors
 GPU=0 TRAIN_GPUS=1,2 MODE=arbora OUT=$R/online STREAM=<stream.jsonl> TARGET=$TARGET_MODEL \
   SELECTOR=$S/selector.safetensors EXPERTS=$S/experts-path-scorer \
