@@ -46,36 +46,28 @@ speculative decoding, losslessly.</p>
 <br><sub><i>One decoding step on a toy example; tokens, scores and counts are illustrative.</i></sub>
 </p>
 
-In speculative decoding, a small drafter proposes the next tokens and the target model verifies them in one forward
-pass. A block diffusion drafter such as DFlash2 drafts a whole block in one pass, with several candidate tokens at every
-position, but the target verifies only one path through them. When the target rejects a draft token, the token it
-wanted is usually among the candidates but not on this path: on Qwen3.8-27B, this is the case in 86% of the steps that
-stop before the end of the block. Where the drafter is unsure and gives several tokens close scores, the wanted token
-can also rank too low or not be a candidate at all. Arbora addresses both by post-training. It starts from a trained
-DFlash2 drafter, keeps the drafter frozen, and trains only the two parts below. The post-training is candidate-aware,
-because it trains both parts to make better use of the candidates that the frozen drafter already proposes.
+A block diffusion drafter such as DFlash2 proposes several candidate tokens at every position of a block, but the
+target verifies only one path through them. When the target rejects a draft token, the token it wanted is usually among
+the candidates but not on this path. Arbora keeps the trained drafter frozen and trains two parts that make better use
+of these candidates.
 
 <table>
 <tr>
 <td width="50%" valign="top">
 <b>Path scorer</b><br>
-It scores each candidate given the token before it, like DFlash2's path selector, but it ranks whole paths by these
-scores instead of keeping only the best next token. The target verifies a tree of the highest-scoring paths in one
-forward pass. The path scorer starts from the weights of DFlash2's path selector and is trained on the trees it
-builds.
+Ranks whole paths instead of keeping only the best next token. The target verifies a tree of the highest-scoring
+paths in one forward pass.
 </td>
 <td width="50%" valign="top">
 <b>Arbora experts</b><br>
-Small MLPs added beside the frozen MLP in every drafter layer. Each expert gives its own draft of the block, and all
-drafts run in one batched forward pass. Together, the Arbora experts on the frozen drafter form a mixture of
-speculators. On each training block, only the expert with the most accepted tokens is trained,
-so the experts learn to prefer different tokens where the drafter is unsure.
+Small MLPs beside the frozen MLP in every drafter layer. Each expert gives its own draft, and all drafts run in one
+batched pass. Together they form a mixture of speculators.
 </td>
 </tr>
 </table>
 
-Adding one Arbora expert also lets Arbora learn a new domain online, while the drafter and the other experts stay
-frozen. Verification is exact, so Arbora is lossless. [Method in detail](docs/method.md).
+Adding one Arbora expert also lets Arbora learn a new domain online. Verification is exact, so Arbora is lossless.
+[Method in detail](docs/method.md).
 
 <p align="center">
 <picture>
