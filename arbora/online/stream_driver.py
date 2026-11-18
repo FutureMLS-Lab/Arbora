@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Serve the request stream in order: one request at a time (--conc 1) or --conc in flight, each
 sent to the server as its exact prompt ids (/generate, temperature 0, at most 512 new tokens, default stop tokens).
-For every finished request one line is appended to --served (the trainer's input, online_trainer.py reads output_ids):
+For every completed request one line is appended to --served (the trainer's input, online_trainer.py reads output_ids):
 i, prompt_ids, output_ids, completion_tokens, the server's speculative-decoding counters from meta_info, start / end
 wall times, and same_as_target (the served text equals the target-alone greedy answer of the stream, ref_text).
 --warmup requests from the end of the stream are sent first and not recorded. At the end <served>.done is written

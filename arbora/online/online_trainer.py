@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Online learning of the Qwen3-8B drafters from a request stream (the paper's appendix section Learning a New Domain Online).
 
-The server serves requests and hands each finished request (prompt ids + output ids) to this trainer; the trainer recomputes
+The server serves requests and hands each completed request (prompt ids + output ids) to this trainer; the trainer recomputes
 the target's features on its own GPUs (HF Qwen3-8B with forward hooks on the drafter's target layers), trains asynchronously,
 and every --sync-sec seconds writes the trainable weights to --sync-dir/v<k> and asks the server to load them in place
 (--reload-url).
@@ -17,7 +17,7 @@ and every --sync-sec seconds writes the trainable weights to --sync-dir/v<k> and
 --mode dflash2  DFlash2's online learning as in Aurora: the whole drafter (the DFlash loss, gamma 7; embeddings and lm_head
                 are the target's, frozen) and its path selector (DFlash2's selector CE).
 
-Data (--stream, JSONL, one finished request per line with i, prompt_ids and output_ids; ref_ids when output_ids is absent):
+Data (--stream, JSONL, one completed request per line with i, prompt_ids and output_ids; ref_ids when output_ids is absent):
 live, the file grows while the server serves, and rank r takes the requests with i % GPUs == r. With --sim-chunk C the
 stream is replayed without the server: C requests arrive, ceil(C x --max-uses / (--seqs x GPUs)) steps run, a snapshot is
 taken, the next C arrive. Each step every GPU takes --seqs requests: unseen ones first (stream order), then requests drawn

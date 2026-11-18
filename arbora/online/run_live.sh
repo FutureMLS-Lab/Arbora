@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Live online learning on Qwen3-8B (docs/details.md, section 5): the trainer (online_trainer.py, live mode) writes its start
 # snapshot v0; one SGLang server (serving/serve.sh with ONLINE=1, the stack with the in-place reload) serves from v0; the
-# stream driver sends the request stream one request at a time and appends every finished request to served.jsonl,
+# stream driver sends the request stream one request at a time and appends every completed request to served.jsonl,
 # which the trainer reads; every SYNC_SEC seconds the trainer writes a snapshot and the server loads it in place.
 #
 #   GPU=0 TRAIN_GPUS=1,2 MODE=arbora|dflash2 OUT=<dir> STREAM=<stream.jsonl> TARGET=<Qwen3-8B dir> SELECTOR=<safetensors>

@@ -30,7 +30,7 @@ and the measurement scripts of the paper. Files under `torchspec/` are relative 
 
 | Files | Change |
 |---|---|
-| `arbora/online/` | The online trainer (`online_trainer.py`): a new Arbora expert and the path scorer, or the whole DFlash2 drafter and its path selector, trained on finished requests. `run_live.sh` runs it with one server and the request stream (`stream_driver.py`); `run_sim.sh` replays the stream without a server; `online_eval.py` measures a weight version on held-out sets. |
+| `arbora/online/` | The online trainer (`online_trainer.py`): a new Arbora expert and the path scorer, or the whole DFlash2 drafter and its path selector, trained on completed requests. `run_live.sh` runs it with one server and the request stream (`stream_driver.py`); `run_sim.sh` replays the stream without a server; `online_eval.py` measures a weight version on held-out sets. |
 | `controller/online_serving_al.py` (new), `controller/inference_manager.py`, `inference/engine/sgl_engine_decode.py` | Versioned weight updates of the served drafter, and the serving AL per version. |
 | `arbora/serving/patches/f5866545-online.patch` | The server loads new weights in place (`load_format: arbora_online`), without a restart. |
 

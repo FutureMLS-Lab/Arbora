@@ -206,7 +206,7 @@ target's hidden states come from the vLLM engine ([section 7](#7-other-targets-t
 
 `arbora/online/online_trainer.py` trains while requests arrive: in `--mode arbora`, one new Arbora expert
 (multiple-choice loss) and the path scorer (tree loss), with the drafter and the existing experts frozen; in
-`--mode dflash2`, the whole drafter and its path selector. The input stream is JSONL, one finished request per line with
+`--mode dflash2`, the whole drafter and its path selector. The input stream is JSONL, one completed request per line with
 `i`, `prompt_ids` and `output_ids` (or `ref_ids`, the target's answer as token ids); held-out sets (`--test`,
 `--other`) have `prompt_ids`, `output_ids` and optionally `domain`.
 
