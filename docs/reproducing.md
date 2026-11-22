@@ -168,8 +168,7 @@ The paper's parameter settings:
   every cell reports the throughput of its fastest round and the mean AL of the three rounds. The target alone runs one
   round at T = 0.
 - Fixed-500 at T = 0: every method makes four passes, two in each of two rounds. DFlash2, Arbora w/o experts and Arbora
-  run one after another in each round, and Arbora w/o path scorer makes its four passes in two rounds of its own. The
-  throughput is the mean of the three fastest of the four passes, and the AL is the mean of the four.
+  run one after another in each round. The throughput is the mean of the three fastest of the four passes, and the AL is the mean of the four.
 - Fixed-500 at T = 1: every method makes four passes, one in each of four rounds, and round k uses random seed k. The
   throughput is the mean of the three fastest of the four passes, and the AL is the mean of the four.
 - High load, released drafters and tokens verified per step: the methods alternate in rounds, five rounds under load and
