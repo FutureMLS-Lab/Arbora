@@ -25,7 +25,8 @@ Qwen3-8B, on one node of eight H100 GPUs, with the target's own answers as train
 | The files the server loads | `PATH_SCORER_RUN=runs/qwen3-8b/path-scorer EXPERTS_RUN=runs/qwen3-8b/experts arbora/run.sh qwen3-8b serving-files runs/qwen3-8b/serve` |
 
 `DRAFTER` of the last three steps is the `hf/` export of the DFlash2 run (README, [Get started](../README.md#get-started)).
-The step counts, learning rates and GPU splits are in `arbora/configs/targets/qwen3-8b.sh`.
+The step counts, learning rates and GPU splits are in `arbora/configs/qwen3-8b-*.yaml` and
+`arbora/configs/targets/qwen3-8b.sh`.
 
 The other targets train the path scorer and the Arbora experts with the same steps, `arbora/run.sh <target>
 path-scorer|experts|serving-files`, on the settings of `arbora/configs/targets/<target>.sh` (`qwen3.8-27b`,
@@ -140,15 +141,16 @@ tokens.
 | All four rows at T = 1 | `bash $R/run_rounds.sh <model> --methods "dflash2 arbora-no-experts arbora-no-scorer arbora" --rounds 4 --passes 1 --temperature 1.0 --max-tokens 128 --eval $F --out runs/f500/<model>/t1`; summary: `python3 $R/summarize_rounds.py runs/f500/<model>/t1 --rule sampling` |
 | AL gain per domain | `python3 $R/summarize_rounds.py runs/f500/<model>/t0 --by-domain` |
 | Tokens verified per step N = 32, 64, 128 | `bash $R/run_rounds.sh <model> --methods "arbora-no-experts arbora" --tokens-per-step <N> --rounds 3 --passes 1 --max-tokens 128 --eval $F --out runs/nscan/<model>/n<N>`; at N = 64 also `arbora-no-scorer`. Qwen3.8-27B: `--rounds 1 --max-running 1`. Summary: `python3 $R/summarize_rounds.py runs/nscan/<model>/n<N> --rule fastest` |
-| High load | per round and row: `bash $R/run_bench.sh <model> <row> --concurrency "4 8 16 32" --max-running 32 --eval-repeat 3 --passes 1 --max-tokens 128 --eval $F --out runs/load/<model>/<row>/r<k>` with rows `dflash2` and `arbora-no-experts`, five rounds, the order of the rows changing every round; Qwen3.8-27B: `--concurrency "4 8 16"`. Summary: `python3 $R/summarize_rounds.py runs/load/<model> --rule fastest --level <C>` |
+| High load | per round and row: `bash $R/run_bench.sh <model> <row> --concurrency "4 8 16 32" --max-running 32 --eval-repeat 3 --passes 1 --max-tokens 128 --eval $F --out runs/load/<model>/<row>/r<k>` with rows `dflash2` and `arbora-no-experts`, five rounds, the order of the rows changing every round; Qwen3.8-27B: `--concurrency "4 8 16"` and no `--max-running`. Summary: `python3 $R/summarize_rounds.py runs/load/<model> --rule fastest --level <C>` |
 | Qwen3.6-35B-A3B and Gemma-4-31B-it (more targets) | `bash $R/run_rounds.sh <qwen3.6-35b-a3b\|gemma-4-31b-it> --methods "dflash2 arbora-no-experts arbora" --rounds 2 --passes 2 --max-tokens 128 --eval $F --out runs/f500/<model>/t0`; Muse-Glimmer-30B: `--methods "dflash2 arbora-no-experts"`. Summary: `--rule passes3` |
 | Time per step | `bash $R/profile/profile_step.sh <qwen3-8b\|qwen3.8-27b> <row> --eval $F --out runs/profile/<model>/<row>` with rows `dflash2`, `arbora-no-experts` and `arbora` |
 
 The number of Arbora experts is set when the server starts. In the paper's high-load table, Arbora runs no Arbora
 experts from four concurrent requests on, so its cells there are the `arbora-no-experts` measurements.
 
-Drivers in `arbora/measure/`: `q8_serving.sh` (Qwen3-8B) and `q27_serving.sh` (Qwen3.8-27B) for the rows at T = 0,
-`f500_extra.sh` for Arbora w/o path scorer and the rows at T = 1, with `collect_rows.py` and `collect_domains.py`;
+Drivers in `arbora/measure/`: `q8_serving.sh` (Qwen3-8B, all four rows at T = 0 and T = 1), `q27_serving.sh`
+(Qwen3.8-27B) and `big_serving.sh` (GLM-5.3-Flash, MiniMax-M3.1-Flash) for the main rows at T = 0, `f500_extra.sh` for
+Arbora w/o path scorer and the rows at T = 1 on these three targets, with `collect_rows.py` and `collect_domains.py`;
 `nscan.sh` with `nscan_read.py`; `load.sh` with `collect_load.py` and `merge_load.py`.
 
 ## Measurement protocol

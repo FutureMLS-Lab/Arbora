@@ -179,8 +179,8 @@ arbora/setup.sh                 # envs/{aurora,vllm,sglang-main,sglang-glm}, bui
 ```
 
 **2. Train the DFlash2 drafter, the path scorer and the Arbora experts**<br><sub>Qwen3-8B; the training data
-are the target's own answers ([data](arbora/docs/details.md#data)); `arbora/configs/targets/qwen3-8b.sh` holds the
-settings</sub>
+are the target's own answers ([data](arbora/docs/details.md#data)); `arbora/configs/qwen3-8b-*.yaml` and
+`arbora/configs/targets/qwen3-8b.sh` hold the settings</sub>
 
 ```bash
 # training files from the data step

@@ -141,9 +141,11 @@ released drafter whose config gives 8 positions per block is first copied with a
 (`arbora/path_scorer/extract_selector.py`) and puts it into the drafter and into the Arbora experts for serving
 (`arbora/path_scorer/build_scorer_export.py`).
 
-`arbora/path_scorer/train_qwen3_8b.sh` is a second Qwen3-8B path-scorer trainer. It runs the target and the drafter
-itself, without a target server, on the target's answers at every anchor, and trains the tree loss and DFlash2's
-cross-entropy side by side on the same data (`RUNS="tree ce"`):
+`arbora/path_scorer/train_qwen3_8b.sh` trains a path scorer on the Qwen3-8B DFlash drafter of [section 1](#1-dflash-drafter),
+which has no path selector, so the scorer starts from random weights (18,400 steps, weight decay 0.01). It is not the
+trainer of the path scorer above. It runs the target and the drafter itself, without a target server, on the target's
+answers at every anchor, and trains the tree loss and DFlash2's cross-entropy side by side on the same data
+(`RUNS="tree ce"`):
 
 ```bash
 DRAFT=<drafter hf dir> CORPUS=prepared/train.jsonl EVAL=eval.jsonl TARGET=<Qwen3-8B dir> \
@@ -160,8 +162,8 @@ most accepted tokens trains on it, with a cross-entropy on the target's tokens w
 (ties: the lower weighted cross-entropy). Objective `wta_experts`. The gate and up projections start from
 N(0, 0.02²) and the down projection from N(0, 0.001²).
 
-- The training-time evaluation scores each block with its best expert. Serving chooses among the drafts with the path
-  scorer.
+- The training-time evaluation scores each block with its best expert. Serving merges the paths of all drafts: a path that
+  several drafts list is kept once with its scores added, and the highest-scoring paths form the tree.
 - Config and checkpoint keys keep historical names: `specialist_*`, `num_specialists`, `token_moe*`, `shared_expert` (the
   drafter's frozen MLP), `token_router`, `dflash_router_*`. The router tensors are frozen and never choose an expert.
 

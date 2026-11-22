@@ -13,7 +13,7 @@ and the measurement scripts of the paper. Files under `torchspec/` are relative 
 | `models/ops/selector_tree.py` (new), `models/dflash2.py` | Selector objective `tree`: the tree loss on the trees the path scorer builds (16 tokens verified per step), plus `dflash2_selector_tree_ce_weight` times DFlash2's selector cross-entropy. The objective `ce` is DFlash2's own. |
 | `training/dflash_trainer.py`, `config/train_config.py` | `dflash2_train_selector_only`: the drafter stays frozen and only the three `candidate_selector` tensors train. The run starts from the drafter's trained path selector. |
 | `arbora/path_scorer/` | `extract_selector.py` writes the path scorer of a run to one file; `build_scorer_export.py` puts it into a drafter or an Arbora-experts export for serving; `assemble_serving.py` builds a serving file from an existing serving file and newly trained tensors. |
-| `arbora/path_scorer/train_qwen3_8b.sh` | A second Qwen3-8B path-scorer trainer that runs the target and the drafter itself, without a target server, and trains the tree loss and the cross-entropy side by side. |
+| `arbora/path_scorer/train_qwen3_8b.sh` | A path-scorer trainer for the Qwen3-8B DFlash drafter (the scorer starts from random weights). It runs the target and the drafter itself, without a target server, and trains the tree loss and the cross-entropy side by side. |
 
 ## Arbora experts
 

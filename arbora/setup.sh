@@ -6,7 +6,7 @@
 #
 # Environments (Python 3.12, exact versions in arbora/requirements-<name>.txt) under ${ARBORA_ENVS:-envs}:
 #   aurora       training of Qwen3-8B (target hidden states from SGLang 0.5.12.post1), online learning, the tests
-#   vllm         training of Qwen3.8-27B and MiniMax-M3.1-Flash (target hidden states from vLLM nightly b8c04dd3b455)
+#   vllm         training of every target other than Qwen3-8B (target hidden states from vLLM nightly b8c04dd3b455)
 #   sglang-main  serving of Qwen3-8B and Qwen3.8-27B with DFlash2 drafters (SGLang main f5866545)
 #   sglang-glm   serving of MiniMax-M3.1-Flash and GLM-5.3-Flash (SGLang main 03aba9e)
 # Serving stacks (patched SGLang packages, arbora/serving/patches) are built under ${ARBORA_BUILD:-build}/serving by

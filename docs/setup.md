@@ -19,7 +19,7 @@ Environments are created under `${ARBORA_ENVS:-envs}/` (Python 3.12, installed w
 | Environment | Used for | Pinned in |
 |---|---|---|
 | `aurora` | training on Qwen3-8B (target hidden states from SGLang 0.5.12.post1), online learning, the unit tests | `arbora/requirements-aurora.txt` |
-| `vllm` | training on Qwen3.8-27B and MiniMax-M3.1-Flash (target hidden states from vLLM nightly `b8c04dd3b455`) | `arbora/requirements-vllm.txt` |
+| `vllm` | training on every target other than Qwen3-8B (target hidden states from vLLM nightly `b8c04dd3b455`) | `arbora/requirements-vllm.txt` |
 | `sglang-main` | serving Qwen3-8B and Qwen3.8-27B with DFlash2 drafters (SGLang main `f5866545`) | `arbora/requirements-sglang-main.txt` |
 | `sglang-glm` | serving MiniMax-M3.1-Flash and GLM-5.3-Flash (SGLang main `03aba9e`) | `arbora/requirements-sglang-glm.txt` |
 

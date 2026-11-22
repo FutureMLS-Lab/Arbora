@@ -54,9 +54,9 @@ cross-entropy. It reads the hidden states that the draft pass already computes a
 
 ## Arbora experts
 
-In every layer of the frozen drafter, eight Arbora experts are added beside its MLP. Each is an MLP with 1/8 of the
-hidden size of the frozen MLP, and its output is added to the output of the frozen MLP. Draft e uses expert e in every
-layer and at every position; no router chooses among the experts. The drafts share all other weights of the drafter,
+In every layer of the frozen drafter, E Arbora experts are added beside its MLP (E = 8 in the paper's experiments).
+Each is an MLP with 1/8 of the hidden size of the frozen MLP, and its output is added to the output of the frozen MLP.
+Draft e uses expert e in every layer and at every position; no router chooses among the experts. The drafts share all other weights of the drafter,
 which the paper calls the shared drafter, and run in one batched forward pass. The Arbora experts on the shared drafter
 form the mixture of speculators.
 
