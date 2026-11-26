@@ -9,7 +9,7 @@
 <p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/header-dark.svg">
-  <img width="80%" alt="Arbora: Candidate-Aware Post-Training of Block Diffusion Drafters with a Mixture of Speculators" src="docs/assets/header-light.svg">
+  <img width="80%" alt="Arbora: Candidate-Aware Mixture of Speculators for Block Diffusion Drafters" src="docs/assets/header-light.svg">
 </picture>
 </p>
 
@@ -313,8 +313,7 @@ Xiaoxia Wu<sup>5</sup>, Tianyi Zhang<sup>5</sup>, Shuaiwen Leon Song<sup>1</sup>
 
 ```bibtex
 @misc{arbora2026,
-  title  = {Arbora: Candidate-Aware Post-Training of Block Diffusion Drafters
-            with a Mixture of Speculators},
+  title  = {Arbora: Candidate-Aware Mixture of Speculators for Block Diffusion Drafters},
   author = {Wang, Yongzhe and Bie, Fengxiang and Guo, Yiyang and Chen, Ziyan and Luo, Cheng and
             Su, Zunhai and Wu, Xiaoxia and Zhang, Tianyi and Song, Shuaiwen Leon and Zhou, Zhongzhu},
   year   = {2026}
