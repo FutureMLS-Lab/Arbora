@@ -305,7 +305,7 @@ tests.test_arbora_dflash2 tests.test_arbora_dflash2_experts tests.test_dflash_ar
 
 ## <img src="docs/assets/icon-citation.svg" width="34" height="34" align="absmiddle" alt=""> Citation
 
-<p align="center">Yongzhe Wang<sup>1,2,†</sup>, Fengxiang Bie<sup>1,2,†</sup>, Yiyang Guo<sup>2,3</sup>, Cheng Luo, Zunhai Su<sup>4</sup>,<br>
+<p align="center">Yongzhe Wang<sup>1,2,†</sup>, Fengxiang Bie<sup>1,2,†</sup>, Yiyang Guo<sup>2,3</sup>, Ziyan Chen<sup>1</sup>, Cheng Luo, Zunhai Su<sup>4</sup>,<br>
 Xiaoxia Wu<sup>5</sup>, Tianyi Zhang<sup>5</sup>, Shuaiwen Leon Song<sup>1</sup>, Zhongzhu Zhou<sup>2,†</sup><br>
 <sub><sup>1</sup>University of Sydney · <sup>2</sup>FutureMLS (Future Machine Learning &amp; Systems Lab) · <sup>3</sup>University of California, Santa Cruz<br>
 <sup>4</sup>Tsinghua University · <sup>5</sup>Together AI<br>
@@ -315,8 +315,8 @@ Xiaoxia Wu<sup>5</sup>, Tianyi Zhang<sup>5</sup>, Shuaiwen Leon Song<sup>1</sup>
 @misc{arbora2026,
   title  = {Arbora: Candidate-Aware Post-Training of Block Diffusion Drafters
             with a Mixture of Speculators},
-  author = {Wang, Yongzhe and Bie, Fengxiang and Guo, Yiyang and Luo, Cheng and Su, Zunhai and
-            Wu, Xiaoxia and Zhang, Tianyi and Song, Shuaiwen Leon and Zhou, Zhongzhu},
+  author = {Wang, Yongzhe and Bie, Fengxiang and Guo, Yiyang and Chen, Ziyan and Luo, Cheng and
+            Su, Zunhai and Wu, Xiaoxia and Zhang, Tianyi and Song, Shuaiwen Leon and Zhou, Zhongzhu},
   year   = {2026}
 }
 ```
