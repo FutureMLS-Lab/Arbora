@@ -30,8 +30,7 @@ N = 16, the first case accounts for 86% of the rejections and the second for 14%
 tokens for as long as they are among the candidates, the AL in this replay would be 9.14, against 5.07 for DFlash2.
 
 Arbora addresses both cases by post-training. It starts from a trained DFlash2 drafter, keeps the drafter frozen, and
-trains only the path scorer and the Arbora experts. The post-training is candidate-aware, because it trains both parts
-to make better use of the candidates that the frozen drafter already proposes.
+trains only the path scorer and the Arbora experts.
 
 ## Path scorer
 

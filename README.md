@@ -23,7 +23,7 @@
   <a href="#license"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/pill-apache-dark.svg"><img height="28" alt="MIT and Apache-2.0 licenses" src="docs/assets/pill-apache-light.svg"></picture></a>&nbsp;
 </p>
 
-<p align="center">Arbora is a candidate-aware post-training method for block diffusion drafters. It makes better use of
+<p align="center">Arbora is a post-training method for block diffusion drafters. It makes better use of
 the candidate tokens that a trained, frozen drafter proposes, so the target model accepts more draft tokens per step in
 speculative decoding, losslessly.</p>
 
