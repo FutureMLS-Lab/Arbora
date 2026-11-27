@@ -72,7 +72,7 @@ becomes `LD_LIBRARY_PATH`. `serve.sh --help`, `run.sh --help` and `setup.sh --he
 | `arbora/serving/` | SGLang patches and the stack builder; the paper's measurement scripts (`methods.sh`, `launch_server.sh`, `run_bench.sh`, `run_rounds.sh`, `summarize_rounds.py`, `profile/`); a quick check with `serve.sh` and `check_al.py` |
 | `arbora/online/` | online trainer, live run with a server, request-stream driver, replay without a server |
 | `arbora/measure/` | the drivers of the paper's measurements and the scripts that collect and merge their results ([`README.md`](../arbora/measure/README.md)) |
-| `tests/` | unit tests |
+| `tests/` | unit tests of the Arbora parts |
 
 The rows of `serve.sh` are `target`, `dflash2`, `arbora-no-experts` and `arbora`. Config and checkpoint keys keep
 historical names (`specialist_*`, `num_specialists`, `token_moe*`, `shared_expert`, `token_router`, `dflash_router_*`,

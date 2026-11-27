@@ -74,3 +74,13 @@ and the measurement scripts of the paper. Files under `torchspec/` are relative 
 - The configs set `dataset.length_group_size: 1`, which keeps the order of the training file. Upstream's default sorts
   rows by length in chunks of 32.
 - Upstream's DSpark and K3 MLA drafters and the DFlash L1 distillation are not part of this repository.
+
+## Upstream files not included
+
+This repository keeps the `torchspec/` package, its packaging files and the unit tests of the Arbora parts. These
+upstream TorchSpec files, which no step in this repository's documentation uses, are not included: the upstream README
+and documents, `docker/`, `examples/`, the root `patches/`, `scripts/`, `tools/`, the root `configs/` other than
+`sglang_qwen3_8b_dflash.yaml`, the conda `environment.yml`, the other upstream unit tests, and the modules
+`megatron.py`, `models/mtp.py`, `models/qwen3_5_mtp.py`, `models/target_hidden.py`, `offline/generate.py`,
+`offline/saving_actor.py`, `training/mtp.py` and `transfer/mooncake/deferred_delete.py` with two default configs
+that only they used. They are available in [TorchSpec](https://github.com/lightseekorg/TorchSpec).

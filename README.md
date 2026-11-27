@@ -279,7 +279,7 @@ tests.test_arbora_dflash2 tests.test_arbora_dflash2_experts tests.test_dflash_ar
 | [`arbora/data/`](arbora/data) | Scripts that generate the target's answers, the training files, the public benchmark sets and the online-learning stream |
 | [`arbora/serving/`](arbora/serving) | Patches to SGLang, the script that builds the patched serving stacks, a server launcher and a quick measurement client, and the paper's measurement scripts |
 | [`arbora/online/`](arbora/online) | Online trainer, request-stream driver, replay without a server |
-| [`tests/`](tests) | Unit tests |
+| [`tests/`](tests) | Unit tests of the Arbora parts |
 | [`docs/`](docs) | [Method](docs/method.md), [setup](docs/setup.md), [models and data](docs/models-and-data.md), [reproduction map](docs/reproducing.md), [public benchmarks](docs/public-benchmarks.md) |
 
 </details>
