@@ -29,7 +29,7 @@ or not selected as a candidate. On Qwen3.8-27B, in trace-driven replay of record
 N = 16, the first case accounts for 86% of the rejections and the second for 14%. If each step verified the target's own
 tokens for as long as they are among the candidates, the AL in this replay would be 9.14, against 5.07 for DFlash2.
 
-Arbora addresses both cases by post-training. It starts from a trained DFlash2 drafter, keeps the drafter frozen, and
+Arbora addresses both cases. It starts from a trained DFlash2 drafter, keeps the drafter frozen, and
 trains only the path scorer and the Arbora experts.
 
 ## Path scorer
