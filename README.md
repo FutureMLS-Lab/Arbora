@@ -14,6 +14,7 @@
 </p>
 
 <p align="center">
+  <a href="https://arxiv.org/abs/2611.38735"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/pill-paper-dark.svg"><img height="28" alt="Paper on arXiv" src="docs/assets/pill-paper-light.svg"></picture></a>&nbsp;
   <a href="docs/method.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/pill-method-dark.svg"><img height="28" alt="Method" src="docs/assets/pill-method-light.svg"></picture></a>&nbsp;
   <a href="#results"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/pill-results-dark.svg"><img height="28" alt="Results" src="docs/assets/pill-results-light.svg"></picture></a>&nbsp;
   <a href="#get-started"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/pill-get-started-dark.svg"><img height="28" alt="Get started" src="docs/assets/pill-get-started-light.svg"></picture></a>&nbsp;
@@ -310,12 +311,18 @@ Xiaoxia Wu<sup>5</sup>, Tianyi Zhang<sup>5</sup>, Shuaiwen Leon Song<sup>1</sup>
 <sup>4</sup>Tsinghua University · <sup>5</sup>Together AI<br>
 <sup>†</sup>Core contributors. Correspondence to zhongzhu.zhou@sydney.edu.au</sub></p>
 
+<p align="center">Paper: <a href="https://arxiv.org/abs/2611.38735">arXiv:2611.38735</a></p>
+
 ```bibtex
-@misc{arbora2026,
-  title  = {Arbora: Candidate-Aware Mixture of Speculators for Block Diffusion Drafters},
-  author = {Wang, Yongzhe and Bie, Fengxiang and Guo, Yiyang and Chen, Ziyan and Luo, Cheng and
-            Su, Zunhai and Wu, Xiaoxia and Zhang, Tianyi and Song, Shuaiwen Leon and Zhou, Zhongzhu},
-  year   = {2026}
+@misc{wang2026arbora,
+  title         = {Arbora: Candidate-Aware Mixture of Speculators for Block Diffusion Drafters},
+  author        = {Wang, Yongzhe and Bie, Fengxiang and Guo, Yiyang and Chen, Ziyan and Luo, Cheng and
+                   Su, Zunhai and Wu, Xiaoxia and Zhang, Tianyi and Song, Shuaiwen Leon and Zhou, Zhongzhu},
+  year          = {2026},
+  eprint        = {2611.38735},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.CL},
+  url           = {https://arxiv.org/abs/2611.38735}
 }
 ```
 
