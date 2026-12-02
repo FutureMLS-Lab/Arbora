@@ -46,7 +46,7 @@ arbora/run.sh minimax-m3.1-flash path-scorer runs/minimax-m3.1-flash/path-scorer
 ```
 
 `DRAFTER` is the released drafter on MiniMax-M3.1-Flash, GLM-5.3-Flash and Qwen3.6-35B-A3B. On Qwen3.8-27B
-(`FutureMLS-Lab/arbora-qwen3.8-27b-drafter`) and Gemma-4-31B-it (the released drafter), the drafter is in the format of
+(`FutureMLS-Lab/Arbora/qwen3.8-27b-drafter`) and Gemma-4-31B-it (the released drafter), the drafter is in the format of
 the speculators library, and `DRAFTER` is the output of `arbora/path_scorer/export_d2_for_sglang.py`:
 
 ```bash

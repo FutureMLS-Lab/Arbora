@@ -204,10 +204,13 @@ Or download the trained files of the paper instead of running step 2 ([all train
 
 ```bash
 T=qwen3-8b; R=runs/$T; S=$R/serve; H=envs/aurora/bin/hf
-$H download FutureMLS-Lab/arbora-qwen3-8b-dflash2-drafter --local-dir $R/dflash2-drafter
-$H download FutureMLS-Lab/arbora-qwen3-8b-path-scorer --local-dir $S
-$H download FutureMLS-Lab/arbora-qwen3-8b-experts --local-dir $S/experts-path-scorer
-mv $S/qwen3-8b-path-scorer.safetensors $S/path-scorer.safetensors
+for d in dflash2-drafter path-scorer experts; do
+  $H download FutureMLS-Lab/Arbora --include "$T-$d/*" --local-dir $R/hf
+done
+mkdir -p $S
+mv $R/hf/$T-dflash2-drafter $R/dflash2-drafter
+mv $R/hf/$T-experts $S/experts-path-scorer
+mv $R/hf/$T-path-scorer/$T-path-scorer.safetensors $S/path-scorer.safetensors
 export DRAFTER=$R/dflash2-drafter TARGET_MODEL=<Qwen3-8B dir>
 envs/aurora/bin/python arbora/path_scorer/build_scorer_export.py $DRAFTER \
   $S/path-scorer.safetensors $S/drafter-path-scorer
@@ -291,7 +294,7 @@ tests.test_arbora_dflash2 tests.test_arbora_dflash2_experts tests.test_dflash_ar
 
 - **Code:** the code and configurations to train, serve and evaluate DFlash2 and Arbora as in the paper.
 - **Trained weights:** the drafters, path scorers and Arbora experts of Qwen3-8B and Qwen3.8-27B, the path scorer and
-  Arbora experts of MiniMax-M3.1-Flash, and the online-learning runs, on Hugging Face under `FutureMLS-Lab/`
+  Arbora experts of MiniMax-M3.1-Flash, and the online-learning runs, on Hugging Face in [`FutureMLS-Lab/Arbora`](https://huggingface.co/FutureMLS-Lab/Arbora)
   ([list](docs/models-and-data.md#trained-weights)). Weights derived from the GLM-5.3-Flash DFlash2 drafter (CC
   BY-NC-ND 4.0) are not distributed.
 - **Models:** the targets and the released drafters, with the revisions the paper used

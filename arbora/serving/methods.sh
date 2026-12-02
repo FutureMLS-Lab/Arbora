@@ -37,15 +37,15 @@
 # gemma-4-31b-it also have arbora (stacks d2-arbora-experts and d2-gemma-experts). Models qwen3-8b-upstream
 # and qwen3.8-27b-upstream are the same targets on unpatched SGLang: target, dflash2 with the released drafter, and ngram.
 #
-# Checkpoints of this paper: FutureMLS-Lab/<name> on Hugging Face; every script also takes local
-# directories. A repository that holds a model (config.json, model.safetensors) is downloaded into a directory
+# Checkpoints of this paper: FutureMLS-Lab/Arbora/<name> on Hugging Face; every script also takes local
+# directories. A folder that holds a model (config.json, model.safetensors) is downloaded into a directory
 # with the local name; a single .safetensors file is linked or renamed to its local name. Default local names under
 # ARBORA_MODELS (override with TARGET, DRAFT, PATH_SCORER, CHAIN_SELECTOR):
-#   qwen3-8b-drafter                       FutureMLS-Lab/arbora-qwen3-8b-dflash2-drafter: the Qwen3-8B DFlash2 drafter in
+#   qwen3-8b-drafter                       FutureMLS-Lab/Arbora/qwen3-8b-dflash2-drafter: the Qwen3-8B DFlash2 drafter in
 #                                          the SGLang layout, with its own path selector (the DFlash2 chain)
-#   qwen3-8b-drafter-path-scorer           the same with the path scorer of FutureMLS-Lab/arbora-qwen3-8b-path-scorer
+#   qwen3-8b-drafter-path-scorer           the same with the path scorer of FutureMLS-Lab/Arbora/qwen3-8b-path-scorer
 #                                          in place of the selector (arbora/path_scorer/build_scorer_export.py)
-#   qwen3-8b-experts-path-scorer           FutureMLS-Lab/arbora-qwen3-8b-experts: the Qwen3-8B Arbora experts on that
+#   qwen3-8b-experts-path-scorer           FutureMLS-Lab/Arbora/qwen3-8b-experts: the Qwen3-8B Arbora experts on that
 #                                          drafter, with the same path scorer
 #   qwen3-8b-experts                       the same file serves the row without the path scorer (the tree is then scored
 #                                          by the drafts' own probabilities and the selector is not read)
@@ -54,17 +54,17 @@
 #   qwen3-8b-dflash-selector.safetensors   a CE-trained DFlash2 path selector for it, used by the DFlash2 chain
 #   qwen3-8b-dflash-path-scorer.safetensors  its path scorer, trained with the tree loss
 #   qwen3-8b-dflash-experts                the Arbora experts trained on it (HF format)
-#   qwen3.8-27b-drafter                    FutureMLS-Lab/arbora-qwen3.8-27b-drafter converted to the SGLang layout
+#   qwen3.8-27b-drafter                    FutureMLS-Lab/Arbora/qwen3.8-27b-drafter converted to the SGLang layout
 #                                          (arbora/path_scorer/export_d2_for_sglang.py)
-#   qwen3.8-27b-drafter-path-scorer        the same with the path scorer of FutureMLS-Lab/arbora-qwen3.8-27b-path-scorer
+#   qwen3.8-27b-drafter-path-scorer        the same with the path scorer of FutureMLS-Lab/Arbora/qwen3.8-27b-path-scorer
 #                                          in place of the selector (arbora/path_scorer/build_scorer_export.py)
-#   qwen3.8-27b-experts                    FutureMLS-Lab/arbora-qwen3.8-27b-experts (SGLang layout, with the same path
+#   qwen3.8-27b-experts                    FutureMLS-Lab/Arbora/qwen3.8-27b-experts (SGLang layout, with the same path
 #                                          scorer); this file serves the row without the path scorer
-#   qwen3.8-27b-experts-path-scorer        the same file, FutureMLS-Lab/arbora-qwen3.8-27b-experts
+#   qwen3.8-27b-experts-path-scorer        the same file, FutureMLS-Lab/Arbora/qwen3.8-27b-experts
 #   minimax-m3.1-flash-drafter-path-scorer the released drafter (RELEASED_DRAFTER) with the path scorer of
-#                                          FutureMLS-Lab/arbora-minimax-m3.1-flash-path-scorer in place of its path
+#                                          FutureMLS-Lab/Arbora/minimax-m3.1-flash-path-scorer in place of its path
 #                                          selector (arbora/path_scorer/build_scorer_export.py)
-#   minimax-m3.1-flash-experts-path-scorer FutureMLS-Lab/arbora-minimax-m3.1-flash-experts (with the same path scorer;
+#   minimax-m3.1-flash-experts-path-scorer FutureMLS-Lab/Arbora/minimax-m3.1-flash-experts (with the same path scorer;
 #                                          serves the rows with and without the path scorer)
 #   qwen3.6-35b-a3b-drafter-path-scorer    the released drafter (incoai/Qwen3.6-35B-A3B-DFlash2) with the path scorer
 #                                          trained by arbora/run.sh qwen3.6-35b-a3b path-scorer in place of its path
