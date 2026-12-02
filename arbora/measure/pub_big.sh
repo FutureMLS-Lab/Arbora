@@ -10,7 +10,7 @@
 #   ARBORA_ROOT   the arbora/ directory of the release checkout (required)
 #   OUT           output root (required); runs go to $OUT/pub/<target>/public-<t0|t1>/<method>/r<k>
 #   EVAL          the six public sets of this target in one file, domain = set name (pub6_<target>.jsonl of the
-#                 dataset arbora-anon/arbora-public-benchmarks; default $PUBLIC_BUILT/pub6_<target>.jsonl,
+#                 dataset FutureMLS-Lab/arbora-public-benchmarks; default $PUBLIC_BUILT/pub6_<target>.jsonl,
 #                 PUBLIC_BUILT default $ARBORA_ROOT/data/public/built)
 #   GPUS          CUDA_VISIBLE_DEVICES (default 0,1,2,3,4,5,6,7)
 #   TARGET, RELEASED_DRAFTER   the target model and its released DFlash2 drafter, as in arbora/serving/methods.sh

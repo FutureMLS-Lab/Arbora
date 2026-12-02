@@ -11,7 +11,7 @@ target's own answer to turn 1. The target alone decodes without a drafter on the
 [measurement protocol](reproducing.md#measurement-protocol) describes how the measurements are run.
 
 The benchmark files of all four targets are on
-[Hugging Face](https://huggingface.co/datasets/arbora-anon/arbora-public-benchmarks): the five sets that do not depend on
+[Hugging Face](https://huggingface.co/datasets/FutureMLS-Lab/arbora-public-benchmarks): the five sets that do not depend on
 the target, the second MT-Bench turn of each target (`mt_bench_turn2_<target>.jsonl`), and the six sets in one file for
 Qwen3.8-27B (`pub6.jsonl`), GLM-5.3-Flash and MiniMax-M3.1-Flash (`pub6_<target>.jsonl`).
 

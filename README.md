@@ -19,7 +19,7 @@
   <a href="#results"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/pill-results-dark.svg"><img height="28" alt="Results" src="docs/assets/pill-results-light.svg"></picture></a>&nbsp;
   <a href="#get-started"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/pill-get-started-dark.svg"><img height="28" alt="Get started" src="docs/assets/pill-get-started-light.svg"></picture></a>&nbsp;
   <a href="docs/models-and-data.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/pill-weights-dark.svg"><img height="28" alt="Models and weights" src="docs/assets/pill-weights-light.svg"></picture></a>&nbsp;
-  <a href="https://huggingface.co/datasets/arbora-anon/arbora-public-benchmarks"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/pill-benchmarks-dark.svg"><img height="28" alt="Public benchmarks on Hugging Face" src="docs/assets/pill-benchmarks-light.svg"></picture></a>&nbsp;
+  <a href="https://huggingface.co/datasets/FutureMLS-Lab/arbora-public-benchmarks"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/pill-benchmarks-dark.svg"><img height="28" alt="Public benchmarks on Hugging Face" src="docs/assets/pill-benchmarks-light.svg"></picture></a>&nbsp;
   <a href="#citation"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/pill-cite-dark.svg"><img height="28" alt="Citation" src="docs/assets/pill-cite-light.svg"></picture></a>&nbsp;
   <a href="#license"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/pill-apache-dark.svg"><img height="28" alt="MIT and Apache-2.0 licenses" src="docs/assets/pill-apache-light.svg"></picture></a>&nbsp;
 </p>
@@ -204,9 +204,9 @@ Or download the trained files of the paper instead of running step 2 ([all train
 
 ```bash
 T=qwen3-8b; R=runs/$T; S=$R/serve; H=envs/aurora/bin/hf
-$H download arbora-anon/arbora-qwen3-8b-dflash2-drafter --local-dir $R/dflash2-drafter
-$H download arbora-anon/arbora-qwen3-8b-path-scorer --local-dir $S
-$H download arbora-anon/arbora-qwen3-8b-experts --local-dir $S/experts-path-scorer
+$H download FutureMLS-Lab/arbora-qwen3-8b-dflash2-drafter --local-dir $R/dflash2-drafter
+$H download FutureMLS-Lab/arbora-qwen3-8b-path-scorer --local-dir $S
+$H download FutureMLS-Lab/arbora-qwen3-8b-experts --local-dir $S/experts-path-scorer
 mv $S/qwen3-8b-path-scorer.safetensors $S/path-scorer.safetensors
 export DRAFTER=$R/dflash2-drafter TARGET_MODEL=<Qwen3-8B dir>
 envs/aurora/bin/python arbora/path_scorer/build_scorer_export.py $DRAFTER \
@@ -218,7 +218,7 @@ HumanEval</sub>
 
 ```bash
 P=arbora/data/public/built; S=$R/serve
-envs/aurora/bin/hf download arbora-anon/arbora-public-benchmarks humaneval.jsonl \
+envs/aurora/bin/hf download FutureMLS-Lab/arbora-public-benchmarks humaneval.jsonl \
   --repo-type dataset --local-dir $P
 for row in target dflash2 arbora-no-experts arbora; do
   case $row in
@@ -291,13 +291,13 @@ tests.test_arbora_dflash2 tests.test_arbora_dflash2_experts tests.test_dflash_ar
 
 - **Code:** the code and configurations to train, serve and evaluate DFlash2 and Arbora as in the paper.
 - **Trained weights:** the drafters, path scorers and Arbora experts of Qwen3-8B and Qwen3.8-27B, the path scorer and
-  Arbora experts of MiniMax-M3.1-Flash, and the online-learning runs, on Hugging Face under `arbora-anon/`
+  Arbora experts of MiniMax-M3.1-Flash, and the online-learning runs, on Hugging Face under `FutureMLS-Lab/`
   ([list](docs/models-and-data.md#trained-weights)). Weights derived from the GLM-5.3-Flash DFlash2 drafter (CC
   BY-NC-ND 4.0) are not distributed.
 - **Models:** the targets and the released drafters, with the revisions the paper used
   ([list](docs/models-and-data.md#models)).
 - **Evaluation data:** the public-benchmark files the paper used, on
-  [Hugging Face](https://huggingface.co/datasets/arbora-anon/arbora-public-benchmarks).
+  [Hugging Face](https://huggingface.co/datasets/FutureMLS-Lab/arbora-public-benchmarks).
 
 <br>
 

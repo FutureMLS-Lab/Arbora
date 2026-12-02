@@ -46,7 +46,7 @@ arbora/run.sh minimax-m3.1-flash path-scorer runs/minimax-m3.1-flash/path-scorer
 ```
 
 `DRAFTER` is the released drafter on MiniMax-M3.1-Flash, GLM-5.3-Flash and Qwen3.6-35B-A3B. On Qwen3.8-27B
-(`arbora-anon/arbora-qwen3.8-27b-drafter`) and Gemma-4-31B-it (the released drafter), the drafter is in the format of
+(`FutureMLS-Lab/arbora-qwen3.8-27b-drafter`) and Gemma-4-31B-it (the released drafter), the drafter is in the format of
 the speculators library, and `DRAFTER` is the output of `arbora/path_scorer/export_d2_for_sglang.py`:
 
 ```bash
@@ -64,7 +64,7 @@ envs/sglang-main/bin/python arbora/serving/build_serving.py d2-chain-samp d2-tre
   d2-arbora-experts-samp d2-arbora-experts-nsweep d2-tree-swa d2-gemma d2-gemma-tree \
   d2-gemma-experts d2-chain-online d2-arbora-experts-online
 envs/sglang-glm/bin/python arbora/serving/build_serving.py glm-samp minimax-samp
-envs/aurora/bin/hf download arbora-anon/arbora-public-benchmarks --repo-type dataset \
+envs/aurora/bin/hf download FutureMLS-Lab/arbora-public-benchmarks --repo-type dataset \
   --local-dir arbora/data/public/built
 
 R=arbora/serving; F=<prompt file in the fixed-500 format>
@@ -111,7 +111,7 @@ domain label is the set name. `arbora/measure/pub_big.sh` runs DFlash2 and Arbor
 T = 1 on it, and `collect_pub.py` splits the cells by set:
 
 ```bash
-envs/aurora/bin/hf download arbora-anon/arbora-public-benchmarks pub6_glm-5.3-flash.jsonl \
+envs/aurora/bin/hf download FutureMLS-Lab/arbora-public-benchmarks pub6_glm-5.3-flash.jsonl \
   --repo-type dataset --local-dir arbora/data/public/built
 ARBORA_ROOT=$PWD/arbora OUT=runs RELEASED_DRAFTER=<released drafter dir> \
   bash arbora/measure/pub_big.sh glm-5.3-flash t0 t1

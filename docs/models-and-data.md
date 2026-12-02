@@ -37,7 +37,7 @@ Arbora keeps the drafter frozen and trains only the path scorer and the Arbora e
 | Target | DFlash2 drafter |
 |---|---|
 | Qwen3-8B | our own DFlash2 drafter, trained with this repository: the released DFlash drafter `z-lab/Qwen3-8B-DFlash-b16` trained for five epochs, then with DFlash2's convolutions and path selector for one more epoch ([details](../arbora/docs/details.md#1-dflash-drafter)) |
-| Qwen3.8-27B | the released drafter `z-lab/Qwen3.8-27B-DFlash2`, trained for three more epochs with blocks of 16; it is used as released in `arbora-anon/arbora-qwen3.8-27b-drafter`, and the scripts here do not repeat this training |
+| Qwen3.8-27B | the released drafter `z-lab/Qwen3.8-27B-DFlash2`, trained for three more epochs with blocks of 16; it is used as released in `FutureMLS-Lab/arbora-qwen3.8-27b-drafter`, and the scripts here do not repeat this training |
 | GLM-5.3-Flash | the released drafter `incoai/GLM-5.3-Flash-DFlash2`, not trained further |
 | MiniMax-M3.1-Flash | the released drafter `incoai/MiniMax-M3.1-Flash-DFlash2`, not trained further |
 
@@ -50,15 +50,15 @@ The weights behind the paper's main results are on Hugging Face.
 
 | Target | Content | Repository | Size | License |
 |---|---|---|---:|---|
-| Qwen3-8B | the DFlash2 drafter with its path selector (row DFlash2 of the paper's tables) | [`arbora-anon/arbora-qwen3-8b-dflash2-drafter`](https://huggingface.co/arbora-anon/arbora-qwen3-8b-dflash2-drafter) | 2.34 GB | Apache-2.0 |
-| Qwen3-8B | the path scorer | [`arbora-anon/arbora-qwen3-8b-path-scorer`](https://huggingface.co/arbora-anon/arbora-qwen3-8b-path-scorer) | 0.16 GB | Apache-2.0 |
-| Qwen3-8B | the drafter with the Arbora experts and the path scorer (row Arbora) | [`arbora-anon/arbora-qwen3-8b-experts`](https://huggingface.co/arbora-anon/arbora-qwen3-8b-experts) | 3.85 GB | Apache-2.0 |
-| Qwen3-8B | the last weights of the three online-learning runs of the paper's main text: DFlash2 with its whole drafter trained (`dflash2/`), the new Arbora expert (`new-expert/`), the new Arbora expert with the path scorer (`new-expert-and-path-scorer/`) | [`arbora-anon/arbora-qwen3-8b-online`](https://huggingface.co/arbora-anon/arbora-qwen3-8b-online) | 3.03 GB | Apache-2.0 |
-| Qwen3.8-27B | the drafter (row DFlash2): `z-lab/Qwen3.8-27B-DFlash2` trained for three more epochs, in the format of the speculators library; used as released, and the scripts here do not repeat this training | [`arbora-anon/arbora-qwen3.8-27b-drafter`](https://huggingface.co/arbora-anon/arbora-qwen3.8-27b-drafter) | 8.93 GB | Apache-2.0 |
-| Qwen3.8-27B | the path scorer | [`arbora-anon/arbora-qwen3.8-27b-path-scorer`](https://huggingface.co/arbora-anon/arbora-qwen3.8-27b-path-scorer) | 0.26 GB | Apache-2.0 |
-| Qwen3.8-27B | the drafter with the Arbora experts and the path scorer (row Arbora) | [`arbora-anon/arbora-qwen3.8-27b-experts`](https://huggingface.co/arbora-anon/arbora-qwen3.8-27b-experts) | 6.52 GB | Apache-2.0 |
-| MiniMax-M3.1-Flash | the path scorer | [`arbora-anon/arbora-minimax-m3.1-flash-path-scorer`](https://huggingface.co/arbora-anon/arbora-minimax-m3.1-flash-path-scorer) | 0.21 GB | MiniMax Community License |
-| MiniMax-M3.1-Flash | the drafter with the Arbora experts and the path scorer (row Arbora), without the target's embedding and output head, which the server takes from the target | [`arbora-anon/arbora-minimax-m3.1-flash-experts`](https://huggingface.co/arbora-anon/arbora-minimax-m3.1-flash-experts) | 6.51 GB | MiniMax Community License |
+| Qwen3-8B | the DFlash2 drafter with its path selector (row DFlash2 of the paper's tables) | [`FutureMLS-Lab/arbora-qwen3-8b-dflash2-drafter`](https://huggingface.co/FutureMLS-Lab/arbora-qwen3-8b-dflash2-drafter) | 2.34 GB | Apache-2.0 |
+| Qwen3-8B | the path scorer | [`FutureMLS-Lab/arbora-qwen3-8b-path-scorer`](https://huggingface.co/FutureMLS-Lab/arbora-qwen3-8b-path-scorer) | 0.16 GB | Apache-2.0 |
+| Qwen3-8B | the drafter with the Arbora experts and the path scorer (row Arbora) | [`FutureMLS-Lab/arbora-qwen3-8b-experts`](https://huggingface.co/FutureMLS-Lab/arbora-qwen3-8b-experts) | 3.85 GB | Apache-2.0 |
+| Qwen3-8B | the last weights of the three online-learning runs of the paper's main text: DFlash2 with its whole drafter trained (`dflash2/`), the new Arbora expert (`new-expert/`), the new Arbora expert with the path scorer (`new-expert-and-path-scorer/`) | [`FutureMLS-Lab/arbora-qwen3-8b-online`](https://huggingface.co/FutureMLS-Lab/arbora-qwen3-8b-online) | 3.03 GB | Apache-2.0 |
+| Qwen3.8-27B | the drafter (row DFlash2): `z-lab/Qwen3.8-27B-DFlash2` trained for three more epochs, in the format of the speculators library; used as released, and the scripts here do not repeat this training | [`FutureMLS-Lab/arbora-qwen3.8-27b-drafter`](https://huggingface.co/FutureMLS-Lab/arbora-qwen3.8-27b-drafter) | 8.93 GB | Apache-2.0 |
+| Qwen3.8-27B | the path scorer | [`FutureMLS-Lab/arbora-qwen3.8-27b-path-scorer`](https://huggingface.co/FutureMLS-Lab/arbora-qwen3.8-27b-path-scorer) | 0.26 GB | Apache-2.0 |
+| Qwen3.8-27B | the drafter with the Arbora experts and the path scorer (row Arbora) | [`FutureMLS-Lab/arbora-qwen3.8-27b-experts`](https://huggingface.co/FutureMLS-Lab/arbora-qwen3.8-27b-experts) | 6.52 GB | Apache-2.0 |
+| MiniMax-M3.1-Flash | the path scorer | [`FutureMLS-Lab/arbora-minimax-m3.1-flash-path-scorer`](https://huggingface.co/FutureMLS-Lab/arbora-minimax-m3.1-flash-path-scorer) | 0.21 GB | MiniMax Community License |
+| MiniMax-M3.1-Flash | the drafter with the Arbora experts and the path scorer (row Arbora), without the target's embedding and output head, which the server takes from the target | [`FutureMLS-Lab/arbora-minimax-m3.1-flash-experts`](https://huggingface.co/FutureMLS-Lab/arbora-minimax-m3.1-flash-experts) | 6.51 GB | MiniMax Community License |
 
 Each repository holds its `LICENSE` and `NOTICE`. The two MiniMax-M3.1-Flash repositories are for non-commercial use
 only.
@@ -87,9 +87,9 @@ drafter and the path-scorer file, for example on Qwen3-8B:
 
 ```bash
 M=models; H=envs/aurora/bin/hf
-$H download arbora-anon/arbora-qwen3-8b-dflash2-drafter --local-dir $M/qwen3-8b-drafter
-$H download arbora-anon/arbora-qwen3-8b-path-scorer --local-dir $M/qwen3-8b-path-scorer
-$H download arbora-anon/arbora-qwen3-8b-experts --local-dir $M/qwen3-8b-experts-path-scorer
+$H download FutureMLS-Lab/arbora-qwen3-8b-dflash2-drafter --local-dir $M/qwen3-8b-drafter
+$H download FutureMLS-Lab/arbora-qwen3-8b-path-scorer --local-dir $M/qwen3-8b-path-scorer
+$H download FutureMLS-Lab/arbora-qwen3-8b-experts --local-dir $M/qwen3-8b-experts-path-scorer
 ln -s qwen3-8b-experts-path-scorer $M/qwen3-8b-experts
 envs/aurora/bin/python arbora/path_scorer/build_scorer_export.py $M/qwen3-8b-drafter \
   $M/qwen3-8b-path-scorer/qwen3-8b-path-scorer.safetensors $M/qwen3-8b-drafter-path-scorer
@@ -108,7 +108,7 @@ A prompt file is JSONL, one row per prompt with an id, a domain label and the us
 `general`, where `general` is the paper's chat domain; the training-time evaluation reports the AL per label.
 
 The public benchmark files the paper used are on
-[Hugging Face](https://huggingface.co/datasets/arbora-anon/arbora-public-benchmarks); the measurement scripts read them
+[Hugging Face](https://huggingface.co/datasets/FutureMLS-Lab/arbora-public-benchmarks); the measurement scripts read them
 from `arbora/data/public/built/`. `arbora/data/public/build_public_sets.sh base` builds the first five from their
 sources, and `build_public_sets.sh turn2 <qwen3-8b|qwen3.8-27b>` builds the second MT-Bench turn from the target's own
 first-turn answers. The files `mt_bench_turn2_glm-5.3-flash.jsonl`, `mt_bench_turn2_minimax-m3.1-flash.jsonl`,
