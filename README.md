@@ -309,7 +309,7 @@ tests.test_arbora_dflash2 tests.test_arbora_dflash2_experts tests.test_dflash_ar
 Xiaoxia Wu<sup>5</sup>, Tianyi Zhang<sup>5</sup>, Shuaiwen Leon Song<sup>1</sup>, Zhongzhu Zhou<sup>2,†</sup><br>
 <sub><sup>1</sup>University of Sydney · <sup>2</sup>FutureMLS (Future Machine Learning &amp; Systems Lab) · <sup>3</sup>University of California, Santa Cruz<br>
 <sup>4</sup>Tsinghua University · <sup>5</sup>Together AI<br>
-<sup>†</sup>Core contributors. Correspondence to zhongzhu.zhou@sydney.edu.au</sub></p>
+<sup>†</sup>Core contributors. Correspondence to zzz879978@outlook.com</sub></p>
 
 <p align="center">Paper: <a href="https://arxiv.org/abs/2611.38735">arXiv:2611.38735</a></p>
 
