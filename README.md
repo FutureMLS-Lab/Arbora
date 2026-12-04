@@ -205,12 +205,12 @@ Or download the trained files of the paper instead of running step 2 ([all train
 ```bash
 T=qwen3-8b; R=runs/$T; S=$R/serve; H=envs/aurora/bin/hf
 for d in dflash2-drafter path-scorer experts; do
-  $H download FutureMLS-Lab/Arbora --include "$T-$d/*" --local-dir $R/hf
+  $H download FutureMLS-Lab/Arbora --include "$T/$d/*" --local-dir $R/hf
 done
 mkdir -p $S
-mv $R/hf/$T-dflash2-drafter $R/dflash2-drafter
-mv $R/hf/$T-experts $S/experts-path-scorer
-mv $R/hf/$T-path-scorer/$T-path-scorer.safetensors $S/path-scorer.safetensors
+mv $R/hf/$T/dflash2-drafter $R/dflash2-drafter
+mv $R/hf/$T/experts $S/experts-path-scorer
+mv $R/hf/$T/path-scorer/$T-path-scorer.safetensors $S/path-scorer.safetensors
 export DRAFTER=$R/dflash2-drafter TARGET_MODEL=<Qwen3-8B dir>
 envs/aurora/bin/python arbora/path_scorer/build_scorer_export.py $DRAFTER \
   $S/path-scorer.safetensors $S/drafter-path-scorer

@@ -8,7 +8,7 @@ The paper's runs, by target:
 | Target | Drafter | Path scorer | Arbora experts |
 |---|---|---|---|
 | Qwen3-8B | our DFlash2 drafter (sections 1 and 2) | 4,000 steps | 2,000 steps on the DFlash2 drafter |
-| Qwen3.8-27B | the released drafter trained for three more epochs with blocks of 16, used as released in `FutureMLS-Lab/Arbora/qwen3.8-27b-drafter` (the scripts here do not repeat this training) | 4,000 steps | 1,000 steps |
+| Qwen3.8-27B | the released drafter trained for three more epochs with blocks of 16, used as released in `FutureMLS-Lab/Arbora/qwen3.8-27b/drafter` (the scripts here do not repeat this training) | 4,000 steps | 1,000 steps |
 | GLM-5.3-Flash | the released drafter, not trained | 1,000 steps | 1,000 steps |
 | MiniMax-M3.1-Flash | the released drafter, not trained | 1,000 steps | 1,000 steps |
 | Qwen3.6-35B-A3B | the released drafter, not trained | 1,000 steps | 1,000 steps |
@@ -121,7 +121,7 @@ DRAFTER=<DFlash2 drafter dir> arbora/run.sh <target> path-scorer runs/<target>/p
 ```
 
 On every target except Qwen3-8B, `DRAFTER` is a drafter in the SGLang layout, whose `config.json` has a
-`dflash_config`. The Qwen3.8-27B drafter (`FutureMLS-Lab/Arbora/qwen3.8-27b-drafter`) and the released Gemma-4-31B-it
+`dflash_config`. The Qwen3.8-27B drafter (`FutureMLS-Lab/Arbora/qwen3.8-27b/drafter`) and the released Gemma-4-31B-it
 drafter are in the format of the speculators library; on these two targets `DRAFTER` is the output of
 
 ```bash
